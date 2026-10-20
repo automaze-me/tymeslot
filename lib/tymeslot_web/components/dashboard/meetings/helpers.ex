@@ -99,7 +99,7 @@ defmodule TymeslotWeb.Components.Dashboard.Meetings.Helpers do
   meeting card formats a meeting's own time.
   """
   @spec format_move_time(
-          %{start_time: DateTime.t(), end_time: DateTime.t()},
+          %{:start_time => DateTime.t(), :end_time => DateTime.t(), optional(atom()) => any()},
           String.t(),
           String.t()
         ) ::
