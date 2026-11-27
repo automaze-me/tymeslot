@@ -24,16 +24,18 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.Creation do
   alias Tymeslot.Security.RateLimiter
   alias TymeslotWeb.Dashboard.MeetingSettings.Helpers
   alias TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FormView
+  alias TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.LengthsField
   alias TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.SlotIntervalField
   alias TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.Submission
   alias TymeslotWeb.Helpers.ContextErrors
   alias TymeslotWeb.Helpers.FormErrors
   alias TymeslotWeb.Live.Shared.Flash
+  alias TymeslotWeb.Live.Shared.RateLimit
 
   # The Details fields the create submit posts. Each input already reports its
   # value through a debounced phx-change, but a click on "Create" can arrive
   # before the last of those, so the posted values win.
-  @detail_fields ~w(name duration slot_interval description)
+  @detail_fields ~w(name duration extra_lengths slot_interval description)
 
   @doc """
   Creates the meeting type from the form's current state, merged with the
@@ -44,27 +46,31 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.Creation do
     user = socket.assigns.current_user
 
     case RateLimiter.check(:meeting_type_write, user.id) do
-      :ok ->
-        socket = merge_posted_details(socket, posted_params)
-
-        socket.assigns
-        |> Submission.build_params()
-        |> Submission.persist(Helpers.get_security_metadata(socket), nil, user)
-        |> apply_result(socket)
-
-      {:error, :rate_limited, message} ->
-        Flash.error(message)
-        socket
-
+      # The editor has no other way to say why "Create" did nothing.
       {:error, :invalid_user_id} ->
         Flash.error(error_message(:invalid_user_id))
         socket
+
+      check ->
+        RateLimit.with_rate_limit(check, socket, fn -> create(socket, user, posted_params) end,
+          reply: :socket
+        )
     end
+  end
+
+  defp create(socket, user, posted_params) do
+    socket = merge_posted_details(socket, posted_params)
+
+    socket.assigns
+    |> Submission.build_params()
+    |> Submission.persist(Helpers.get_security_metadata(socket), nil, user)
+    |> apply_result(socket)
   end
 
   defp merge_posted_details(socket, posted_params) do
     posted =
       posted_params
+      |> LengthsField.fold_params(socket.assigns.form_data)
       |> Map.take(@detail_fields)
       |> drop_interval_mode_sentinel()
 
@@ -139,6 +145,9 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.Creation do
 
   defp error_message(:group_bookings_not_allowed),
     do: ContextErrors.group_bookings_not_allowed_message()
+
+  defp error_message(:recurring_bookings_not_allowed),
+    do: ContextErrors.recurring_bookings_not_allowed_message()
 
   defp error_message(:insufficient_plan),
     do: dgettext("dashboard_meeting_form", "Custom booking questions are available on Pro plans.")

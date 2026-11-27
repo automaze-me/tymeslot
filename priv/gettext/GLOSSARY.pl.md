@@ -182,6 +182,54 @@ fragment: read how the code uses it.
 | retry / try again | spróbuj ponownie |
 | loading | wczytywanie |
 | failed | nie powiodło się |
+| bookable times (calendar layer) | terminy do rezerwacji; short pill "Bookable" = "Do rezerwacji"; never "dostępne" or "wolne" |
+| open for booking (extra time for a meeting type) | otwórz do rezerwacji; toast "Otwarto do rezerwacji: %{name}, …"; "Just this once" / "Every week" = "Tylko ten raz" / "Co tydzień" |
+| layers (calendar rail) | warstwy |
+| treat as busy / free (read-only all-day event) | traktuj jako zajęty / wolny; "Treated as busy for bookings" = "Przy rezerwacjach traktowane jako zajęte" |
+| block this time / blocked | zablokuj ten termin / zablokowane (default event title) |
+| copy free times | skopiuj wolne terminy |
+| booking request (short pill) / expired (pill) | prośba / wygasła |
+| tell guests (notify guests of a change to an event) | powiadom gości, always the imperative, never a past form like "powiadomiłeś"; "Delete and tell guests" = "Usuń i powiadom gości"; failure "Nie udało się powiadomić gości"; "Guests will get an update" = "Goście dostaną aktualizację"; the held, cancellable update is aktualizacja ("Ta aktualizacja nie czeka już na wysłanie") |
+| Tymeslot meeting (a booked meeting sent from the calendar) vs calendar event | spotkanie Tymeslot ("Wyślij jako spotkanie Tymeslot", "wyślij spotkanie Tymeslot") vs wydarzenie (a plain entry in a calendar); never call a calendar event "spotkanie", nor a Tymeslot meeting "wydarzenie" |
+| syncing (status label: a calendar write the provider has not confirmed yet) | Synchronizowanie (label, tooltip); in running text "Trwa synchronizacja z kalendarzem"; see sync / synchronise above |
+| preview / live preview | podgląd / podgląd na żywo ("Podgląd motywu", "Podgląd na żywo"); "na żywo" only with podgląd, never for a page accepting bookings (that is online, below) |
+| accept (a booking request) | zatwierdź; "Accepting…" = "Zatwierdzanie…" |
+| hatched (times) | zakreskowane |
+| booking link | link do rezerwacji ("Skopiowano link do rezerwacji!") |
+| link (the setup wizard's name for the username field, the address of the page) | link ("Ten link jest już zajęty. Wybierz inny.") |
+| keep (your link: save it somewhere you will find it) | zachowaj ("Albo zachowaj go na później") |
+| live (a page that accepts bookings; the wizard's step name and badge) | online ("Strona jest online", "%{link} jest już online"); not "na żywo", which is for live previews |
+| free/busy (a person's busy time, not the feed) | zajętość; in running text "kiedy masz zajęte" |
+| Apple Account (Apple's own Polish UI) | Konto Apple; its sections "Logowanie i bezpieczeństwo", "Hasła dla aplikacji" |
+| translation (noun; booking-page languages) | tłumaczenie (pl. tłumaczenia); "%{language} translations" → "Tłumaczenia: %{language}", "Your %{language} translations" → "Tłumaczenia na ten język (%{language})": `%{language}` is filled with the language's own name and can't be declined |
+| translate | przetłumaczyć (pf.) / tłumaczyć (impf.); "%{translated}/%{total} translated" → "Przetłumaczono %{translated}/%{total}" |
+| original language (the language the host writes their texts in) | język oryginału; "in %{language}" → "w języku oryginału (%{language})"; the original text is oryginał ("w oryginale"), and the badge beside that language reads "oryginał" |
+| translation language (a language the host translates into) | język tłumaczenia (pl. "języki tłumaczeń": "w językach tłumaczeń") |
+| language switcher (the visitor-facing control on the booking page) | przełącznik języka |
+| outdated (a translation whose original changed) | nieaktualny; status "Nieaktualne"; counted "%{count} nieaktualny tekst / nieaktualne teksty / nieaktualnych tekstów" |
+| missing (a text not translated yet) | "Brak" as the status pill; attributive "brakujące" ("Tylko brakujące lub nieaktualne") |
+| translated (status) | Przetłumaczone |
+| review (the link to a language's review page) | Sprawdź |
+
+### Booking series
+
+A **series** is several sessions of one meeting type that a booker books with a host in one go; each **session** is one meeting of that series. The terms below are the ones `emails_booking_series` uses; keep them in every series string.
+
+| English | pl |
+|---|---|
+| session (one meeting within a booking series) | **sesja** (`Sesja %{position} z %{count}`, `Zarządzaj wszystkimi sesjami`) |
+| series (a booking series) | **seria** (`Nowa seria`) |
+
+### Booking pages (a host's extra pages)
+
+A host has one **main page** at `/<username>` and may add extra **booking pages**, each at `/<username>/<page>` with its own theme and meeting types. An extra page is still a booking page, so it uses the same noun as the generic entry; the main page is told apart by its name, never by a different noun.
+
+| English | pl |
+|---|---|
+| booking page (any public page guests book through, extra or main) | **strona rezerwacji** (plural **strony rezerwacji**) |
+| main page (the host's own page at `/<username>`, as opposed to their extra booking pages) | **strona główna** (always with the qualifier; never the bare word for *home page*) |
+| draft (a booking page not public yet because it lists no meeting type) | **wersja robocza** (same word as the poll draft) |
+| address (the URL path of a page, `/<username>/<page>`) | **adres** Nigdy *URL* ani *ścieżka*; adres e-mail i adres miejsca to osobne pojęcia z własnym tłumaczeniem |
 
 ## Notes
 
@@ -234,7 +282,7 @@ The /for profession pages price in złoty at Polish market rates (written "300 P
 savings calculator's `hourly_rate` for `pl` is a złoty figure. Tymeslot's own plan prices stay as
 the placeholders give them.
 
-`profession_in_text` in `priv/professions/pl/*.exs` is the lowercase nominative plural
+`profession_in_text` in `priv/professions/*/pl.exs` is the lowercase nominative plural
 ("fizjoterapeuci", "konsultanci IT", "instruktorzy pilatesu"). Polish cannot put it after "dla",
 so the /for msgstrs that use it make the profession the subject: "Wszystko, czego potrzebują
 %{profession_in_text}.", "Konfiguracja, od której mogą zacząć %{profession_in_text}".

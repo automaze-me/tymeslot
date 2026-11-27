@@ -17,7 +17,9 @@ defmodule TymeslotWeb.AccountRestoreController do
   use Gettext, backend: TymeslotWeb.Gettext
 
   alias Tymeslot.Auth
+  alias Tymeslot.Auth.AccountDeletion
   alias Tymeslot.Infrastructure.Config
+  alias Tymeslot.Integrations.Calendar
   alias TymeslotWeb.AccountRestoreHTML
   alias TymeslotWeb.Helpers.DeletionDate
 
@@ -41,17 +43,9 @@ defmodule TymeslotWeb.AccountRestoreController do
   end
 
   defp restore_user(conn, user) do
-    case Auth.restore_account(user) do
-      {:ok, _restored} ->
-        conn
-        |> put_flash(
-          :info,
-          dgettext(
-            "auth",
-            "Welcome back. Your account has been restored and will not be deleted."
-          )
-        )
-        |> to_dashboard()
+    case AccountDeletion.restore_account(user) do
+      {:ok, restored} ->
+        after_restore(conn, Calendar.booking_page_health(restored.id))
 
       {:error, :not_pending} ->
         to_dashboard(conn)
@@ -68,8 +62,35 @@ defmodule TymeslotWeb.AccountRestoreController do
     end
   end
 
+  # Credentials refused while the account waited (often revoked by the owner on
+  # their way out) leave the booking page offering no times, and the reconnect
+  # email went out before the restore, so the restore lands on the fix.
+  defp after_restore(conn, {:credentials_refused, names}) do
+    conn
+    |> put_flash(
+      :error,
+      dngettext(
+        "auth",
+        "Welcome back. Your account has been restored, but %{names} needs reconnecting. Until you reconnect it, your booking page may not offer times or take bookings.",
+        "Welcome back. Your account has been restored, but %{names} need reconnecting. Until you reconnect them, your booking page may not offer times or take bookings.",
+        length(names),
+        names: Enum.join(names, ", ")
+      )
+    )
+    |> redirect(to: ~p"/dashboard/integrations?tab=calendars")
+  end
+
+  defp after_restore(conn, _health) do
+    conn
+    |> put_flash(
+      :info,
+      dgettext("auth", "Welcome back. Your account has been restored and will not be deleted.")
+    )
+    |> to_dashboard()
+  end
+
   defp render_page(conn, user, error \\ nil) do
-    if Auth.account_restorable?(user, DateTime.utc_now()) do
+    if AccountDeletion.account_restorable?(user, DateTime.utc_now()) do
       conn
       |> prepare()
       |> render(:show,

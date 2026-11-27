@@ -29,6 +29,7 @@ defmodule Tymeslot.Availability.Travel do
   alias Tymeslot.Availability.TravelPeriodDaySchema
   alias Tymeslot.Availability.TravelPeriodQueries
   alias Tymeslot.Availability.TravelPeriodSchema
+  alias Tymeslot.Clock
   alias Tymeslot.Infrastructure.AvailabilityCache
   alias Tymeslot.Profiles
   alias Tymeslot.Profiles.ProfileQueries
@@ -85,6 +86,29 @@ defmodule Tymeslot.Availability.Travel do
       {:error, :not_found} -> Profiles.get_default_timezone()
     end
   end
+
+  @doc """
+  The zone the host's own dashboard (the calendar and the day's agenda) shows
+  times in: a trip covering today's, else the profile's own
+  (`Profiles.timezone/1`), so an account with no trips reads exactly as
+  upstream's does.
+
+  Today is taken in UTC rather than in the host's zone, because which zone
+  that is, is what this resolves. Around a trip's first or last midnight the
+  dashboard may show the other zone for a few hours; it corrects itself on
+  the next load.
+  """
+  @spec dashboard_timezone(map() | nil) :: String.t()
+  def dashboard_timezone(%{id: profile_id} = profile) when is_integer(profile_id) do
+    today = Clock.utc_today()
+
+    case for_window(profile_id, today, today) do
+      [%{timezone: zone} | _rest] when is_binary(zone) -> zone
+      _no_trip -> Profiles.timezone(profile)
+    end
+  end
+
+  def dashboard_timezone(profile), do: Profiles.timezone(profile)
 
   @doc """
   Every trip a profile owns, earliest first.

@@ -10,7 +10,7 @@ defmodule Tymeslot.Meetings.GuestQueries do
 
   alias Ecto.Changeset
   alias Tymeslot.Meetings.GuestSchema, as: Guest
-  alias Tymeslot.Meetings.MeetingSchema, as: Meeting
+  alias Tymeslot.Meetings.ParticipantQueries
   alias Tymeslot.Meetings.ParticipantSchema, as: Participant
   alias Tymeslot.Repo
   alias Tymeslot.Security.Token
@@ -77,10 +77,7 @@ defmodule Tymeslot.Meetings.GuestQueries do
       |> where([g], g.meeting_id == ^meeting_id)
       |> where(
         [g],
-        is_nil(g.participant_id) or
-          g.participant_id in subquery(
-            from(p in Participant, where: is_nil(p.cancelled_at), select: p.id)
-          )
+        is_nil(g.participant_id) or g.participant_id in subquery(live_visible_seat_ids())
       )
       |> update([g],
         set: [notified_end_time: fragment("COALESCE(?, ?)", g.notified_end_time, ^previous_end)]
@@ -101,7 +98,7 @@ defmodule Tymeslot.Meetings.GuestQueries do
   end
 
   @doc "Reads a guest's RSVP status as it stands now; `nil` when the guest is gone."
-  @spec get_status(Guest.t()) :: String.t() | nil
+  @spec get_status(Guest.t()) :: Guest.status() | nil
   def get_status(%Guest{id: id}) do
     Guest
     |> where([g], g.id == ^id)
@@ -133,6 +130,20 @@ defmodule Tymeslot.Meetings.GuestQueries do
   def list_for_participant(participant_id) do
     Guest
     |> where([g], g.participant_id == ^participant_id)
+    |> order_by([g], asc: g.inserted_at)
+    |> Repo.all()
+  end
+
+  @doc """
+  Lists the guests belonging to one participant whose confirmation email has
+  gone out, oldest first. A follow-up about the meeting (such as a moved
+  session) goes only to these: a guest never told of the booking must not
+  learn of it from a change notice.
+  """
+  @spec list_notified_for_participant(binary()) :: [Guest.t()]
+  def list_notified_for_participant(participant_id) do
+    Guest
+    |> where([g], g.participant_id == ^participant_id and not is_nil(g.confirmation_sent_at))
     |> order_by([g], asc: g.inserted_at)
     |> Repo.all()
   end
@@ -179,7 +190,31 @@ defmodule Tymeslot.Meetings.GuestQueries do
       |> where([g], g.meeting_id == ^meeting_id)
       |> Repo.update_all(
         set: [
-          status: "pending",
+          status: :pending,
+          responded_at: nil,
+          reminders_sent: nil,
+          updated_at: DateTime.utc_now(:second)
+        ]
+      )
+
+    count
+  end
+
+  @doc """
+  `reset_for_new_time/1` for a planned session its host moved
+  (`Tymeslot.Meetings.SessionMove`): the guests answer for the new time,
+  except that a guest who declined keeps their answer. They are told the
+  new time like everyone else and can still say yes, which then has to
+  find a free seat; reset to pending, they would take one unasked.
+  """
+  @spec reset_for_moved_session(binary()) :: non_neg_integer()
+  def reset_for_moved_session(meeting_id) do
+    {count, _rows} =
+      Guest
+      |> where([g], g.meeting_id == ^meeting_id and g.status != :declined)
+      |> Repo.update_all(
+        set: [
+          status: :pending,
           responded_at: nil,
           reminders_sent: nil,
           updated_at: DateTime.utc_now(:second)
@@ -248,7 +283,7 @@ defmodule Tymeslot.Meetings.GuestQueries do
     |> where([g], g.meeting_id == ^meeting_id)
     |> live_owner()
     |> where([g], not is_nil(g.confirmation_sent_at))
-    |> where([g], g.status != "declined")
+    |> where([g], g.status != :declined)
     |> order_by([g], asc: g.inserted_at, asc: g.email)
     |> Repo.all()
     |> Enum.reject(&reminder_sent?(&1, value, unit))
@@ -273,12 +308,25 @@ defmodule Tymeslot.Meetings.GuestQueries do
   end
 
   # Keeps guests with no participant, or whose participant still holds their
-  # seat, and preloads that participant so a caller can name the booker.
+  # seat and may be seen (not awaiting email verification), and preloads that
+  # participant so a caller can name the booker.
   defp live_owner(query) do
     query
     |> join(:left, [g], p in assoc(g, :participant), as: :owner)
-    |> where([g, owner: p], is_nil(g.participant_id) or is_nil(p.cancelled_at))
+    |> where(
+      [g],
+      is_nil(g.participant_id) or g.participant_id in subquery(live_visible_seat_ids())
+    )
     |> preload([owner: p], participant: p)
+  end
+
+  # The seats whose guests count as invited: live, and not held for their
+  # booker's email verification (`ParticipantQueries.where_visible/1`). A held
+  # seat's guests are nobody's business but the booker's until they verify.
+  defp live_visible_seat_ids do
+    ParticipantQueries.where_visible(
+      from(p in Participant, where: is_nil(p.cancelled_at), select: p.id)
+    )
   end
 
   # Entries are written as string-keyed maps and read back from jsonb the same
@@ -290,37 +338,6 @@ defmodule Tymeslot.Meetings.GuestQueries do
       %{"value" => v, "unit" => u} -> v == value and u == unit
       %{value: v, unit: u} -> v == value and u == unit
       _other -> false
-    end)
-  end
-
-  @doc """
-  Returns a map of `meeting_uid => RSVP summary` for every meeting the given
-  user organises that has at least one guest. One grouped query for the whole
-  dashboard, keyed by `uid` so both the bookings list and the calendar grid
-  (whose events carry the meeting `uid`) can look up a summary directly.
-  """
-  @spec rsvp_summaries_for_user(integer()) :: %{String.t() => Guest.summary()}
-  def rsvp_summaries_for_user(user_id) do
-    query =
-      from(g in Guest,
-        join: m in Meeting,
-        on: m.id == g.meeting_id,
-        where: m.organizer_user_id == ^user_id,
-        group_by: [m.uid, g.status],
-        select: {m.uid, g.status, count(g.id)}
-      )
-
-    query
-    |> Repo.all()
-    |> Enum.reduce(%{}, fn {uid, status, count}, acc ->
-      summary = Map.get(acc, uid, Guest.empty_summary())
-
-      summary =
-        summary
-        |> Map.update!(:total, &(&1 + count))
-        |> Map.update!(Guest.status_key(status), &(&1 + count))
-
-      Map.put(acc, uid, summary)
     end)
   end
 end

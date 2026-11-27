@@ -1,6 +1,6 @@
 defmodule Tymeslot.Bookings.FollowCalendarTest do
   @moduledoc """
-  `FollowCalendar.execute/3` against the real email service: a host moved a
+  `FollowCalendar.execute/4` against the real email service: a host moved a
   booked meeting in their own calendar, and the booking follows that time.
 
   The move must do everything a reschedule does afterwards (emails, reminders,
@@ -17,7 +17,9 @@ defmodule Tymeslot.Bookings.FollowCalendarTest do
   import Mox
   import Tymeslot.ConfigTestHelpers
   import Tymeslot.Factory
+  import Tymeslot.WorkerTestHelpers
 
+  alias Ecto.Changeset
   alias Ecto.UUID
   alias Tymeslot.Bookings.FollowCalendar
   alias Tymeslot.Emails.EmailScheduler
@@ -27,6 +29,7 @@ defmodule Tymeslot.Bookings.FollowCalendarTest do
   alias Tymeslot.TestMocks
   alias Tymeslot.Workers.CalendarEventWorker
   alias Tymeslot.Workers.EmailWorker
+  alias Tymeslot.Workers.VideoRoomWorker
   alias Tymeslot.Workers.VideoSyncWorker
   alias Tymeslot.Workers.WebhookWorker
 
@@ -67,7 +70,7 @@ defmodule Tymeslot.Bookings.FollowCalendarTest do
     %{user: user}
   end
 
-  describe "execute/3" do
+  describe "execute/4" do
     test "moves the meeting and follows a changed length", %{user: user} do
       meeting = insert_future_meeting(user)
       {new_start, new_end} = new_times(meeting)
@@ -81,7 +84,7 @@ defmodule Tymeslot.Bookings.FollowCalendarTest do
     end
 
     test "advances ical_sequence and clears the external-change flag", %{user: user} do
-      meeting = insert_future_meeting(user, calendar_sync_status: "externally_modified")
+      meeting = insert_future_meeting(user, calendar_sync_status: :externally_modified)
       {new_start, new_end} = new_times(meeting)
 
       assert {:ok, updated} = FollowCalendar.execute(meeting, new_start, new_end)
@@ -107,6 +110,31 @@ defmodule Tymeslot.Bookings.FollowCalendarTest do
       assert {:ok, _updated} = FollowCalendar.execute(meeting, new_start, new_end)
 
       refute_enqueued(worker: CalendarEventWorker)
+    end
+
+    test "a guard refusing the locked row writes and sends nothing", %{user: user} do
+      stale = insert_future_meeting(user, calendar_sync_status: :externally_modified)
+      {new_start, new_end} = new_times(stale)
+
+      # A confirm from another tab moved the booking after `stale` was read,
+      # clearing the flag; only the locked row knows.
+      stale
+      |> Changeset.change(calendar_sync_status: nil)
+      |> Repo.update!()
+
+      still_flagged = fn
+        %{calendar_sync_status: :externally_modified} -> :ok
+        _current -> {:error, :not_flagged}
+      end
+
+      assert {:error, :not_flagged} =
+               FollowCalendar.execute(stale, new_start, new_end, guard: still_flagged)
+
+      reloaded = Repo.get!(MeetingSchema, stale.id)
+      assert reloaded.start_time == stale.start_time
+      assert reloaded.ical_sequence == stale.ical_sequence
+      refute_enqueued(worker: EmailWorker, args: %{"action" => "send_reschedule_emails"})
+      refute_enqueued(worker: VideoSyncWorker)
     end
 
     test "re-pins the reminders to the new time", %{user: user} do
@@ -164,6 +192,36 @@ defmodule Tymeslot.Bookings.FollowCalendarTest do
       refute attendee.text_body =~ "You moved this meeting in your calendar."
     end
 
+    test "still tells the host they moved it when the meeting's room comes later",
+         %{user: user} do
+      integration = insert(:video_integration, user: user, provider: "mirotalk")
+
+      meeting =
+        insert_future_meeting(user,
+          attendee_name: "Ada Attendee",
+          video_integration_id: integration.id,
+          video_room_id: nil
+        )
+
+      {new_start, new_end} = new_times(meeting)
+
+      assert {:ok, _updated} = FollowCalendar.execute(meeting, new_start, new_end)
+
+      # The room's job owns the announcement, so nothing is sent until it runs.
+      refute_enqueued(worker: EmailWorker, args: %{"action" => "send_reschedule_emails"})
+
+      [job] = all_enqueued(worker: VideoRoomWorker, args: %{"meeting_id" => meeting.id})
+      expect_mirotalk_success()
+      assert :ok = perform_job(VideoRoomWorker, job.args)
+
+      organizer = delivered_emails()[meeting.organizer_email]
+
+      for body <- [organizer.text_body, organizer.html_body] do
+        assert body =~ "You moved this meeting in your calendar."
+        refute body =~ "has moved your meeting"
+      end
+    end
+
     test "resets and emails the booking's guests", %{user: user} do
       meeting = insert_future_meeting(user)
       {new_start, new_end} = new_times(meeting)
@@ -171,11 +229,11 @@ defmodule Tymeslot.Bookings.FollowCalendarTest do
       {:ok, guest} =
         GuestQueries.insert_guest(%{meeting_id: meeting.id, email: "guest@example.com"})
 
-      {:ok, _rsvp} = GuestQueries.update_rsvp(guest, %{status: "accepted"})
+      {:ok, _rsvp} = GuestQueries.update_rsvp(guest, %{status: :accepted})
 
       assert {:ok, _updated} = FollowCalendar.execute(meeting, new_start, new_end)
 
-      assert [%{status: "pending"}] = GuestQueries.list_for_meeting(meeting.id)
+      assert [%{status: :pending}] = GuestQueries.list_for_meeting(meeting.id)
       send_reschedule_emails()
       assert_received {:email, %{to: [{_name, "guest@example.com"}]}}
     end
@@ -239,7 +297,7 @@ defmodule Tymeslot.Bookings.FollowCalendarTest do
           start_time: start_time,
           end_time: DateTime.add(start_time, 30, :minute),
           duration: 30,
-          status: "confirmed"
+          status: :confirmed
         ],
         attrs
       )

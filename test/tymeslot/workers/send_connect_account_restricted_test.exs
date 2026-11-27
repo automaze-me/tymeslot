@@ -7,6 +7,7 @@ defmodule Tymeslot.Workers.SendConnectAccountRestrictedTest do
 
   alias Ecto.UUID
   alias Tymeslot.MeetingPayments.ConnectAccountQueries
+  alias Tymeslot.Profiles
   alias Tymeslot.Workers.SendConnectAccountRestricted
 
   # Swoosh's test adapter posts {:email, ...} to whichever process calls
@@ -31,7 +32,7 @@ defmodule Tymeslot.Workers.SendConnectAccountRestrictedTest do
       payouts_enabled: false,
       details_submitted: true,
       disabled_reason: "requirements.past_due",
-      status: "active"
+      status: :active
     }
 
     insert(:connect_account, Map.merge(defaults, Map.new(attrs)))
@@ -68,6 +69,24 @@ defmodule Tymeslot.Workers.SendConnectAccountRestrictedTest do
       refute email.text_body =~ "RESTORE YOUR ACCOUNT"
     end
 
+    test "greets the host by their profile name when the account has none" do
+      account = insert_account(%{}, %{name: nil})
+      {:ok, profile} = Profiles.get_or_create_profile(account.user_id)
+      {:ok, _profile} = Profiles.update_full_name(profile, "Bob Profile")
+
+      assert :ok =
+               perform_job(SendConnectAccountRestricted, %{
+                 "connect_account_id" => account.id,
+                 "user_id" => account.user_id,
+                 "stripe_account_id" => account.stripe_account_id,
+                 "disabled_reason" => "requirements.past_due"
+               })
+
+      assert_received {:email, email}
+      assert email.to == [{"Bob Profile", "host@example.com"}]
+      assert email.text_body =~ "Bob Profile,"
+    end
+
     test "discards when connect_account is missing" do
       assert {:discard, "connect_account not found"} =
                perform_job(SendConnectAccountRestricted, %{
@@ -82,7 +101,7 @@ defmodule Tymeslot.Workers.SendConnectAccountRestrictedTest do
         ConnectAccountQueries.update(account, %{
           user_id: nil,
           deleted_at: DateTime.utc_now(:second),
-          status: "deleted",
+          status: :deleted,
           charges_enabled: false
         })
 

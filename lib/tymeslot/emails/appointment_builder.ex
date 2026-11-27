@@ -1,18 +1,20 @@
 defmodule Tymeslot.Emails.AppointmentBuilder do
   @moduledoc """
   Builds appointment details payloads for email templates and delivery adapters.
-  Extracted from EmailWorker to keep the worker focused on orchestration.
   """
 
   require Logger
   alias Tymeslot.BookingPages
-  alias Tymeslot.Bookings.BookingTitle
+  alias Tymeslot.BookingPages.BookedThrough
   alias Tymeslot.Bookings.MeetingLinks
+  alias Tymeslot.ContentTranslations.AttendeeTexts
   alias Tymeslot.Emails.HostClock
   alias Tymeslot.Emails.RecipientLocale
   alias Tymeslot.Emails.Shared.BookingRequestLocation
   alias Tymeslot.Emails.Shared.Formatting
-  alias Tymeslot.MeetingPayments
+  alias Tymeslot.MeetingPayments.BookingPayments
+  alias Tymeslot.Meetings.GuestQueries
+  alias Tymeslot.Meetings.HostManaged
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Meetings.Recipient
   alias Tymeslot.Meetings.Seats
@@ -44,6 +46,7 @@ defmodule Tymeslot.Emails.AppointmentBuilder do
     meeting
     |> Recipient.as_seen_by(recipient)
     |> build(reminder_interval)
+    |> with_seat_payment(recipient)
   end
 
   @doc """
@@ -91,13 +94,15 @@ defmodule Tymeslot.Emails.AppointmentBuilder do
   left or moved (name, email, phone, company, message, answers), but never
   carries that participant's seat links: the organiser's way to act on the
   meeting is their dashboard, and the seat links are the participant's
-  credentials. `:seats_taken` and `:capacity` say how full the slot is now.
+  credentials. `:seats_taken` and `:capacity` say how full the slot is now: people
+  booked, not the seats held for bookers still paying.
   """
   @spec for_organizer_of_seat(MeetingSchema.t(), Recipient.t()) ::
           Tymeslot.Emails.EmailService.appointment_details()
   def for_organizer_of_seat(%MeetingSchema{} = meeting, %Recipient{kind: :participant} = seat) do
     meeting
     |> from_meeting(seat, nil)
+    |> with_original_texts()
     |> Map.merge(organizer_group_links())
     |> Map.merge(%{seats_taken: Seats.seats_taken(meeting.id), capacity: meeting.capacity})
   end
@@ -112,7 +117,7 @@ defmodule Tymeslot.Emails.AppointmentBuilder do
   @spec for_organizer_of_group(MeetingSchema.t(), non_neg_integer(), map() | nil) ::
           Tymeslot.Emails.EmailService.appointment_details()
   def for_organizer_of_group(%MeetingSchema{} = meeting, participant_count, reminder \\ nil) do
-    details = from_meeting(meeting, reminder)
+    details = meeting |> from_meeting(reminder) |> with_original_texts()
 
     label =
       Gettext.with_locale(TymeslotWeb.Gettext, details.organizer_locale, fn ->
@@ -125,6 +130,53 @@ defmodule Tymeslot.Emails.AppointmentBuilder do
     |> Map.merge(organizer_group_links())
     |> Map.put(:attendee_name, label)
   end
+
+  @doc """
+  The organiser's copy of `details` for `meeting`. For a meeting the host
+  manages (`Tymeslot.Meetings.HostManaged.managed?/1`, one confirmed from a poll)
+  nobody booked it: the person in its attendee fields is one of its guests.
+  So the copy is about the meeting and its guests instead, named after its
+  title (`:attendee_name`, which the organiser's templates name the other
+  party by), with `:host_managed` and `:guests` (each `%{name:, email:}`, the
+  name nil where the guest gave none) set, no attendee to
+  reply to, and its links pointing at the dashboard, since the public
+  booking links are refused for such a meeting. Any other meeting's
+  `details` come back unchanged.
+  """
+  @spec organizer_copy(map(), MeetingSchema.t()) :: map()
+  def organizer_copy(details, %MeetingSchema{} = meeting) do
+    details = with_original_texts(details)
+
+    if HostManaged.managed?(meeting) do
+      details
+      |> Map.merge(organizer_group_links())
+      |> Map.merge(%{
+        host_managed: true,
+        guests:
+          meeting.id
+          |> GuestQueries.list_for_meeting()
+          |> Enum.map(&%{name: &1.name, email: &1.email}),
+        attendee_name: meeting.title,
+        attendee_email: nil,
+        attendee_phone: nil,
+        attendee_company: nil,
+        attendee_message: nil
+      })
+    else
+      details
+    end
+  end
+
+  @doc """
+  `details` in the organiser's own wording. The payload is built for the
+  attendee, in their language, and so carries the attendee's copies of the
+  meeting type, description, location and questions (`AttendeeTexts`); the
+  organiser reads the originals. `details` without an attendee copy come
+  back unchanged.
+  """
+  @spec with_original_texts(map()) :: map()
+  def with_original_texts(details),
+    do: Map.merge(details, Map.get(details, :original_texts, %{}))
 
   defp organizer_group_links do
     %{
@@ -145,25 +197,35 @@ defmodule Tymeslot.Emails.AppointmentBuilder do
       organizer_profile = organizer_profile(meeting)
       organizer_locale = RecipientLocale.locale_for_user_id(Map.get(meeting, :organizer_user_id))
 
-      base_details = base_details(meeting)
+      base_details = base_details(meeting, attendee_locale)
       timezone_details = timezone_details(meeting, owner_timezone, attendee_timezone)
       participant_details = participant_details(meeting, organizer_profile)
-      preparation_details = preparation_details()
       url_details = url_details(meeting, organizer_profile)
       reminder_details = reminder_details(meeting, reminder_interval)
 
       base_details
       |> Map.merge(timezone_details)
       |> Map.merge(participant_details)
-      |> Map.merge(preparation_details)
       |> Map.merge(url_details)
       |> Map.merge(reminder_details)
       |> Map.put(:attendee_locale, attendee_locale)
       |> Map.put(:organizer_locale, organizer_locale)
       |> Map.put(:organizer_time_format, organizer_time_format(meeting, organizer_locale))
       |> Map.put(:booking_payment, booking_payment_for(meeting))
+      # Only the host's emails name it (`TemplateHelper.organizer_meeting_details/1`):
+      # which of their pages a booking came through is the host's business.
+      |> Map.put(:booking_page_name, BookedThrough.name(meeting))
     end)
   end
+
+  # A group meeting's payments belong to its seats, so `build/2` finds none
+  # for the meeting: a participant's details carry their own seat's payment
+  # (nil for a free seat), and the organiser's seat email, built from the
+  # same recipient, carries it too.
+  defp with_seat_payment(details, %Recipient{kind: :participant, participant_id: id}),
+    do: Map.put(details, :booking_payment, BookingPayments.payment_for_participant(id))
+
+  defp with_seat_payment(details, _recipient), do: details
 
   # The organiser's chosen clock, resolved once per payload rather than per
   # template. Deliberately namespaced away from the plain `:time_format` key the
@@ -175,8 +237,22 @@ defmodule Tymeslot.Emails.AppointmentBuilder do
   # Look up the booking payment row attached to this meeting, if any.
   # Free bookings have no booking_payment row, so this returns nil and the
   # email template short-circuits the receipt block.
-  defp booking_payment_for(%{id: meeting_id}) when is_binary(meeting_id),
-    do: MeetingPayments.payment_for_meeting(meeting_id)
+  #
+  # A session of a paid series shares one payment with every other session,
+  # so its amounts are the series', not the session's: while any session
+  # still goes ahead, a per-session email shows no receipt, payout or
+  # outstanding balance (which share of it has been refunded is not
+  # recorded per session). Once none goes ahead, what is left is owed back
+  # as for any released booking.
+  defp booking_payment_for(%{id: meeting_id}) when is_binary(meeting_id) do
+    case BookingPayments.payment_for_meeting(meeting_id) do
+      %{series_id: series_id} = payment when is_binary(series_id) ->
+        if BookingPayments.series_released?(payment), do: payment
+
+      payment ->
+        payment
+    end
+  end
 
   defp booking_payment_for(_meeting), do: nil
 
@@ -229,30 +305,55 @@ defmodule Tymeslot.Emails.AppointmentBuilder do
   # The title is the attendee's: this payload is built in their locale, and
   # the attendee and guest copies carry it into the `.ics` they import. The
   # organiser's copies do not render it.
-  defp base_details(meeting) do
-    title = BookingTitle.localise(meeting)
+  #
+  # The meeting type, description, location and questions are the attendee's
+  # copies when the booking carries them in this locale (`AttendeeTexts`);
+  # `:original_texts` keeps the organiser's for their copies.
+  defp base_details(meeting, attendee_locale) do
+    attendee_meeting = AttendeeTexts.attendee_view(meeting, attendee_locale)
+    title = attendee_meeting.title
 
     %{
       uid: meeting.calendar_uid,
       title: title,
       organizer_user_id: Map.get(meeting, :organizer_user_id),
       summary: if(meeting.summary in [nil, meeting.title], do: title, else: meeting.summary),
-      description: meeting.description || "",
       start_time: meeting.start_time,
       end_time: meeting.end_time,
       date: DateTime.to_date(meeting.start_time),
       duration: meeting.duration,
-      location: format_location(meeting),
       location_type: determine_location_type(meeting),
-      location_details: format_location_details(meeting),
-      meeting_type: meeting.meeting_type,
       # Above 1 for a group meeting, whose participants' emails say they hold
       # one of these spots (`Tymeslot.Emails.Shared.GroupSession`).
       capacity: Map.get(meeting, :capacity),
       ical_sequence: Map.get(meeting, :ical_sequence) || 0,
-      custom_fields_snapshot: Map.get(meeting, :custom_fields_snapshot) || [],
       custom_field_answers: Map.get(meeting, :custom_field_answers) || %{}
     }
+    |> Map.merge(snapshot_texts(attendee_meeting))
+    |> put_original_texts(meeting, attendee_meeting)
+  end
+
+  defp snapshot_texts(meeting) do
+    %{
+      description: meeting.description || "",
+      location: format_location(meeting),
+      location_details: format_location_details(meeting),
+      meeting_type: meeting.meeting_type,
+      custom_fields_snapshot: Map.get(meeting, :custom_fields_snapshot) || []
+    }
+  end
+
+  defp put_original_texts(details, meeting, meeting), do: details
+
+  # The organiser's copies also take back the stored title, which names the
+  # meeting type in the organiser's own wording.
+  defp put_original_texts(details, meeting, _attendee_meeting) do
+    original =
+      meeting
+      |> snapshot_texts()
+      |> Map.merge(%{title: meeting.title, summary: meeting.summary || meeting.title})
+
+    Map.put(details, :original_texts, original)
   end
 
   defp determine_location_type(meeting), do: BookingRequestLocation.type(meeting)
@@ -284,14 +385,6 @@ defmodule Tymeslot.Emails.AppointmentBuilder do
       organizer_note: meeting.organizer_note,
       attendee_phone: meeting.attendee_phone,
       attendee_company: meeting.attendee_company
-    }
-  end
-
-  defp preparation_details do
-    %{
-      contact_info: dgettext("emails", "reply to this email"),
-      allow_contact: true,
-      time_until_friendly: dgettext("emails", "in 30 minutes")
     }
   end
 
@@ -345,8 +438,28 @@ defmodule Tymeslot.Emails.AppointmentBuilder do
         meeting
         |> Map.get(:reminders)
         |> Reminders.normalize_reminders()
-        |> handle_normalized_reminders(meeting)
+        |> upcoming_reminders(meeting)
     end
+  end
+
+  # Describe only the reminders that will still be sent: one whose send time
+  # has already passed (a booking made two days ahead of a meeting with a
+  # three-day reminder) is never scheduled, so counting it would promise the
+  # attendee an email they will not get.
+  defp upcoming_reminders([], meeting), do: handle_normalized_reminders([], meeting)
+
+  defp upcoming_reminders(reminders, meeting) do
+    now = DateTime.utc_now()
+
+    case Enum.filter(reminders, &reminder_ahead?(&1, meeting.start_time, now)) do
+      [] -> legacy_reminder_details(nil)
+      upcoming -> handle_normalized_reminders(upcoming, meeting)
+    end
+  end
+
+  defp reminder_ahead?(%{value: value, unit: unit}, start_time, now) do
+    send_at = DateTime.add(start_time, -Reminders.reminder_interval_seconds(value, unit), :second)
+    DateTime.after?(send_at, now)
   end
 
   defp build_reminder_details_from_interval(%{value: value, unit: unit}) do
@@ -447,16 +560,19 @@ defmodule Tymeslot.Emails.AppointmentBuilder do
     end
   end
 
-  # Derive a display location from the meeting's fields. When a video URL is
-  # present the location is "Video Call" regardless of any physical location
-  # stored on the record. When nothing is set, return nil so the rendering
-  # layer (`Formatting.format_location/1`) substitutes the localised "TBD".
+  # Derive a display location from the meeting's fields. A meeting held at a
+  # named place keeps it even with a video room (`BookingRequestLocation.place/1`);
+  # otherwise, when a video URL is present, the location is "Video Call".
+  # When nothing is set, return nil so the rendering layer
+  # (`Formatting.format_location/1`) substitutes the localised "TBD".
   # Legacy meetings persisted the English placeholder before that change —
   # treat it as nil here so they also render translated.
   defp format_location(meeting) do
     cond do
+      place = BookingRequestLocation.place(meeting) -> place
       meeting.meeting_url -> "Video Call"
-      meeting.location in [nil, "", "To be determined"] -> nil
+      meeting.location in [nil, ""] -> nil
+      BookingRequestLocation.legacy_placeholder(meeting.location) == :to_be_determined -> nil
       true -> meeting.location
     end
   end

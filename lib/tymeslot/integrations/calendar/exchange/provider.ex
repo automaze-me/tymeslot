@@ -3,9 +3,7 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
   Microsoft Exchange calendar provider, speaking EWS.
 
   Reads busy time and calendar items, and writes confirmed bookings back
-  through `Exchange.Writes` (`CreateItem`, `UpdateItem`, `DeleteItem`). It was
-  read-only until the write path landed, and nothing in this module should
-  still say otherwise.
+  through `Exchange.Writes` (`CreateItem`, `UpdateItem`, `DeleteItem`).
 
   Targets **on-premises** Exchange Server (2016, 2019, SE). Exchange Online is
   served by the `:outlook` provider over Microsoft Graph instead, and its EWS
@@ -35,11 +33,12 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
       `display_only` rows. `item_client_configs/1` builds the one client per
       selected folder that read fans out over.
 
-  The split exists because the item path cannot see a recurring series. A
-  server was observed answering a `CalendarView` with a single
-  `RecurringMaster` dated to the first occurrence, and with nothing at all for
-  a window covering later ones, so an organiser booked every morning reads as
-  free from the second day on. `GetUserAvailability` expands the series
+  The split exists because the item path cannot be relied on to see a
+  recurring series. Exchange and current grommunio versions expand it into
+  occurrences, but an older grommunio was observed answering a `CalendarView`
+  with a single `RecurringMaster` dated to the first occurrence, and with
+  nothing at all for a window covering later ones, so an organiser booked
+  every morning reads as free from the second day on. `GetUserAvailability` expands the series
   server-side. It answers no item identity in return — no id, no subject, no
   change key — which is why it cannot simply replace the item path.
 
@@ -458,8 +457,7 @@ defmodule Tymeslot.Integrations.Calendar.Exchange.Provider do
 
   The item id lands in `provider_event_id`, which is the column the next
   update addresses the item by; Exchange has no iCalendar uid to answer with,
-  so `uid` carries the same id rather than a value nothing on the server
-  would recognise.
+  so the `CreatedEvent` carries no `uid`.
   """
   @impl Tymeslot.Integrations.Calendar.Provider
   def create_event(client, event_data) do

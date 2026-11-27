@@ -1,15 +1,18 @@
 defmodule TymeslotWeb.Themes.Rhythm.Theme do
   @moduledoc """
-  Rhythm: sliding design over a video background with a 4-slide booking flow.
+  Rhythm: sliding steps over a video background.
   """
+
+  alias TymeslotWeb.Themes.Rhythm.Meeting.Series
 
   use TymeslotWeb.Themes.Core.Theme,
     live_view: TymeslotWeb.Themes.Rhythm.Scheduling.Live,
+    font: "inter",
     preview_image: "/images/ui/theme-previews/rhythm-theme-preview.webp",
     description:
       dgettext_noop(
         "dashboard_appearance",
-        "Modern sliding design with video background and a 4-slide booking flow."
+        "Modern sliding design: each step slides in on a glass card over a video background."
       ),
     story:
       dgettext_noop(
@@ -30,4 +33,10 @@ defmodule TymeslotWeb.Themes.Rhythm.Theme do
   defdelegate onboarding_preview(assigns),
     to: TymeslotWeb.Themes.Rhythm.OnboardingPreview,
     as: :render
+
+  # The series page is the shared body in Rhythm's own card; the other meeting
+  # pages are its conventional modules.
+  @impl TymeslotWeb.Themes.Core.Behaviour
+  def render_meeting_action(assigns, :series), do: Series.render(assigns)
+  def render_meeting_action(assigns, action), do: super(assigns, action)
 end

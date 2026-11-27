@@ -12,17 +12,16 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmationPaymentTest do
   @moduletag :emails
   @moduletag :payments
 
-  import Mox
-  alias Tymeslot.Emails.Templates.AppointmentConfirmation
-  alias Tymeslot.MeetingPayments.StripeAdapterMock
   import Tymeslot.EmailTestHelpers
 
-  setup :verify_on_exit!
+  alias Tymeslot.Emails.Templates.AppointmentConfirmation
+  alias Tymeslot.StripeFixtures
+  alias Tymeslot.StripeStub
 
   describe "attendee payment receipt block" do
     test "renders payment block with receipt URL when charge fetch succeeds" do
       booking_payment = %{
-        status: "paid",
+        status: :paid,
         amount_cents: 5000,
         currency: "eur",
         application_fee_cents: 25,
@@ -31,9 +30,13 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmationPaymentTest do
         stripe_account_id: "acct_TEST"
       }
 
-      expect(StripeAdapterMock, :retrieve_charge, fn "ch_TEST_RECEIPT", opts ->
-        assert opts[:connect_account] == "acct_TEST"
-        {:ok, %{receipt_url: "https://pay.stripe.com/receipts/r_TEST"}}
+      StripeStub.expect(:retrieve_charge, 1, fn request ->
+        assert request.path == "/v1/charges/ch_TEST_RECEIPT"
+        assert request.headers["stripe-account"] == "acct_TEST"
+
+        StripeFixtures.object("charge", %{
+          "receipt_url" => "https://pay.stripe.com/receipts/r_TEST"
+        })
       end)
 
       details = build_appointment_details(%{booking_payment: booking_payment})
@@ -50,7 +53,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmationPaymentTest do
 
     test "links no receipt whose URL is not a web address" do
       booking_payment = %{
-        status: "paid",
+        status: :paid,
         amount_cents: 5000,
         currency: "eur",
         application_fee_cents: 25,
@@ -59,9 +62,11 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmationPaymentTest do
         stripe_account_id: "acct_TEST"
       }
 
-      expect(StripeAdapterMock, :retrieve_charge, fn _id, _opts ->
-        {:ok, %{receipt_url: "javascript:alert(1)"}}
-      end)
+      StripeStub.expect(
+        :retrieve_charge,
+        1,
+        StripeFixtures.object("charge", %{"receipt_url" => "javascript:alert(1)"})
+      )
 
       details = build_appointment_details(%{booking_payment: booking_payment})
       email = AppointmentConfirmation.render(:attendee, "attendee@example.com", details)
@@ -82,7 +87,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmationPaymentTest do
 
     test "renders payment block without link when receipt fetch fails" do
       booking_payment = %{
-        status: "paid",
+        status: :paid,
         amount_cents: 5000,
         currency: "eur",
         application_fee_cents: 25,
@@ -91,7 +96,8 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmationPaymentTest do
         stripe_account_id: "acct_TEST"
       }
 
-      expect(StripeAdapterMock, :retrieve_charge, fn _id, _opts -> {:error, :api_error} end)
+      # A 5xx on a GET is sent 3 times in all.
+      StripeStub.expect(:retrieve_charge, 3, {:error_fixture, "api_error"})
 
       details = build_appointment_details(%{booking_payment: booking_payment})
       email = AppointmentConfirmation.render(:attendee, "attendee@example.com", details)
@@ -105,7 +111,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmationPaymentTest do
 
     test "renders payment block without link when receipt URL is missing" do
       booking_payment = %{
-        status: "paid",
+        status: :paid,
         amount_cents: 5000,
         currency: "eur",
         application_fee_cents: 25,
@@ -114,19 +120,52 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmationPaymentTest do
         stripe_account_id: "acct_TEST"
       }
 
-      expect(StripeAdapterMock, :retrieve_charge, fn _id, _opts -> {:ok, %{receipt_url: nil}} end)
+      StripeStub.expect(
+        :retrieve_charge,
+        1,
+        StripeFixtures.object("charge", %{"receipt_url" => nil})
+      )
 
       details = build_appointment_details(%{booking_payment: booking_payment})
       email = AppointmentConfirmation.render(:attendee, "attendee@example.com", details)
 
       refute email.html_body =~ "View receipt"
     end
+
+    # Stripe's test card 4000 0000 0000 0259 opens a dispute the moment the
+    # charge is captured, so the dispute can land before this email renders.
+    test "renders the receipt for a payment already disputed" do
+      booking_payment = %{
+        status: :disputed,
+        amount_cents: 5000,
+        currency: "eur",
+        application_fee_cents: 25,
+        paid_at: ~U[2026-05-08 14:32:00Z],
+        stripe_charge_id: "ch_TEST_DISPUTED",
+        stripe_account_id: "acct_TEST"
+      }
+
+      StripeStub.expect(
+        :retrieve_charge,
+        1,
+        StripeFixtures.object("charge", %{
+          "receipt_url" => "https://pay.stripe.com/receipts/r_DISPUTED"
+        })
+      )
+
+      details = build_appointment_details(%{booking_payment: booking_payment})
+      email = AppointmentConfirmation.render(:attendee, "attendee@example.com", details)
+
+      assert email.text_body =~ "PAYMENT RECEIPT"
+      assert email.text_body =~ "€50.00 paid"
+      assert email.html_body =~ "https://pay.stripe.com/receipts/r_DISPUTED"
+    end
   end
 
   describe "organizer received-amount block" do
     test "renders received-amount block for a paid booking" do
       booking_payment = %{
-        status: "paid",
+        status: :paid,
         amount_cents: 5000,
         currency: "eur",
         application_fee_cents: 25,
@@ -166,7 +205,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmationPaymentTest do
       email = render_paid_organizer_email(%{organizer_locale: "de"})
 
       assert email.text_body =~
-               "Sie haben erhalten: €49.75 (vor Abzug der Stripe-Bearbeitungsgebühren)"
+               "Sie haben erhalten: 49,75\u00A0€ (vor Abzug der Stripe-Bearbeitungsgebühren)"
 
       assert email.html_body =~ "(vor Abzug der Stripe-Bearbeitungsgebühren)"
       refute email.text_body =~ "abzüglich"
@@ -181,9 +220,27 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmationPaymentTest do
       refute email.html_body =~ "Tymeslot platform fee"
     end
 
+    test "omits received-amount block while the payment is disputed" do
+      booking_payment = %{
+        status: :disputed,
+        amount_cents: 5000,
+        currency: "eur",
+        application_fee_cents: 25,
+        paid_at: ~U[2026-05-08 14:32:00Z],
+        stripe_charge_id: "ch_TEST_HOST_DISPUTED",
+        stripe_account_id: "acct_TEST"
+      }
+
+      details = build_appointment_details(%{booking_payment: booking_payment})
+      email = AppointmentConfirmation.render(:organizer, "host@example.com", details)
+
+      refute email.text_body =~ "PAYMENT RECEIVED"
+      refute email.html_body =~ "Tymeslot platform fee"
+    end
+
     test "block is English even when locale is non-English" do
       booking_payment = %{
-        status: "paid",
+        status: :paid,
         amount_cents: 10_000,
         currency: "eur",
         application_fee_cents: 50,
@@ -209,7 +266,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentConfirmationPaymentTest do
 
   defp render_paid_organizer_email(extra_details) do
     booking_payment = %{
-      status: "paid",
+      status: :paid,
       amount_cents: 5000,
       currency: "eur",
       application_fee_cents: 25,

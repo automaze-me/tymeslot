@@ -27,7 +27,7 @@ defmodule Tymeslot.Webhooks.PayloadBuilderTest do
 
       assert payload.data.meeting.id == meeting.id
       assert payload.data.meeting.title == meeting.title
-      assert payload.data.meeting.status == meeting.status
+      assert payload.data.meeting.status == "confirmed"
     end
 
     test "includes organizer data from the meeting" do
@@ -104,7 +104,7 @@ defmodule Tymeslot.Webhooks.PayloadBuilderTest do
 
       meeting =
         build(:meeting,
-          status: "cancelled",
+          status: :cancelled,
           cancelled_at: cancelled_at,
           cancellation_reason: "Schedule conflict"
         )
@@ -117,7 +117,7 @@ defmodule Tymeslot.Webhooks.PayloadBuilderTest do
     end
 
     test "does not include cancellation data for non-cancelled meetings" do
-      meeting = build(:meeting, status: "confirmed")
+      meeting = build(:meeting, status: :confirmed)
       payload = PayloadBuilder.build_payload("meeting.created", meeting, "1")
 
       refute Map.has_key?(payload.data.meeting, :cancellation)
@@ -126,7 +126,7 @@ defmodule Tymeslot.Webhooks.PayloadBuilderTest do
     test "handles nil cancelled_at and nil reason for cancelled meetings without crashing" do
       meeting =
         build(:meeting,
-          status: "cancelled",
+          status: :cancelled,
           cancelled_at: nil,
           cancellation_reason: nil
         )
@@ -143,7 +143,7 @@ defmodule Tymeslot.Webhooks.PayloadBuilderTest do
 
       meeting =
         build(:meeting,
-          status: "cancelled",
+          status: :cancelled,
           approval_requested_at: ~U[2026-01-14 09:00:00Z],
           approval_deadline_at: ~U[2026-01-15 09:00:00Z],
           approval_resolved_at: resolved_at,
@@ -163,7 +163,7 @@ defmodule Tymeslot.Webhooks.PayloadBuilderTest do
     test "reports an ordinary cancellation as cancellation, not decline, when the host never held it for approval" do
       meeting =
         build(:meeting,
-          status: "cancelled",
+          status: :cancelled,
           approval_resolved_at: nil,
           cancellation_reason: "Schedule conflict"
         )
@@ -182,7 +182,7 @@ defmodule Tymeslot.Webhooks.PayloadBuilderTest do
       # subscribers already parse.
       meeting =
         build(:meeting,
-          status: "cancelled",
+          status: :cancelled,
           approval_requested_at: ~U[2026-01-14 09:00:00Z],
           approval_deadline_at: ~U[2026-01-15 09:00:00Z],
           approval_resolved_at: ~U[2026-01-14 10:00:00Z],
@@ -201,7 +201,7 @@ defmodule Tymeslot.Webhooks.PayloadBuilderTest do
     test "includes the approval deadline on a booking request" do
       meeting =
         build(:meeting,
-          status: "awaiting_approval",
+          status: :awaiting_approval,
           approval_requested_at: ~U[2026-01-14 09:00:00Z],
           approval_deadline_at: ~U[2026-01-15 09:00:00Z]
         )
@@ -215,7 +215,7 @@ defmodule Tymeslot.Webhooks.PayloadBuilderTest do
     end
 
     test "omits approval data for an ordinary booking that never needed approval" do
-      meeting = build(:meeting, status: "confirmed", approval_requested_at: nil)
+      meeting = build(:meeting, status: :confirmed, approval_requested_at: nil)
 
       payload = PayloadBuilder.build_payload("meeting.created", meeting, "1")
 
@@ -240,6 +240,68 @@ defmodule Tymeslot.Webhooks.PayloadBuilderTest do
     end
   end
 
+  describe "build_payload/3: what the booker and the host wrote" do
+    test "lists every question asked with its raw and rendered answer" do
+      meeting =
+        build(:meeting,
+          custom_fields_snapshot: [
+            %{"id" => "q1", "type" => "yes_no", "label" => "First call?"},
+            %{"id" => "q2", "type" => "text", "label" => "Left blank"}
+          ],
+          custom_field_answers: %{"q1" => true}
+        )
+
+      payload = PayloadBuilder.build_payload("meeting.created", meeting, "1")
+
+      assert payload.data.meeting.attendee.custom_field_answers == [
+               %{id: "q1", label: "First call?", type: "yes_no", value: true, display: "Yes"},
+               %{id: "q2", label: "Left blank", type: "text", value: nil, display: ""}
+             ]
+    end
+
+    test "states what kind of place the location is" do
+      meeting = build(:meeting, location: "1 High Street", location_kind: :in_person)
+
+      payload = PayloadBuilder.build_payload("meeting.created", meeting, "1")
+
+      assert payload.data.meeting.location_kind == "in_person"
+    end
+
+    test "carries the host's note to the guest" do
+      meeting = build(:meeting, organizer_note: "Agenda attached")
+
+      payload = PayloadBuilder.build_payload("meeting.created", meeting, "1")
+
+      assert payload.data.meeting.organizer.note == "Agenda attached"
+    end
+
+    test "reads a meeting with no location kind as null" do
+      payload =
+        PayloadBuilder.build_payload("meeting.created", build(:meeting, location_kind: nil), "1")
+
+      assert payload.data.meeting.location_kind == nil
+    end
+  end
+
+  describe "build_payload/3 managed_by_host" do
+    # A consumer must be able to tell a meeting only the host manages (Quick
+    # Add without a main participant, a confirmed poll), whose attendee is
+    # its first guest, from a booking someone made.
+    test "is true for a meeting the host manages" do
+      meeting = build(:meeting, managed_by_host: true)
+
+      assert PayloadBuilder.build_payload("meeting.created", meeting, "1").data.meeting.managed_by_host ==
+               true
+    end
+
+    test "is false for an ordinary booking" do
+      meeting = build(:meeting)
+
+      assert PayloadBuilder.build_payload("meeting.created", meeting, "1").data.meeting.managed_by_host ==
+               false
+    end
+  end
+
   describe "build_payload/3 guests" do
     test "describes each guest the meeting was booked with" do
       meeting =
@@ -248,7 +310,7 @@ defmodule Tymeslot.Webhooks.PayloadBuilderTest do
             %GuestSchema{
               email: "colleague@example.com",
               name: "A Colleague",
-              status: "accepted",
+              status: :accepted,
               responded_at: ~U[2026-09-01 10:00:00Z]
             }
           ]
@@ -280,6 +342,29 @@ defmodule Tymeslot.Webhooks.PayloadBuilderTest do
       payload = PayloadBuilder.build_payload("meeting.created", meeting, "1")
 
       assert payload.data.meeting.guests == []
+    end
+  end
+
+  describe "build_payload/3 booking_page" do
+    test "names the page a booking came through, with its full address" do
+      profile = build(:profile, username: "joern")
+      page = build(:booking_page, profile: profile, name: "Einfach ISO", slug: "einfachiso")
+      meeting = build(:meeting, booking_page: page)
+
+      payload = PayloadBuilder.build_payload("meeting.created", meeting, "1")
+
+      assert payload.data.meeting.booking_page == %{
+               name: "Einfach ISO",
+               slug: "einfachiso",
+               url: Endpoint.url() <> "/joern/einfachiso"
+             }
+    end
+
+    test "is null for a booking through the host's own page" do
+      meeting = build(:meeting, booking_page: nil)
+      payload = PayloadBuilder.build_payload("meeting.created", meeting, "1")
+
+      assert Map.fetch!(payload.data.meeting, :booking_page) == nil
     end
   end
 

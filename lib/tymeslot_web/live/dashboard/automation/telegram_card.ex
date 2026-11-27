@@ -4,7 +4,6 @@ defmodule TymeslotWeb.Dashboard.Automation.TelegramCard do
   use Gettext, backend: TymeslotWeb.Gettext
 
   alias TymeslotWeb.Components.Dashboard.Integrations.Shared.IntegrationCard
-  alias TymeslotWeb.Components.Icons.IconComponents
   alias TymeslotWeb.Dashboard.Automation.Helpers, as: AutomationHelpers
 
   attr :integration, :map, required: true
@@ -53,7 +52,7 @@ defmodule TymeslotWeb.Dashboard.Automation.TelegramCard do
       notice={notice(@status, @integration, @paused)}
       notice_tone={notice_tone(@status, @paused)}
     >
-      <:icon><IconComponents.icon name={:telegram} class="w-6 h-6" /></:icon>
+      <:icon><.icon name="brand-telegram" class="w-6 h-6" /></:icon>
       <:last_activity :if={@status != :pending_link && @integration.last_triggered_at}>
         {dgettext("dashboard_automation_chat", "Last triggered: %{time}",
           time: AutomationHelpers.format_datetime(@integration.last_triggered_at, @time_format)
@@ -77,7 +76,7 @@ defmodule TymeslotWeb.Dashboard.Automation.TelegramCard do
         </.loading_button>
         <%!-- Shared bot only: the link step is ours to restart. --%>
         <.action_button
-          :if={@status == :pending_link && @integration.bot_mode == "shared" && @on_reconnect}
+          :if={@status == :pending_link && @integration.bot_mode == :shared && @on_reconnect}
           size={:sm}
           disabled={@paused}
           phx-click={!@paused && @on_reconnect}
@@ -111,13 +110,14 @@ defmodule TymeslotWeb.Dashboard.Automation.TelegramCard do
         />
         <%!-- Shared bot mode only, once a chat is linked. --%>
         <.icon_button
-          :if={@on_disconnect && @integration.bot_mode == "shared" && @integration.chat_id}
+          :if={@on_disconnect && @integration.bot_mode == :shared && @integration.chat_id}
           icon="hero-link"
           variant={:warning}
           label={dgettext("dashboard_automation_chat", "Disconnect Telegram")}
           phx-click={@on_disconnect}
         />
         <.icon_button
+          id={"telegram-delete-#{@integration.id}"}
           icon="hero-trash"
           variant={:danger}
           label={dgettext("dashboard_automation_chat", "Delete %{name}", name: @integration.name)}

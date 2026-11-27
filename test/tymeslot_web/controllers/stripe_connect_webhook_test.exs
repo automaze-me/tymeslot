@@ -6,9 +6,14 @@ defmodule TymeslotWeb.StripeConnectWebhookTest do
 
   import Tymeslot.Factory
 
+  alias Tymeslot.MeetingTypes
   alias Tymeslot.Payments.Webhooks.IdempotencyCache
   alias Tymeslot.Payments.Webhooks.StripeEventQueries
   alias Tymeslot.PaymentTestHelpers
+  alias Tymeslot.Repo
+  alias Tymeslot.StripeFixtures
+  alias Tymeslot.StripeStub
+  alias Tymeslot.StripeWebhookFixtures
 
   @secret "whsec_test_connect"
 
@@ -153,6 +158,113 @@ defmodule TymeslotWeb.StripeConnectWebhookTest do
       payload = ~s({"id":"evt_X","type":"account.updated"})
 
       assert conn |> post_connect(payload, "t=1,v1=X") |> response(503) == ""
+    end
+  end
+
+  describe "charge.refunded found only through Stripe" do
+    test "a Stripe blip answers 503, and the redelivery records the refund" do
+      meeting = insert(:meeting)
+
+      bp =
+        insert(:booking_payment,
+          meeting: meeting,
+          stripe_account_id: "acct_BLIP_HOST",
+          status: :paid,
+          amount_cents: 5000,
+          refunded_amount_cents: 0,
+          stripe_charge_id: nil,
+          stripe_payment_intent_id: nil
+        )
+
+      payload =
+        StripeWebhookFixtures.connect_event(
+          "charge.refunded",
+          %{
+            "id" => "ch_BLIP",
+            "object" => "charge",
+            "payment_intent" => "pi_BLIP",
+            "amount_refunded" => 5000
+          },
+          "acct_BLIP_HOST"
+        )
+
+      StripeStub.stub(:retrieve_payment_intent, {:transport_error, :timeout})
+      StripeStub.stub(:list_refunds, StripeFixtures.list([]))
+
+      assert build_conn() |> post_connect(payload) |> response(503) == ""
+      assert Repo.reload!(bp).refunded_amount_cents == 0
+
+      StripeStub.stub(
+        :retrieve_payment_intent,
+        StripeFixtures.object("payment_intent_with_latest_charge", %{
+          "id" => "pi_BLIP",
+          "metadata" => %{"meeting_id" => meeting.id}
+        })
+      )
+
+      assert build_conn() |> post_connect(payload) |> response(200) == ""
+
+      reloaded = Repo.reload!(bp)
+      assert reloaded.refunded_amount_cents == 5000
+      assert reloaded.status == :refunded
+    end
+  end
+
+  describe "account.application.deauthorized" do
+    setup do
+      previous_checker = Application.get_env(:tymeslot, :feature_access_checker)
+      previous_payments = Application.get_env(:tymeslot, :meeting_payments_enabled)
+
+      Application.put_env(
+        :tymeslot,
+        :feature_access_checker,
+        Tymeslot.Features.DefaultAccessChecker
+      )
+
+      Application.put_env(:tymeslot, :meeting_payments_enabled, true)
+
+      on_exit(fn ->
+        Application.put_env(:tymeslot, :meeting_payments_enabled, previous_payments)
+        Application.put_env(:tymeslot, :feature_access_checker, previous_checker)
+      end)
+
+      :ok
+    end
+
+    test "a host removing Tymeslot at Stripe stops being offered paid types", %{conn: conn} do
+      user = insert(:user)
+      insert(:profile, user: user)
+
+      account =
+        insert(:connect_account,
+          user: user,
+          charges_enabled: true,
+          oauth_connected_at: ~U[2026-01-01 00:00:00Z]
+        )
+
+      paid = insert(:meeting_type, user: user, payment_required: true, price_cents: 5000)
+      free = insert(:meeting_type, user: user, name: "Free intro")
+
+      offered = fn ->
+        user.id |> MeetingTypes.get_public_meeting_types() |> Enum.map(& &1.id)
+      end
+
+      assert paid.id in offered.()
+
+      payload =
+        Jason.encode!(%{
+          "id" => unique_event_id("evt_DEAUTH"),
+          "type" => "account.application.deauthorized",
+          "created" => System.os_time(:second),
+          "account" => account.stripe_account_id,
+          "data" => %{
+            "object" => %{"id" => "ca_PLATFORM", "object" => "application", "name" => "Tymeslot"}
+          }
+        })
+
+      assert conn |> post_connect(payload) |> response(200) == ""
+
+      assert offered.() == [free.id]
     end
   end
 

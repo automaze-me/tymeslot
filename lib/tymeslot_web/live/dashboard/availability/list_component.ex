@@ -28,7 +28,6 @@ defmodule TymeslotWeb.Dashboard.Availability.ListComponent do
 
   @impl Phoenix.LiveComponent
   def update(assigns, socket) do
-    # Get timezone info from profile
     profile = assigns.profile
     timezone_info = Helpers.get_timezone_info(profile)
 
@@ -41,10 +40,6 @@ defmodule TymeslotWeb.Dashboard.Availability.ListComponent do
       |> assign(hours_errors: %{}, refused_hours: %{})
       |> assign_new(:show_add_break_form, fn -> nil end)
       |> assign_new(:open_menu_day, fn -> nil end)
-      |> assign_new(:show_delete_break_modal, fn -> false end)
-      |> assign_new(:show_clear_day_modal, fn -> false end)
-      |> assign_new(:delete_break_modal_data, fn -> nil end)
-      |> assign_new(:clear_day_modal_data, fn -> nil end)
 
     {:ok, socket}
   end
@@ -108,8 +103,7 @@ defmodule TymeslotWeb.Dashboard.Availability.ListComponent do
         {:noreply, assign(socket, :form_errors, %{})}
 
       {:error, _errors} ->
-        # Don't show validation errors on change events for dropdown inputs
-        # The actual validation will still happen on submit
+        # Validation runs again on submit.
         {:noreply, socket}
     end
   end
@@ -164,7 +158,6 @@ defmodule TymeslotWeb.Dashboard.Availability.ListComponent do
 
   def handle_event("show_delete_break_modal", %{"break_id" => break_id}, socket) do
     break_id = String.to_integer(break_id)
-    # Find the break details from the schedule
     break_info = BreakHelpers.find_break_info(socket.assigns.weekly_schedule, break_id)
 
     {:noreply, ModalHook.show_modal(socket, :delete_break, %{id: break_id, info: break_info})}

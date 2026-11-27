@@ -25,19 +25,78 @@ defmodule Tymeslot.TestAffected.Selection do
   directory plus every domain tag it declares covers the tests the author
   edited in 94% of them, at a median of 26% of the suite.
 
+  ## Files that are not code
+
+  A path that is neither code nor a test reaches the suite only through
+  whatever reads it, so it is resolved through whoever *names* it: the test
+  files whose source contains the path (or one of its parent directories, down
+  to two segments), plus the selection of every source module that does. Three
+  kinds differ only in what happens when nothing names them:
+
+    * **tooling** (`.credo.exs`, `.formatter.exs`, Dockerfiles, git hooks,
+      `scripts/`, uncompiled files under `dev_support/`) is read by the gate's
+      tools and by developers, not by the application, so unnamed it selects
+      nothing.
+    * **translations** (`priv/gettext/`) are compiled into the Gettext backend,
+      but the English catalogues carry no `msgstr`, so a change shows only in
+      another locale: they select the `:i18n` domain, plus whoever names them.
+      An English `msgstr` override would reach English assertions the
+      selection does not cover; the push-time gate is the backstop.
+    * **data** (anything else, such as `priv/tz/` or `priv/professions/`) may
+      be read through a path built at runtime, so unnamed it widens.
+
+  ## Code nothing mirrors
+
+  A lib file with no mirror test file is resolved through the code that names
+  its modules: the tests that do, the mirror test file of each lib module that
+  does (its callers, one hop), and the files of its mirror directory, with the
+  domain tags of the first two swept as for a mirror file. When neither
+  exists, the mirror directory's files run alone. Its tags are never swept:
+  `test/tymeslot_web/live/dashboard/` carries nearly every domain, so sweeping
+  them would turn any dashboard component into the full suite. Only with no
+  mirror directory either does the suite widen.
+
+  ## Test support
+
+  A module under `test/support/` selects the tests that reach it, and widens
+  where it runs suite-wide; `Tymeslot.TestAffected.Naming` has the rules, and
+  how a module is found by name.
+
+  ## Changes upstream
+
+  A repository consuming another as a path dependency builds against that
+  dependency's working tree, which its own diff cannot show. `plan/3` takes
+  those changes as `:upstream` and resolves them against the dependency's own
+  index, then carries over what the two suites share: the domain tags. Tests
+  in a domain no upstream test carries (the consumer's own features, which
+  wrap upstream code but which no upstream tag can name) are selected whole by
+  any upstream change that reaches code, since the tag sweep cannot reach
+  them. A widening upstream change widens here too, and so does an upstream
+  `test/support/` module, which the consumer compiles into its own suite; an
+  upstream test file changes nothing here. The consumer can also name a directory of its own
+  tests that exist to check the two repositories against each other
+  (`:upstream_tests`); any upstream change that reaches the build selects all
+  of them.
+
   ## Widen, never narrow
 
   Every rule here fails towards running more. An unrecognised path, a lib file
-  with no mirror directory, or a selection large enough that targeting is
-  pointless all resolve to the full suite. A selection that is quietly too
-  small is the one failure this tool must not have, because it reports success.
+  with no mirror directory, a data file nothing names, or a selection large
+  enough that targeting is pointless all resolve to the full suite. A selection
+  that is quietly too small is the one failure this tool must not have, because
+  it reports success.
   """
+
+  alias Tymeslot.TestAffected.Mirror
+  alias Tymeslot.TestAffected.Naming
 
   @typedoc "Index of the suite as it exists on disk."
   @type index :: %{
           test_files: MapSet.t(String.t()),
           tags: %{String.t() => MapSet.t(atom())},
-          domain_tags: MapSet.t(atom())
+          domain_tags: MapSet.t(atom()),
+          sources: %{String.t() => String.t()},
+          config: %{String.t() => String.t()}
         }
 
   @typedoc "What to run, and why."
@@ -56,18 +115,32 @@ defmodule Tymeslot.TestAffected.Selection do
 
   @source_extensions [".html.heex", ".heex", ".ex"]
 
-  @moduletag_re ~r/@moduletag\s+:?([a-z_0-9]+)/
+  # Anchored to the start of a line, so a `@moduletag` inside a one-line string
+  # (a test of this very reader, say) is not read as the module's own.
+  @moduletag_re ~r/^\s*@moduletag\s+:?([a-z_0-9]+)/m
+  # Heredoc bodies are string data, often the source of a module under test.
+  @heredoc_re ~r/("""|''')[\s\S]*?\1/
 
   @ignored_prefixes ~w[assets/ priv/static/ priv/cert/ .github/ .gitea/ doc/ dev/]
-  @ignored_extensions ~w[.md .txt .json .yml .yaml .css .js .png .svg .ico]
+  @ignored_extensions ~w[.md .txt .json .yml .yaml .css .js .mjs .cjs .png .svg .ico]
 
-  @widening_files ~w[mix.exs mix.lock .formatter.exs]
-  @widening_prefixes ~w[config/ test/support/ test/test_helper.exs]
+  @widening_files ~w[mix.exs mix.lock]
+  @widening_prefixes ~w[config/ test/test_helper.exs]
+  @support_prefix "test/support/"
   @migration_prefixes ~w[priv/repo/migrations/ priv/saas_repo/migrations/]
 
   # Code resolved through a mirror directory: `lib/x` to `test/x`, and the
   # dev tooling and Credo checks in `dev_support/x` to `test/dev_support/x`.
   @source_prefixes ~w[lib/ dev_support/]
+
+  @translation_prefix "priv/gettext/"
+  @translation_tag :i18n
+
+  # Read by the gate's tools, the build image or a developer, never by the
+  # application: matched by basename, so a nested `.formatter.exs` counts too.
+  @tooling_files ~w[.formatter.exs .credo.exs .dialyzer_ignore.exs .sobelow-conf .sobelow-skips .env.example]
+  @tooling_names ~r/^(Dockerfile|LICENSE)|\.dockerignore$/
+  @tooling_prefixes ~w[.githooks/ scripts/ dev_support/]
 
   @doc """
   Builds the plan for `changed` against `index`.
@@ -75,79 +148,81 @@ defmodule Tymeslot.TestAffected.Selection do
   `changed` are repo-relative paths as git reports them, including deletions;
   paths that no longer exist are dropped by intersecting with the index, so the
   plan can never name a file `mix test` would silently skip.
+
+  ## Options
+
+    * `:upstream` - `{changed, index}` for the path dependency this
+      repository builds against.
+    * `:upstream_tests` - a directory of this repository's tests that any
+      upstream change reaching the build selects in full.
   """
-  @spec plan([String.t()], index()) :: plan()
-  def plan(changed, index) do
+  @spec plan([String.t()], index(), keyword()) :: plan()
+  def plan(changed, index, opts \\ []) do
     changed
-    |> Enum.map(&classify/1)
-    |> Enum.reduce(empty_plan(), &apply_classification(&1, &2, index))
+    |> accumulate(index)
+    |> apply_upstream(Keyword.get(opts, :upstream), Keyword.get(opts, :upstream_tests), index)
     |> finalise(index)
   end
+
+  defp accumulate(changed, index) do
+    changed
+    |> Enum.map(&classify/1)
+    |> Enum.map(&collapse/1)
+    |> Enum.uniq()
+    |> Enum.reduce(empty_plan(), &apply_classification(&1, &2, index))
+  end
+
+  # One catalogue reaches what every catalogue does, and an extraction touches
+  # dozens at once, so they are resolved as a single change.
+  defp collapse({:translations, _path}),
+    do: {:translations, String.trim_trailing(@translation_prefix, "/")}
+
+  defp collapse(classified), do: classified
 
   @doc """
   Classifies one changed path.
 
   `:ignore` cannot affect the Elixir suite. `:widen` is compiled into, or read
   by, every test. `:migrations` changes the database shape underneath all of
-  them. `{:test, path}` is a test file in its own right, and `{:lib, path}` is
-  application code to resolve through its mirror directory.
+  them. `{:test, path}` is a test file in its own right, `{:lib, path}` is
+  compiled code to resolve through its mirror directory, and `{:support,
+  path}` is test-support code, resolved through the tests that use it.
+  `:tooling`, `:translations` and `:data` are not code, and are resolved
+  through whoever names them (see the moduledoc). Anything else under
+  `test/support/` (fixture files, SQL) is data whatever its extension, since
+  the suite reads it.
   """
   @spec classify(String.t()) ::
           :ignore
-          | {:widen, String.t()}
-          | {:migrations, String.t()}
-          | {:test, String.t()}
-          | {:lib, String.t()}
+          | {:widen | :migrations | :test | :lib | :support, String.t()}
+          | {:tooling | :translations | :data, String.t()}
   def classify(path) do
     cond do
       path in @widening_files -> {:widen, path}
       starts_with_any?(path, @migration_prefixes) -> {:migrations, path}
       starts_with_any?(path, @widening_prefixes) -> {:widen, path}
       String.ends_with?(path, "_test.exs") -> {:test, path}
+      String.starts_with?(path, @support_prefix) -> classify_support(path)
       starts_with_any?(path, @ignored_prefixes) -> :ignore
       Path.extname(path) in @ignored_extensions -> :ignore
-      starts_with_any?(path, @source_prefixes) -> {:lib, path}
-      true -> {:widen, path}
+      String.starts_with?(path, @translation_prefix) -> {:translations, path}
+      starts_with_any?(path, @source_prefixes) and compiled?(path) -> {:lib, path}
+      tooling?(path) -> {:tooling, path}
+      true -> {:data, path}
     end
   end
 
-  # Maps a lib path to the deepest existing mirror test directory.
-  #
-  # `lib/tymeslot/auth/oauth/google.ex` mirrors to `test/tymeslot/auth/oauth`,
-  # walking up a segment at a time when a directory has no counterpart. Around a
-  # third of lib directories do not mirror exactly, so the walk matters; it stops
-  # at `test/` rather than selecting the whole suite by accident.
-  @spec mirror_dir(String.t(), index()) :: String.t() | nil
-  defp mirror_dir(path, index) do
-    path
-    |> Path.dirname()
-    |> test_dir()
-    |> walk_up(index)
+  defp classify_support(path),
+    do: if(Path.extname(path) == ".ex", do: {:support, path}, else: {:data, path})
+
+  defp compiled?(path), do: Enum.any?(@source_extensions, &String.ends_with?(path, &1))
+
+  defp tooling?(path) do
+    name = Path.basename(path)
+
+    name in @tooling_files or name =~ @tooling_names or
+      starts_with_any?(path, @tooling_prefixes)
   end
-
-  defp test_dir("lib/" <> rest), do: "test/" <> rest
-  defp test_dir("dev_support/" <> rest), do: "test/dev_support/" <> rest
-  defp test_dir(path), do: path
-
-  defp walk_up("test", _index), do: nil
-  defp walk_up(".", _index), do: nil
-
-  defp walk_up(dir, index) do
-    cond do
-      # `test/tymeslot` or `test/tymeslot_web` is not a mirror of anything, it
-      # is most of the suite. Widening honestly beats a selection that only
-      # looks targeted.
-      root?(dir) -> nil
-      dir_populated?(dir, index) -> dir
-      true -> dir |> Path.dirname() |> walk_up(index)
-    end
-  end
-
-  defp root?(dir), do: dir |> Path.split() |> length() <= 2
-
-  defp dir_populated?(dir, index), do: Enum.any?(index.test_files, &in_dir?(&1, dir))
-
-  defp in_dir?(file, dir), do: String.starts_with?(file, dir <> "/")
 
   defp empty_plan do
     %{
@@ -186,8 +261,70 @@ defmodule Tymeslot.TestAffected.Selection do
     end
   end
 
+  defp apply_classification({:translations, path}, plan, index) do
+    tags = MapSet.intersection(MapSet.new([@translation_tag]), index.domain_tags)
+
+    plan
+    |> add_tagged(tags, index, "#{path}: #{describe_tags(tags)}")
+    |> apply_named(path, index, fn plan -> plan end)
+  end
+
+  defp apply_classification({:tooling, path}, plan, index),
+    do: apply_named(plan, path, index, fn plan -> plan end)
+
+  defp apply_classification({:data, path}, plan, index) do
+    unnamed = fn plan ->
+      %{
+        plan
+        | scope: :full_suite,
+          reasons: ["#{path}: not named by any test or module" | plan.reasons]
+      }
+    end
+
+    apply_named(plan, path, index, unnamed)
+  end
+
+  defp apply_classification({:support, path}, plan, index) do
+    case Naming.support_users(path, index) do
+      {:widen, why} ->
+        %{plan | scope: :full_suite, reasons: ["#{path}: #{why}" | plan.reasons]}
+
+      {:ok, tests} ->
+        %{
+          plan
+          | files: union(plan.files, tests),
+            reasons: ["#{path}: used by #{count(tests, "test file")}" | plan.reasons]
+        }
+    end
+  end
+
   defp apply_classification({:lib, path}, plan, index) do
-    case mirror(path, index) do
+    {users, callers} = Naming.code_naming(path, index)
+
+    case Mirror.mirror_file(path, index) do
+      nil -> apply_unmirrored(path, users, callers, plan, index)
+      file -> add_seeded(plan, [file], users, "#{path}: #{file}", index)
+    end
+  end
+
+  # Seeds the selection with `seed`, sweeps the domain tags it declares, and
+  # adds `extra`, tests that name the changed module, whose tags are left out
+  # of the sweep: a test naming a module is not about it.
+  defp add_seeded(plan, seed, extra, label, index) do
+    tags = domain_tags_of(seed, index)
+    tagged = Enum.filter(index.test_files, &tagged_with_any?(&1, tags, index))
+    named = if extra == [], do: "", else: " + #{count(extra, "test")} naming it"
+
+    %{
+      plan
+      | files: plan.files |> union(seed) |> union(tagged) |> union(extra),
+        tags: MapSet.union(plan.tags, tags),
+        reasons: ["#{label} + #{describe_tags(tags)}#{named}" | plan.reasons]
+    }
+  end
+
+  defp apply_unmirrored(path, [], [], plan, index) do
+    case Mirror.mirror_from_dir(path, index) do
       nil ->
         %{
           plan
@@ -196,67 +333,184 @@ defmodule Tymeslot.TestAffected.Selection do
         }
 
       {seed, label} ->
-        tags = domain_tags_of(seed, index)
-        tagged = Enum.filter(index.test_files, &tagged_with_any?(&1, tags, index))
-
         %{
           plan
-          | files: plan.files |> union(seed) |> union(tagged),
-            tags: MapSet.union(plan.tags, tags),
-            reasons: ["#{path}: #{label} + #{describe_tags(tags)}" | plan.reasons]
+          | files: union(plan.files, seed),
+            reasons: ["#{path}: no test or mirrored caller names it; #{label}" | plan.reasons]
         }
     end
   end
 
-  @doc """
-  Resolves a lib path to the test files the selection is seeded from.
+  defp apply_unmirrored(path, users, callers, plan, index) do
+    caller_seeds = Enum.flat_map(callers, &List.wrap(Mirror.mirror_file(&1, index)))
 
-  The mirror *file* is preferred over the mirror directory. It carries the same
-  domain tags, so the tag sweep that does the real work is unchanged, while the
-  seed stops dragging in every sibling: measured over 156 commits that is 15%
-  of the suite rather than 26%, for six tenths of a point of recall. The
-  directory only stands in when no mirror file exists, which is also what stops
-  a top-level context module seeding itself with the whole of `test/tymeslot`.
-  """
-  @spec mirror(String.t(), index()) :: {[String.t()], String.t()} | nil
-  def mirror(path, index) do
-    case mirror_file(path, index) do
-      nil -> mirror_from_dir(path, index)
-      file -> {[file], file}
+    dir_files =
+      case Mirror.mirror_from_dir(path, index) do
+        nil -> []
+        {files, _label} -> files
+      end
+
+    if users == [] and caller_seeds == [] do
+      apply_unmirrored(path, [], [], plan, index)
+    else
+      plan
+      |> add_seeded(
+        caller_seeds ++ users,
+        [],
+        "#{path}: named by #{describe_named(users, callers)}",
+        index
+      )
+      |> Map.update!(:files, &union(&1, dir_files))
     end
   end
 
-  defp mirror_from_dir(path, index) do
-    case mirror_dir(path, index) do
-      nil -> nil
-      dir -> {Enum.filter(index.test_files, &in_dir?(&1, dir)), dir <> "/"}
+  defp count(list, noun),
+    do: "#{length(list)} #{noun}#{if length(list) == 1, do: "", else: "s"}"
+
+  # Runs the tests that name `path`, plus the mirror tests of each module that
+  # does; `unnamed` decides what a path nobody names does. The module's own code
+  # did not change, so its domain is not swept: that is the rule for code, and
+  # here it would turn one module reading a file into half the suite. A
+  # test-support module reaches the tests that use it, as changing it would.
+  defp apply_named(plan, path, index, unnamed) do
+    {tests, modules} = Naming.named_by(path, index)
+    {support, modules} = Enum.split_with(modules, &String.starts_with?(&1, @support_prefix))
+    reached = Enum.map(support, &Naming.support_users(&1, index))
+
+    case Enum.find(reached, &match?({:widen, _why}, &1)) do
+      {:widen, why} ->
+        %{plan | scope: :full_suite, reasons: ["#{path}: read by #{why}" | plan.reasons]}
+
+      nil when tests == [] and modules == [] and support == [] ->
+        unnamed.(plan)
+
+      nil ->
+        tests = tests ++ Enum.flat_map(reached, fn {:ok, users} -> users end)
+        apply_named_found(plan, path, tests, modules, index)
     end
   end
 
-  @doc """
-  Maps a lib path to its mirror test file, when one exists.
+  defp apply_named_found(plan, path, tests, modules, index) do
+    if tests == [] and modules == [] do
+      plan
+    else
+      plan = %{
+        plan
+        | files: union(plan.files, tests),
+          reasons: ["#{path}: named by #{describe_named(tests, modules)}" | plan.reasons]
+      }
 
-  `lib/tymeslot/auth/oauth/google.ex` mirrors to
-  `test/tymeslot/auth/oauth/google_test.exs`.
-  """
-  @spec mirror_file(String.t(), index()) :: String.t() | nil
-  def mirror_file(path, index) do
-    candidate =
-      path
-      |> test_dir()
-      |> strip_source_extension()
-      |> Kernel.<>("_test.exs")
-
-    if MapSet.member?(index.test_files, candidate), do: candidate
+      Enum.reduce(modules, plan, &apply_reader(&1, &2, index))
+    end
   end
 
-  # `.html.heex` first: a colocated template belongs to its LiveView, so
-  # `foo_live.html.heex` should find `foo_live_test.exs` rather than look for a
-  # test named after the template.
-  defp strip_source_extension(path) do
-    Enum.find_value(@source_extensions, path, fn ext ->
-      if String.ends_with?(path, ext), do: String.replace_suffix(path, ext, "")
+  defp apply_reader(module, plan, index) do
+    case Mirror.mirror(module, index) do
+      nil ->
+        %{
+          plan
+          | scope: :full_suite,
+            reasons: ["#{module}: reads a changed file and has no mirror test" | plan.reasons]
+        }
+
+      {seed, _label} ->
+        %{plan | files: union(plan.files, seed)}
+    end
+  end
+
+  defp describe_named(tests, modules) do
+    [{tests, "test file"}, {modules, "module"}]
+    |> Enum.reject(fn {list, _noun} -> list == [] end)
+    |> Enum.map_join(" and ", fn {list, noun} ->
+      "#{length(list)} #{noun}#{if length(list) == 1, do: "", else: "s"}"
     end)
+  end
+
+  defp add_tagged(plan, tags, index, reason) do
+    tagged = Enum.filter(index.test_files, &tagged_with_any?(&1, tags, index))
+
+    %{
+      plan
+      | files: union(plan.files, tagged),
+        tags: MapSet.union(plan.tags, tags),
+        reasons: [reason | plan.reasons]
+    }
+  end
+
+  defp apply_upstream(plan, nil, _upstream_tests, _index), do: plan
+
+  defp apply_upstream(plan, {changed, upstream_index}, upstream_tests, index) do
+    reaching = Enum.reject(changed, &(classify(&1) == :ignore))
+    upstream = accumulate(reaching, upstream_index)
+    reasons = Enum.map(Enum.reverse(upstream.reasons), &"upstream #{&1}")
+
+    cond do
+      reaching == [] ->
+        plan
+
+      upstream.scope == :full_suite ->
+        %{plan | scope: :full_suite, reasons: Enum.reverse(reasons) ++ plan.reasons}
+
+      # Compiled into this suite as well, where its users are this
+      # repository's tests, which the upstream index cannot see.
+      support = Enum.find(reaching, &match?({:support, _path}, classify(&1))) ->
+        %{
+          plan
+          | scope: :full_suite,
+            reasons: ["upstream #{support}: test support this suite compiles" | plan.reasons]
+        }
+
+      true ->
+        plan
+        |> add_tagged(upstream.tags, index, upstream_summary(reaching, upstream.tags))
+        |> add_own_domains(reaching, upstream_index, index)
+        |> add_upstream_tests(upstream_tests, index)
+    end
+  end
+
+  # The tag sweep only crosses domains both suites share, so a domain no
+  # upstream test carries (marketing, billing, legal) can never be reached by
+  # it, though its tests render and wrap upstream code all the same. Any
+  # upstream change that reaches code selects those domains whole. An upstream
+  # test file reaches no code, so it is left to the cross-checks.
+  defp add_own_domains(plan, reaching, upstream_index, index) do
+    own = MapSet.difference(domain_tags_in(index), domain_tags_in(upstream_index))
+
+    if Enum.all?(reaching, &match?({:test, _}, classify(&1))) or Enum.empty?(own) do
+      plan
+    else
+      add_tagged(
+        plan,
+        own,
+        index,
+        "upstream: domains no upstream test carries: #{describe_tags(own)}"
+      )
+    end
+  end
+
+  defp domain_tags_in(index) do
+    index.tags
+    |> Map.values()
+    |> Enum.reduce(MapSet.new(), &MapSet.union/2)
+    |> MapSet.intersection(index.domain_tags)
+  end
+
+  defp upstream_summary(changed, tags) do
+    count = length(changed)
+    "#{count} upstream #{if count == 1, do: "change", else: "changes"}: #{describe_tags(tags)}"
+  end
+
+  defp add_upstream_tests(plan, nil, _index), do: plan
+
+  defp add_upstream_tests(plan, dir, index) do
+    dir = String.trim_trailing(dir, "/")
+    files = Enum.filter(index.test_files, &Mirror.in_dir?(&1, dir))
+
+    %{
+      plan
+      | files: union(plan.files, files),
+        reasons: ["#{dir}/: checks the upstream" | plan.reasons]
+    }
   end
 
   defp domain_tags_of(files, index) do
@@ -280,10 +534,10 @@ defmodule Tymeslot.TestAffected.Selection do
         "no domain tag declared there"
 
       list when length(list) <= @tags_shown ->
-        Enum.map_join(list, ", ", &"--only #{&1}")
+        Enum.map_join(list, ", ", &inspect/1)
 
       list ->
-        "#{Enum.map_join(Enum.take(list, @tags_shown), ", ", &"--only #{&1}")} and #{length(list) - @tags_shown} more"
+        "#{Enum.map_join(Enum.take(list, @tags_shown), ", ", &inspect/1)} and #{length(list) - @tags_shown} more"
     end
   end
 
@@ -333,7 +587,8 @@ defmodule Tymeslot.TestAffected.Selection do
   """
   @spec tags_in_source(String.t(), MapSet.t(atom())) :: MapSet.t(atom())
   def tags_in_source(source, domain_tags) do
-    found = MapSet.new(Regex.scan(@moduletag_re, source), fn [_line, tag] -> tag end)
+    code = String.replace(source, @heredoc_re, "")
+    found = MapSet.new(Regex.scan(@moduletag_re, code), fn [_line, tag] -> tag end)
 
     domain_tags
     |> Enum.filter(&MapSet.member?(found, Atom.to_string(&1)))

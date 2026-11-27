@@ -42,7 +42,6 @@ defmodule Tymeslot.Utils.UrlBuilder do
   def build_url(path) when is_binary(path) do
     base = base_url()
 
-    # Ensure path starts with /
     path = if String.starts_with?(path, "/"), do: path, else: "/#{path}"
 
     "#{base}#{path}"
@@ -87,5 +86,13 @@ defmodule Tymeslot.Utils.UrlBuilder do
   @spec password_reset_url(String.t()) :: String.t()
   def password_reset_url(token) when is_binary(token) do
     build_url("/auth/reset-password/#{token}")
+  end
+
+  @doc """
+  Builds the URL an invited user follows to accept an invitation.
+  """
+  @spec invitation_url(String.t()) :: String.t()
+  def invitation_url(token) when is_binary(token) do
+    build_url("/auth/invitation/#{token}")
   end
 end

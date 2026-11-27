@@ -13,10 +13,13 @@ defmodule TymeslotWeb.Themes.Core.MeetingManagement do
   alias Tymeslot.Bookings.Refusal
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Meetings
+  alias Tymeslot.Meetings.HostManaged
+  alias Tymeslot.Meetings.MeetingAccess
   alias Tymeslot.Security.RateLimiter
   alias Tymeslot.Utils.DateTimeUtils.Duration
   alias TymeslotWeb.Helpers.ClientIP
   alias TymeslotWeb.Live.Scheduling.Handlers.BookingErrorMessage
+  alias TymeslotWeb.Live.Shared.RateLimit
   alias TymeslotWeb.Themes.Shared.TimezoneHelpers
 
   @doc """
@@ -36,9 +39,13 @@ defmodule TymeslotWeb.Themes.Core.MeetingManagement do
   @spec validate_and_load_meeting(String.t(), atom(), integer()) ::
           {:ok, map()}
           | {:error,
-             Policy.cancel_refusal() | Policy.reschedule_refusal() | :group_meeting | :not_found}
+             Policy.cancel_refusal()
+             | Policy.reschedule_refusal()
+             | :group_meeting
+             | :managed_by_host
+             | :not_found}
   def validate_and_load_meeting(meeting_uid, action, organizer_user_id) do
-    case Meetings.get_meeting_by_uid_for_organizer(meeting_uid, organizer_user_id) do
+    case MeetingAccess.get_meeting_by_uid_for_attendee(meeting_uid, organizer_user_id) do
       {:ok, meeting} ->
         with :ok <- validate_meeting_action(meeting, action), do: {:ok, meeting}
 
@@ -56,14 +63,32 @@ defmodule TymeslotWeb.Themes.Core.MeetingManagement do
     )
   end
 
+  @doc """
+  What a visitor is told when they open the cancel or reschedule page of a
+  meeting the host manages, one confirmed from a poll.
+  """
+  @spec managed_by_host_message() :: String.t()
+  def managed_by_host_message do
+    dgettext(
+      "booking_manage",
+      "This meeting was arranged by a poll, so only its host can move or cancel it. If you can't make it, use \"Can't make it\" in your invitation, or reply to it."
+    )
+  end
+
   # Validates whether the given action is permitted for the meeting.
   @spec validate_meeting_action(map(), atom()) ::
           :ok
-          | {:error, Policy.cancel_refusal() | Policy.reschedule_refusal() | :group_meeting}
+          | {:error,
+             Policy.cancel_refusal()
+             | Policy.reschedule_refusal()
+             | :group_meeting
+             | :managed_by_host}
   defp validate_meeting_action(meeting, action) when action in [:cancel, :reschedule] do
-    if Meetings.group?(meeting),
-      do: {:error, :group_meeting},
-      else: permitted(meeting, action)
+    cond do
+      Meetings.group?(meeting) -> {:error, :group_meeting}
+      HostManaged.managed?(meeting) -> {:error, :managed_by_host}
+      true -> permitted(meeting, action)
+    end
   end
 
   defp validate_meeting_action(_unused_meeting, :cancel_confirmed) do
@@ -86,8 +111,10 @@ defmodule TymeslotWeb.Themes.Core.MeetingManagement do
       meeting = socket.assigns[:meeting]
       client_ip = ClientIP.get(socket)
 
-      case RateLimiter.check(:meeting_cancel, client_ip) do
-        :ok ->
+      RateLimit.with_rate_limit(
+        RateLimiter.check(:meeting_cancel, client_ip),
+        socket,
+        fn ->
           case Meetings.cancel_meeting(meeting) do
             {:ok, _result} ->
               cancel_confirmed_url = build_cancel_confirmed_url(socket, meeting)
@@ -101,10 +128,9 @@ defmodule TymeslotWeb.Themes.Core.MeetingManagement do
 
               {:noreply, put_flash(socket, :error, cancel_error_message(reason))}
           end
-
-        {:error, :rate_limited, message} ->
-          {:noreply, put_flash(socket, :error, message)}
-      end
+        end,
+        flash: :socket
+      )
     else
       {:noreply, socket}
     end
@@ -114,13 +140,12 @@ defmodule TymeslotWeb.Themes.Core.MeetingManagement do
     if socket.assigns[:live_action] == :cancel do
       client_ip = ClientIP.get(socket)
 
-      case RateLimiter.check(:meeting_keep, client_ip) do
-        :ok ->
-          {:noreply, assign(socket, :meeting_kept, true)}
-
-        {:error, :rate_limited, message} ->
-          {:noreply, put_flash(socket, :error, message)}
-      end
+      RateLimit.with_rate_limit(
+        RateLimiter.check(:meeting_keep, client_ip),
+        socket,
+        fn -> {:noreply, assign(socket, :meeting_kept, true)} end,
+        flash: :socket
+      )
     else
       {:noreply, socket}
     end
@@ -142,6 +167,7 @@ defmodule TymeslotWeb.Themes.Core.MeetingManagement do
 
   # A refusal reason is a code that must never reach the visitor as it stands.
   defp cancel_error_message(:group_meeting_not_cancellable), do: group_meeting_message()
+  defp cancel_error_message(:managed_by_host), do: managed_by_host_message()
 
   # The page was loaded while the meeting was live, and someone else (the
   # host, or this attendee in another tab) cancelled it since.

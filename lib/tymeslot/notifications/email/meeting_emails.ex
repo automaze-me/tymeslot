@@ -1,7 +1,8 @@
 defmodule Tymeslot.Notifications.Email.MeetingEmails do
   @moduledoc """
-  Handles meeting-related email actions: confirmations, cancellations and
-  reminders. Reschedule requests are `RescheduleRequestEmails`'.
+  Handles meeting-related email actions: confirmations and reminders.
+  Cancellations are `CancellationEmails`', reschedule requests
+  `RescheduleRequestEmails`'.
   """
 
   require Logger
@@ -11,6 +12,7 @@ defmodule Tymeslot.Notifications.Email.MeetingEmails do
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Meetings
   alias Tymeslot.Meetings.GuestQueries
+  alias Tymeslot.Meetings.HostManaged
   alias Tymeslot.Meetings.MeetingDeliveryQueries
   alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.Meetings.MeetingSchema
@@ -20,15 +22,11 @@ defmodule Tymeslot.Notifications.Email.MeetingEmails do
   alias Tymeslot.Notifications.Email.DeliveryOutcome
   alias Tymeslot.Notifications.Email.GroupMeetingEmails
   alias Tymeslot.Notifications.Email.GuestEmails
-  alias Tymeslot.Notifications.Email.ParticipantLegs
-  alias Tymeslot.Notifications.GuestNotifications
-  alias Tymeslot.Workers.DeliveryClaims
 
   # The meeting is gone, started, cancelled or moved since the email was
   # scheduled.
   @meeting_started "Meeting already started"
   @meeting_cancelled "Meeting cancelled"
-  @meeting_not_cancelled "Meeting not cancelled"
   @meeting_gone "Meeting not found"
   @reminder_overtaken "Reminder was for a time the meeting has moved from"
 
@@ -43,7 +41,6 @@ defmodule Tymeslot.Notifications.Email.MeetingEmails do
       reason in [
         @meeting_started,
         @meeting_cancelled,
-        @meeting_not_cancelled,
         @meeting_gone,
         @reminder_overtaken
       ]
@@ -115,23 +112,6 @@ defmodule Tymeslot.Notifications.Email.MeetingEmails do
     end)
   end
 
-  @spec handle_cancellation_emails(%{String.t() => term()}, DeliveryClaims.job_id()) ::
-          :ok | {:error, term()} | {:discard, String.t()}
-  def handle_cancellation_emails(%{"meeting_id" => meeting_id}, job_id) do
-    with_meeting(meeting_id, "cancellation emails", fn meeting ->
-      if meeting.status == "cancelled" do
-        send_cancellation_emails_for_meeting(meeting, job_id)
-      else
-        Logger.info("Skipping cancellation emails - meeting is not cancelled",
-          meeting_id: meeting_id,
-          status: meeting.status
-        )
-
-        {:discard, @meeting_not_cancelled}
-      end
-    end)
-  end
-
   @doc """
   Fetches the meeting and runs `fun` with it, or discards the job with a
   consistent log line when the meeting no longer exists. `action` names the
@@ -158,69 +138,11 @@ defmodule Tymeslot.Notifications.Email.MeetingEmails do
     end
   end
 
-  # Unlike confirmations and reminders, a cancellation has no per-recipient
-  # sent flag on the meeting, so what stops a rescued job re-sending it is a
-  # claim on the job itself (`DeliveryClaims`): one for the organiser's copy,
-  # one for the attendee's (`ParticipantLegs`) and one for each guest. So the
-  # guests are told on this run whatever became of the participants' copies,
-  # and a retry writes only to whoever was missed. On a group meeting one
-  # claim covers the per-seat fan-out instead, which is itself safe to repeat
-  # (see `GroupMeetingEmails`).
-  defp send_cancellation_emails_for_meeting(meeting, job_id) do
-    appointment_details = AppointmentBuilder.from_meeting(meeting)
-    Logger.info("Sending cancellation emails", meeting_id: meeting.id)
-
-    participants = send_participant_cancellations(meeting, appointment_details, job_id)
-
-    guests =
-      GuestNotifications.notify_cancelled(
-        meeting,
-        appointment_details,
-        &DeliveryClaims.once(job_id, &1, &2)
-      )
-
-    # A failure that a retry can fix outweighs a rejected address, so a
-    # suppressed attendee never stops a guest's retry.
-    DeliveryOutcome.combine("cancellation", [meeting_id: meeting.id], [participants, guests])
-  end
-
-  defp send_participant_cancellations(meeting, appointment_details, job_id) do
-    if Meetings.group?(meeting) do
-      DeliveryClaims.once(job_id, "cancellation:participants", fn ->
-        # `group?/1` is capacity-based, not "has live participants": a meeting
-        # emptied by every participant leaving is still a group meeting. Each
-        # of them was told when they left, and so was the organiser: the last
-        # leaver's seat email (or the last mover's) says the slot is now
-        # empty and free. A second, meeting-level email here would only
-        # repeat that with nobody to name, so the emptied meeting sends
-        # nothing more.
-        case Meetings.recipients(meeting) do
-          [] -> :ok
-          participants -> GroupMeetingEmails.send_group_cancellation_emails(meeting, participants)
-        end
-      end)
-    else
-      service = Config.email_service_module()
-
-      ParticipantLegs.deliver(
-        job_id,
-        "cancellation",
-        meeting.id,
-        fn ->
-          service.send_cancellation_email_to_organizer(
-            appointment_details.organizer_email,
-            appointment_details
-          )
-        end,
-        fn ->
-          service.send_cancellation_email_to_attendee(
-            appointment_details.attendee_email,
-            appointment_details
-          )
-        end
-      )
-    end
-  end
+  # A meeting the host manages (confirmed from a poll) has no booker: the
+  # person in its attendee fields is a guest, invited, reminded and told of
+  # changes with the other guests, so the booking emails with their
+  # reschedule and cancel links are never sent to them.
+  defp booker?(meeting), do: not HostManaged.managed?(meeting)
 
   defp send_confirmation_emails(meeting) do
     if meeting.organizer_email_sent && meeting.attendee_email_sent do
@@ -242,7 +164,7 @@ defmodule Tymeslot.Notifications.Email.MeetingEmails do
       appointment_details = AppointmentBuilder.from_meeting(meeting)
 
       need_organizer? = !meeting.organizer_email_sent
-      need_attendee? = !meeting.attendee_email_sent
+      need_attendee? = !meeting.attendee_email_sent and booker?(meeting)
 
       # The join link itself is a credential for link-based providers, so only
       # whether there is one is logged; `has_meeting_url` is what the branch
@@ -260,7 +182,7 @@ defmodule Tymeslot.Notifications.Email.MeetingEmails do
           with {:ok, _result} <-
                  email_service.send_appointment_confirmation_to_organizer(
                    appointment_details.organizer_email,
-                   appointment_details
+                   AppointmentBuilder.organizer_copy(appointment_details, meeting)
                  ),
                {:ok, _meeting} <- MeetingDeliveryQueries.mark_email_sent(meeting, :organizer) do
             {:ok, :sent}
@@ -374,7 +296,7 @@ defmodule Tymeslot.Notifications.Email.MeetingEmails do
   defp send_solo_reminder_emails(meeting, reminder_value, reminder_unit) do
     status = reminder_sent_status(meeting, reminder_value, reminder_unit)
     need_organizer? = !status.organizer
-    need_attendee? = !status.attendee
+    need_attendee? = !status.attendee and booker?(meeting)
 
     appointment_details =
       AppointmentBuilder.from_meeting(meeting, %{value: reminder_value, unit: reminder_unit})
@@ -385,7 +307,7 @@ defmodule Tymeslot.Notifications.Email.MeetingEmails do
       if need_organizer? do
         email_service.send_appointment_reminder_to_organizer(
           appointment_details.organizer_email,
-          appointment_details
+          AppointmentBuilder.organizer_copy(appointment_details, meeting)
         )
       else
         {:ok, :skipped}

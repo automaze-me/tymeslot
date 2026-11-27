@@ -9,7 +9,8 @@ defmodule TymeslotWeb.Themes.Shared.GuestBooking do
 
   Client-side validation here is for fast UX feedback only — the authoritative
   sanitisation (self-exclusion, de-dup, cap) is re-applied server-side in
-  `Tymeslot.Meetings.Guests.sanitize_emails/2` before persistence.
+  `Tymeslot.Meetings.Guests.sanitize_emails/3` before persistence, with the
+  meeting type's own limit (`Tymeslot.Meetings.Guests.limit_for/1`).
   """
 
   use Gettext, backend: TymeslotWeb.Gettext
@@ -21,6 +22,7 @@ defmodule TymeslotWeb.Themes.Shared.GuestBooking do
   alias Tymeslot.Security.FieldValidators.EmailValidator
   alias TymeslotWeb.Components.MeetingUtils
   alias TymeslotWeb.Themes.Shared.Components.SeatBadge
+  alias TymeslotWeb.Themes.Shared.Journey.Facts.Series
 
   @doc "Initial assigns for the guest field, set once at scheduling mount."
   @spec assign_defaults(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
@@ -30,7 +32,7 @@ defmodule TymeslotWeb.Themes.Shared.GuestBooking do
     |> assign(:guest_input, "")
     |> assign(:guest_error, nil)
     |> assign(:guests_open, false)
-    |> assign(:max_guests, Guests.max_guests())
+    |> assign(:max_guests, Guests.default_booking_limit())
     |> assign(:guest_cap_visible, true)
   end
 
@@ -87,7 +89,8 @@ defmodule TymeslotWeb.Themes.Shared.GuestBooking do
 
   Guests are allowed when the meeting type has `allow_guests: true` and the
   current flow is not a reschedule (adding guests to an existing meeting is
-  not supported). Hidden outright once the seat cap has been driven to zero
+  not supported) or a series (whose sessions take no guests yet: the booker
+  who switches to a single session gets the field back). Hidden outright once the seat cap has been driven to zero
   (the last seat on a group slot) — there is no room for a guest at all —
   unless the field was already open: a booker who had typed guests in before
   a seat broadcast dropped the cap to zero must still see the field (now
@@ -95,9 +98,13 @@ defmodule TymeslotWeb.Themes.Shared.GuestBooking do
   and the explanation for why their guests vanished, disappear together.
   """
   @spec guests_allowed?(map()) :: boolean()
-  def guests_allowed?(%{max_guests: 0} = assigns), do: assigns[:guests_open] == true
-
   def guests_allowed?(assigns) do
+    if Series.request(assigns), do: false, else: single_guests_allowed?(assigns)
+  end
+
+  defp single_guests_allowed?(%{max_guests: 0} = assigns), do: assigns[:guests_open] == true
+
+  defp single_guests_allowed?(assigns) do
     case assigns[:meeting_type] do
       %{allow_guests: true} -> assigns[:is_rescheduling] != true
       _other -> false
@@ -157,16 +164,19 @@ defmodule TymeslotWeb.Themes.Shared.GuestBooking do
   defp trim_notice(_before, _kept), do: nil
 
   @doc """
-  Effective guest cap: `min(Guests.max_guests(), seats_left - 1)` for group
-  meeting types with a known selected slot, the flat cap otherwise.
+  Effective guest cap: the meeting type's guest limit (`Guests.limit_for/1`),
+  bounded by `seats_left - 1` for a group meeting type with a known selected
+  slot.
   """
   @spec seat_cap(map()) :: non_neg_integer()
   def seat_cap(assigns) do
+    limit = Guests.limit_for(assigns[:meeting_type])
+
     with true <- MeetingTypes.group_type?(assigns[:meeting_type]),
          %{seats_left: seats_left} when is_integer(seats_left) <- selected_slot(assigns) do
-      max(min(Guests.max_guests(), seats_left - 1), 0)
+      max(min(limit, seats_left - 1), 0)
     else
-      _other -> Guests.max_guests()
+      _other -> limit
     end
   end
 
@@ -214,7 +224,7 @@ defmodule TymeslotWeb.Themes.Shared.GuestBooking do
   defp validate("", _emails, _socket), do: {:error, blank_message()}
 
   defp validate(email, emails, socket) do
-    max_guests = socket.assigns[:max_guests] || Guests.max_guests()
+    max_guests = socket.assigns[:max_guests] || Guests.default_booking_limit()
 
     cond do
       length(emails) >= max_guests ->

@@ -118,11 +118,9 @@ defmodule Tymeslot.Emails.Templates.CalendarSyncErrorTest do
       meeting = insert(:meeting)
 
       error_reasons = [
-        {:network_error, ":network_error"},
         {:timeout, ":timeout"},
         {:authentication_failed, ":authentication_failed"},
-        {:rate_limited, ":rate_limited"},
-        {:server_error, ":server_error"}
+        {:rate_limited, ":rate_limited"}
       ]
 
       for {error_reason, rendered} <- error_reasons do
@@ -131,6 +129,57 @@ defmodule Tymeslot.Emails.Templates.CalendarSyncErrorTest do
         assert html =~ "Error Details"
         assert html =~ rendered
       end
+    end
+
+    # A calendar declining the write is discarded on the first attempt and
+    # emailed at once, so the owner reads it in words, not as `:refused`.
+    test "describes the error categories of the calendar write path in words" do
+      meeting = insert(:meeting)
+
+      described = [
+        {:refused, "Your calendar declined to add this event."},
+        {:calendar_event_not_updatable, "could not be updated"},
+        {:not_found, "could not be found"},
+        {:network_error, "could not be reached"},
+        {:server_error, "could not be reached"},
+        {:malformed_response, "could not be reached"}
+      ]
+
+      # Both as the write path raises it and as an email job stores it.
+      for {error_reason, sentence} <- described,
+          given <- [error_reason, CalendarSyncError.storable_reason(error_reason)] do
+        email = CalendarSyncError.render(meeting, given)
+        raw = inspect(error_reason)
+
+        assert email.html_body =~ sentence
+        assert email.text_body =~ sentence
+        refute email.html_body =~ raw
+        refute email.text_body =~ raw
+      end
+    end
+  end
+
+  describe "CalendarSyncError.storable_reason/1" do
+    test "masks addresses and credentials in a provider's error" do
+      reason = {:http_error, 401, %{"body" => "token=abc123secret for jane.doe@example.com"}}
+
+      stored = CalendarSyncError.storable_reason(reason)
+
+      assert stored =~ "401"
+      refute stored =~ "abc123secret"
+      refute stored =~ "jane.doe@example.com"
+    end
+
+    test "masks a provider message given as text, and keeps it readable" do
+      stored = CalendarSyncError.storable_reason("Quota exceeded for jane.doe@example.com")
+
+      assert stored =~ "Quota exceeded for j***@example.com"
+    end
+
+    test "bounds a long provider message" do
+      stored = CalendarSyncError.storable_reason(String.duplicate("x", 10_000))
+
+      assert byte_size(stored) < 2_100
     end
   end
 
@@ -161,6 +210,18 @@ defmodule Tymeslot.Emails.Templates.CalendarSyncErrorTest do
       assert text =~ "TERMIN-DETAILS:"
       assert text =~ "1 Stunde"
       refute text =~ "MEETING DETAILS:"
+    end
+
+    test "describes a refused write in the owner's locale" do
+      user = create_user_fixture()
+      {:ok, user} = UserQueries.update_user_locale(user, "de")
+      meeting = insert(:meeting, organizer_user_id: user.id)
+
+      text = CalendarSyncError.render(meeting, :refused).text_body
+
+      refute text =~ ":refused"
+      refute text =~ "Your calendar declined to add this event."
+      assert text =~ "Ihr Kalender"
     end
 
     test "handles missing organizer_user_id" do

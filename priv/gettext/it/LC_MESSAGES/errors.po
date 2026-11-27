@@ -274,7 +274,7 @@ msgstr "verifiche del server video"
 msgid "bookings"
 msgstr "prenotazioni"
 
-#: lib/tymeslot/security/rate_limiter/limits.ex
+#: lib/tymeslot/security/rate_limiter/dashboard_limits.ex
 #, elixir-autogen, elixir-format
 msgid "calendar event moves"
 msgstr "spostamenti di eventi del calendario"
@@ -344,50 +344,45 @@ msgstr "Questa immagine è troppo grande (%{size} megapixel). Carica un'immagine
 msgid "We are busy processing other uploads. Please try again in a moment."
 msgstr "Stiamo elaborando altri caricamenti. Riprova tra un momento."
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/group_validation.ex
 #, elixir-autogen, elixir-format
 msgid "a group meeting type cannot ask each booker for their phone number"
 msgstr "un tipo di riunione di gruppo non può chiedere il numero di telefono a ogni persona che prenota"
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/group_validation.ex
 #, elixir-autogen, elixir-format
 msgid "a group meeting type must offer exactly one location"
 msgstr "un tipo di riunione di gruppo deve offrire esattamente un luogo"
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/group_validation.ex
 #, elixir-autogen, elixir-format
 msgid "a group meeting type's in-person location must name a venue"
 msgstr "il luogo in presenza di un tipo di riunione di gruppo deve indicare una sede"
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/group_validation.ex
 #, elixir-autogen, elixir-format
 msgid "a group meeting type's in-person location must name exactly one venue"
 msgstr "il luogo in presenza di un tipo di riunione di gruppo deve indicare esattamente una sede"
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/group_validation.ex
 #, elixir-autogen, elixir-format
 msgid "a group meeting type's video call must use exactly one provider"
 msgstr "la videochiamata di un tipo di riunione di gruppo deve usare esattamente un fornitore"
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/group_validation.ex
 #, elixir-autogen, elixir-format
 msgid "group bookings cannot require approval"
 msgstr "le prenotazioni di gruppo non possono richiedere l'approvazione"
 
 #: lib/tymeslot/meeting_types/meeting_type_schema.ex
 #, elixir-autogen, elixir-format
-msgid "group bookings cannot require payment"
-msgstr "le prenotazioni di gruppo non possono richiedere un pagamento"
-
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
-#, elixir-autogen, elixir-format
 msgid "You already have a meeting type with this name"
 msgstr "Hai già un tipo di riunione con questo nome"
 
-#: lib/tymeslot/booking_pages/booking_page_schema.ex
+#: lib/tymeslot/meeting_types/lengths.ex
 #, elixir-autogen, elixir-format
-msgid "Use 3 to 30 lowercase letters, numbers, hyphens or underscores, starting with a letter or number"
-msgstr "Usa da 3 a 30 lettere minuscole, numeri, trattini o trattini bassi, iniziando con una lettera o un numero"
+msgid "group bookings cannot offer more than one duration"
+msgstr "le prenotazioni di gruppo possono offrire una sola durata"
 
 #: lib/tymeslot/security/universal_sanitizer.ex
 #, elixir-autogen, elixir-format
@@ -439,7 +434,7 @@ msgstr "deve essere un multiplo di %{step} minuti"
 msgid "Break times overlap with existing break"
 msgstr "Gli orari della pausa si sovrappongono a una pausa esistente"
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/payment_validation.ex
 #, elixir-autogen, elixir-format
 msgid "Stripe must be connected"
 msgstr "Stripe deve essere collegato"
@@ -448,11 +443,6 @@ msgstr "Stripe deve essere collegato"
 #, elixir-autogen, elixir-format
 msgid "Work hours not found"
 msgstr "Orario di lavoro non trovato"
-
-#: lib/tymeslot/meetings/meeting_schema.ex
-#, elixir-autogen, elixir-format
-msgid "You already have a confirmed meeting at this time."
-msgstr "Hai già una riunione confermata in questa fascia oraria."
 
 #: lib/tymeslot/meetings/participant_schema.ex
 #, elixir-autogen, elixir-format
@@ -517,13 +507,15 @@ msgid "is not a palette colour"
 msgstr "non è un colore della palette"
 
 #: lib/tymeslot/app_settings/app_settings_schema.ex
+#: lib/tymeslot/profiles/profile_schema.ex
 #, elixir-autogen, elixir-format
 msgid "is not a supported language"
 msgstr "non è una lingua supportata"
 
 #: lib/tymeslot/auth/user_schema.ex
-#: lib/tymeslot/meetings/meeting_schema.ex
-#: lib/tymeslot/meetings/participant_schema.ex
+#: lib/tymeslot/meetings/booker_contact.ex
+#: lib/tymeslot/meetings/guest_schema.ex
+#: lib/tymeslot/meetings/meeting_rules.ex
 #, elixir-autogen, elixir-format
 msgid "is not a supported locale"
 msgstr "non è una lingua supportata"
@@ -533,6 +525,7 @@ msgstr "non è una lingua supportata"
 msgid "is not a valid palette key"
 msgstr "non è una chiave della palette valida"
 
+#: lib/tymeslot/meetings/guest_schema.ex
 #: lib/tymeslot/profiles/profile_schema.ex
 #, elixir-autogen, elixir-format
 msgid "is not a valid timezone"
@@ -605,7 +598,7 @@ msgstr "deve essere un tema valido"
 msgid "must be after start time"
 msgstr "deve venire dopo l'ora di inizio"
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/payment_validation.ex
 #, elixir-autogen, elixir-format
 msgid "must be at least %{minimum}"
 msgstr "deve essere di almeno %{minimum}"
@@ -780,7 +773,7 @@ msgstr "Questo file è troppo grande. Carica un file di massimo %{size} MB."
 msgid "This file type is not accepted. Please upload a JPG, PNG, GIF or WebP image."
 msgstr "Questo tipo di file non è accettato. Carica un'immagine JPG, PNG, GIF o WebP."
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/payment_validation.ex
 #, elixir-autogen, elixir-format
 msgid "Prices cannot be set in your Stripe account's currency"
 msgstr "Non è possibile impostare prezzi nella valuta del tuo account Stripe"
@@ -795,3 +788,138 @@ msgstr "La risposta è troppo lunga"
 #, elixir-autogen, elixir-format
 msgid "Unknown field type"
 msgstr "Tipo di campo sconosciuto"
+
+#: lib/tymeslot/meeting_types/lengths.ex
+#, elixir-autogen, elixir-format
+msgid "allows at most %{max} durations"
+msgstr "consente al massimo %{max} durate"
+
+#: lib/tymeslot/meeting_types/lengths.ex
+#, elixir-autogen, elixir-format
+msgid "must each be a multiple of %{step} minutes"
+msgstr "devono essere ciascuna un multiplo di %{step} minuti"
+
+#: lib/tymeslot/meeting_types/lengths.ex
+#, elixir-autogen, elixir-format
+msgid "must each be between %{min} and %{max} minutes"
+msgstr "devono essere ciascuna tra %{min} e %{max} minuti"
+
+#: lib/tymeslot/meeting_types/lengths.ex
+#, elixir-autogen, elixir-format
+msgid "must not repeat a duration"
+msgstr "non deve ripetere una durata"
+
+#: lib/tymeslot/security/rate_limiter/dashboard_limits.ex
+#, elixir-autogen, elixir-format
+msgid "meeting moves"
+msgstr "spostamenti di riunioni"
+
+#: lib/tymeslot/meeting_types/fixed_dates.ex
+#, elixir-autogen, elixir-format
+msgid "cancel the planned dates before turning fixed dates off"
+msgstr "annulla le date pianificate prima di disattivare le date fisse"
+
+#: lib/tymeslot/meeting_types/fixed_dates.ex
+#, elixir-autogen, elixir-format
+msgid "remove the offered times before turning group bookings on"
+msgstr "rimuovi gli orari offerti prima di attivare le prenotazioni di gruppo"
+
+#: lib/tymeslot/booking_pages/booking_page_schema.ex
+#, elixir-autogen, elixir-format
+msgid "Use 3 to 30 lowercase letters, numbers, hyphens or underscores, starting with a letter or number"
+msgstr "Usa da 3 a 30 lettere minuscole, numeri, trattini o trattini bassi, iniziando con una lettera o un numero"
+
+#: lib/tymeslot/meeting_types/slugs.ex
+#, elixir-autogen, elixir-format
+msgid "is already the address of one of your booking pages"
+msgstr "è già l'indirizzo di una delle tue pagine di prenotazione"
+
+#: lib/tymeslot/booking_pages.ex
+#, elixir-autogen, elixir-format
+msgid "is already the address of one of your meeting types"
+msgstr "è già l'indirizzo di uno dei tuoi tipi di riunione"
+
+#: lib/tymeslot/meeting_types/group_validation.ex
+#, elixir-autogen, elixir-format
+msgid "Invitation links work only for one-to-one meeting types."
+msgstr "I link di invito funzionano solo con i tipi di riunione individuali."
+
+#: lib/tymeslot/invitations/invitation_schema.ex
+#, elixir-autogen, elixir-format
+msgid "must be in the future"
+msgstr "deve essere nel futuro"
+
+#: lib/tymeslot/security/rate_limiter/limits.ex
+#, elixir-autogen, elixir-format
+msgid "invitation links"
+msgstr "link di invito"
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "Invitation-only meeting types cannot be booked as a series."
+msgstr "I tipi di riunione solo su invito non possono essere prenotati come serie."
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "Meeting types with fixed dates can offer a series only as sessions the booker picks."
+msgstr "I tipi di riunione con date fisse possono offrire una serie solo come sessioni scelte da chi prenota."
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "One-off meeting types cannot be booked as a series."
+msgstr "I tipi di riunione singoli non possono essere prenotati come serie."
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "must be between %{min} and %{max}"
+msgstr "deve essere compreso tra %{min} e %{max}"
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "must not be less than the minimum"
+msgstr "non può essere inferiore al minimo"
+
+#: lib/tymeslot/profiles/profile_schema.ex
+#, elixir-autogen, elixir-format
+msgid "cannot list a language twice"
+msgstr "non può contenere la stessa lingua due volte"
+
+#: lib/tymeslot/content_translations/catalogue.ex
+#, elixir-autogen, elixir-format
+msgid "is not a translation language"
+msgstr "non è una lingua di traduzione"
+
+#: lib/tymeslot/meetings/unique_slot.ex
+#, elixir-autogen, elixir-format
+msgid "This time is no longer available. Please choose another time."
+msgstr "Questo orario non è più disponibile. Scegline un altro."
+
+#: lib/tymeslot/meeting_types/email_verification_rule.ex
+#, elixir-autogen, elixir-format
+msgid "email confirmation cannot be combined with payment"
+msgstr "la conferma dell'email non può essere combinata con il pagamento"
+
+#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#, elixir-autogen, elixir-format
+msgid "would give a reserved booking link; choose another name or set a custom link"
+msgstr "darebbe un link di prenotazione riservato; scegli un altro nome o imposta un link personalizzato"
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "must be at most %{max} at this rhythm, so that every session falls within a year"
+msgstr "non può superare %{max} con questa cadenza, in modo che ogni sessione cada entro un anno"
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "Meeting types that ask invitees to confirm their email cannot be booked as a series."
+msgstr "I tipi di riunione che chiedono agli invitati di confermare la loro email non possono essere prenotati come serie."
+
+#: lib/tymeslot/security/rate_limiter/dashboard_limits.ex
+#, elixir-autogen, elixir-format
+msgid "Stripe account checks"
+msgstr "verifiche dell'account Stripe"
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "Paid group meeting types cannot be booked as a series."
+msgstr "I tipi di riunione di gruppo a pagamento non possono essere prenotati come serie."

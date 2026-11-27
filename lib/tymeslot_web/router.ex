@@ -1,8 +1,6 @@
 defmodule TymeslotWeb.Router do
   use TymeslotWeb, :router
 
-  require Logger
-
   alias Plug.Conn
   alias TymeslotWeb.Plugs.LocalePlug
 
@@ -104,8 +102,10 @@ defmodule TymeslotWeb.Router do
       pipe_through [:browser, :require_authenticated_user]
 
       live_session :dev_onboarding,
+        session: {TymeslotWeb.Plugs.LocalePlug, :live_session_data, []},
         on_mount: [
           {TymeslotWeb.Hooks.AuthLiveSessionHook, :ensure_authenticated},
+          TymeslotWeb.Hooks.AppLocaleHook,
           TymeslotWeb.Hooks.ClientInfoHook
         ] do
         live "/onboarding", OnboardingLive, :debug_welcome
@@ -134,6 +134,19 @@ defmodule TymeslotWeb.Router do
       session: {TymeslotWeb.Plugs.LocalePlug, :live_session_data, []},
       on_mount: [TymeslotWeb.Hooks.LocaleHook, TymeslotWeb.Hooks.ClientInfoHook] do
       live "/meeting-request/:token", MeetingRequestLive, :show
+    end
+  end
+
+  # Confirming a booking from the link in the attendee's verification email.
+  # As above, the signed token is the authorisation and loading the page
+  # confirms nothing; see `TymeslotWeb.BookingVerificationLive`.
+  scope "/", TymeslotWeb do
+    pipe_through :browser
+
+    live_session :booking_verification,
+      session: {TymeslotWeb.Plugs.LocalePlug, :live_session_data, []},
+      on_mount: [TymeslotWeb.Hooks.LocaleHook, TymeslotWeb.Hooks.ClientInfoHook] do
+      live "/verify-booking/:token", BookingVerificationLive, :show
     end
   end
 
@@ -192,6 +205,14 @@ defmodule TymeslotWeb.Router do
     get "/guest/:token/:response", GuestRsvpController, :confirm
     post "/guest/:token/:response", GuestRsvpController, :submit
 
+    # An admin's invitation from the emailed link. GET renders the page to
+    # choose how to sign in; POST spends the token with a password, and the
+    # provider route starts a social sign-in that spends it on the callback
+    # (a POST, so another site cannot start one with an invitation it holds).
+    get "/auth/invitation/:token", InvitationController, :show
+    post "/auth/invitation/:token", InvitationController, :accept
+    post "/auth/invitation/:token/:provider", InvitationController, :social
+
     # The one page an account pending deletion can reach while signed in.
     # It has to come before "/auth/:provider", which would otherwise take it.
     get "/auth/restore", AccountRestoreController, :show
@@ -203,6 +224,8 @@ defmodule TymeslotWeb.Router do
     get "/seat/:token/cancel", SeatController, :cancel_confirm
     post "/seat/:token/cancel", SeatController, :cancel_submit
     get "/seat/:token/reschedule", SeatController, :reschedule
+
+    get "/invite/:token", BookingInvitationController, :show
 
     # OAuth routes (must remain as controllers for external redirects)
     get "/auth/:provider", OAuthController, :request
@@ -221,7 +244,6 @@ defmodule TymeslotWeb.Router do
     get "/auth/zoom/video/callback", VideoOAuthController, :zoom_callback
 
     # Session management routes
-    delete "/auth/logout", SessionController, :delete
     get "/auth/verify-complete/:token", SessionController, :confirm_verification
     post "/auth/verify-complete/:token", SessionController, :verify_and_login
   end
@@ -232,6 +254,32 @@ defmodule TymeslotWeb.Router do
     pipe_through [:browser, TymeslotWeb.Plugs.RedirectIfAuthenticated]
 
     post "/auth/session", SessionController, :create
+  end
+
+  # Signing out skips the CSRF check. Its token goes stale whenever the session
+  # changes (signed out in another tab, cookie expired), and a stale Sign Out
+  # should still sign out rather than fail. Nothing is lost: the worst a forged
+  # request could do is sign someone out, and the SameSite=Lax session cookie
+  # is not sent on a cross-site form post anyway. The skip below covers Sobelow's
+  # Config.CSRF finding for the deliberate omission and its Config.CSP false
+  # positive (SecurityHeadersPlug sets the policy); unlike a .sobelow-skips
+  # entry, it does not go stale when lines above it move.
+  # sobelow_skip ["Config.CSRF", "Config.CSP"]
+  pipeline :sign_out do
+    plug :accepts, ["html"]
+    plug :fetch_session
+    plug :fetch_live_flash
+    plug :put_secure_browser_headers
+    plug TymeslotWeb.Plugs.SecurityHeadersPlug
+    plug TymeslotWeb.Plugs.FetchCurrentUser
+    plug TymeslotWeb.Plugs.SetLoggerMetadata
+    plug TymeslotWeb.Plugs.LocalePlug, prefer_user_locale: true, surface: :admin
+  end
+
+  scope "/", TymeslotWeb do
+    pipe_through :sign_out
+
+    delete "/auth/logout", SessionController, :delete
   end
 
   # =============================================================================
@@ -246,126 +294,9 @@ defmodule TymeslotWeb.Router do
       TymeslotWeb.Plugs.AdditionalDashboardPlugs
     ]
 
-    @dashboard_hooks [
-      {TymeslotWeb.Hooks.AuthLiveSessionHook, :ensure_authenticated},
-      TymeslotWeb.Hooks.AppLocaleHook,
-      TymeslotWeb.Hooks.ClientInfoHook,
-      TymeslotWeb.Hooks.DashboardInitHook,
-      {TymeslotWeb.Hooks.FeatureAssignsHook, :set_feature_assigns},
-      TymeslotWeb.Hooks.RouteBundleHook
-    ]
-
-    @onboarding_hooks [
-      {TymeslotWeb.Hooks.AuthLiveSessionHook, :ensure_authenticated},
-      TymeslotWeb.Hooks.AppLocaleHook,
-      TymeslotWeb.Hooks.ClientInfoHook
-    ]
-
-    @doc false
-    @spec on_mount(
-            :dashboard_hooks | :onboarding_hooks,
-            map(),
-            map(),
-            Phoenix.LiveView.Socket.t()
-          ) :: {:cont, Phoenix.LiveView.Socket.t()} | {:halt, Phoenix.LiveView.Socket.t()}
-    def on_mount(:dashboard_hooks, params, session, socket) do
-      hooks =
-        @dashboard_hooks ++
-          dashboard_additional_hooks() ++
-          [{TymeslotWeb.Hooks.AnnouncementsHook, :load_unseen_announcements}]
-
-      run_hooks(hooks, params, session, socket)
-    end
-
-    # Onboarding sits outside the dashboard proper (DashboardInitHook would
-    # redirect an unfinished user straight back here), but the deployment's
-    # additional gates apply to it all the same.
-    def on_mount(:onboarding_hooks, params, session, socket) do
-      run_hooks(@onboarding_hooks ++ dashboard_additional_hooks(), params, session, socket)
-    end
-
-    @doc """
-    The on_mount hooks configured under `:dashboard_additional_hooks`.
-
-    These are deployment gates (a legal-acceptance check, for instance), so a
-    configuration they cannot be run from raises rather than being skipped: a
-    typo must not quietly switch a gate off.
-    """
-    @spec dashboard_additional_hooks() :: list()
-    def dashboard_additional_hooks do
-      :tymeslot
-      |> Application.get_env(:dashboard_additional_hooks, [])
-      |> normalise_additional_hooks()
-      |> Enum.map(&validate_additional_hook!/1)
-    end
-
-    @doc """
-    Boot-time check of `:dashboard_additional_hooks`: on top of the shape
-    check every mount repeats, each hook module must be loadable and export
-    `on_mount/4`, so a misspelt module name stops the application starting
-    instead of surfacing at the first dashboard mount.
-    """
-    @spec validate_additional_hooks!() :: :ok
-    def validate_additional_hooks! do
-      Enum.each(dashboard_additional_hooks(), fn hook ->
-        module = hook_module(hook)
-
-        unless Code.ensure_loaded?(module) and function_exported?(module, :on_mount, 4) do
-          raise ArgumentError,
-                ":dashboard_additional_hooks entry #{inspect(hook)} names " <>
-                  "#{inspect(module)}, which does not define on_mount/4"
-        end
-      end)
-    end
-
-    defp hook_module({module, _hook_name}), do: module
-    defp hook_module(module), do: module
-
-    defp normalise_additional_hooks(hooks) when is_list(hooks), do: hooks
-
-    defp normalise_additional_hooks(hook) when is_tuple(hook) or is_atom(hook) do
-      Logger.warning(
-        "Expected :dashboard_additional_hooks to be a list, received a single hook. Wrapping."
-      )
-
-      [hook]
-    end
-
-    defp normalise_additional_hooks(other) do
-      raise ArgumentError,
-            "expected :dashboard_additional_hooks to be a list of hooks, got: #{inspect(other)}"
-    end
-
-    defp validate_additional_hook!({module, hook_name} = hook)
-         when is_atom(module) and is_atom(hook_name),
-         do: hook
-
-    defp validate_additional_hook!(module) when is_atom(module), do: module
-
-    defp validate_additional_hook!(other) do
-      raise ArgumentError,
-            "unrecognised :dashboard_additional_hooks entry #{inspect(other)}; " <>
-              "expected a module or a {module, hook_name} tuple"
-    end
-
-    defp run_hooks(hooks, params, session, socket) do
-      Enum.reduce_while(hooks, {:cont, socket}, fn hook, {:cont, socket} ->
-        case run_hook(hook, params, session, socket) do
-          {:cont, socket} -> {:cont, {:cont, socket}}
-          {:halt, socket} -> {:halt, {:halt, socket}}
-        end
-      end)
-    end
-
-    defp run_hook({module, hook_name}, params, session, socket),
-      do: module.on_mount(hook_name, params, session, socket)
-
-    defp run_hook(module, params, session, socket),
-      do: module.on_mount(:default, params, session, socket)
-
     live_session :authenticated,
       session: {TymeslotWeb.Plugs.LocalePlug, :live_session_data, []},
-      on_mount: {__MODULE__, :dashboard_hooks} do
+      on_mount: {TymeslotWeb.Hooks.DashboardHooks, :dashboard} do
       live "/dashboard", DashboardLive, :calendar
       live "/dashboard/overview", DashboardLive, :overview
       live "/dashboard/settings", DashboardLive, :settings
@@ -373,13 +304,15 @@ defmodule TymeslotWeb.Router do
       live "/dashboard/account", AccountLive
       live "/dashboard/meeting-settings", DashboardLive, :meeting_settings
       live "/dashboard/locations", DashboardLive, :locations
+      live "/dashboard/languages", DashboardLive, :languages
+      live "/dashboard/languages/:language", DashboardLive, :languages
       live "/dashboard/calendar", DashboardLive, :calendar
       live "/dashboard/calendar-integration", DashboardLive, :calendar_integration
       live "/dashboard/video-integration", DashboardLive, :video_integration
       live "/dashboard/integrations", DashboardLive, :integrations
       live "/dashboard/automation", DashboardLive, :automation
-      live "/dashboard/theme", DashboardLive, :theme
-      live "/dashboard/theme/customize/:theme_id", DashboardLive, :theme_customization
+      live "/dashboard/pages", DashboardLive, :theme
+      live "/dashboard/pages/customize/:theme_id", DashboardLive, :theme_customization
       live "/dashboard/meetings", DashboardLive, :meetings
       live "/dashboard/polls", DashboardLive, :polls
       live "/dashboard/embed", DashboardLive, :embed
@@ -388,6 +321,14 @@ defmodule TymeslotWeb.Router do
     end
 
     post "/dashboard/payments/connect", Dashboard.PaymentsController, :connect
+
+    # Where Stripe sends the host back; must equal `StripeConnectOAuth.redirect_uri/0`.
+    get "/dashboard/payments/connect/callback", Dashboard.PaymentsController, :callback
+
+    # The booking pages screen is also reached by these older addresses, which
+    # live on in bookmarks and sent emails.
+    get "/dashboard/theme", Dashboard.PagesRedirectController, :pages
+    get "/dashboard/theme/customize/:theme_id", Dashboard.PagesRedirectController, :customize
   end
 
   # =============================================================================
@@ -421,7 +362,7 @@ defmodule TymeslotWeb.Router do
   end
 
   # Onboarding routes. The deployment's additional dashboard gates (plugs and
-  # on_mount hooks) apply here too; see `on_mount(:onboarding_hooks, ...)`.
+  # on_mount hooks) apply here too; see `TymeslotWeb.Hooks.DashboardHooks`.
   scope "/", TymeslotWeb do
     pipe_through [
       :browser,
@@ -431,8 +372,8 @@ defmodule TymeslotWeb.Router do
 
     live_session :onboarding,
       session: {TymeslotWeb.Plugs.LocalePlug, :live_session_data, []},
-      on_mount: {TymeslotWeb.Router, :onboarding_hooks} do
-      live "/onboarding", OnboardingLive, :welcome
+      on_mount: {TymeslotWeb.Hooks.DashboardHooks, :onboarding} do
+      live "/onboarding", OnboardingLive, :index
       live "/onboarding/:step", OnboardingLive, :step
     end
   end
@@ -459,6 +400,10 @@ defmodule TymeslotWeb.Router do
            :cancel_confirmed
 
       live "/:username/meeting/:meeting_uid/reschedule", Themes.Core.Dispatcher, :reschedule
+
+      # Every session of a booking series, for its booker; the series uid
+      # is the page's bearer, as a meeting's uid is.
+      live "/:username/series/:series_uid", Themes.Core.Dispatcher, :series
     end
   end
 
@@ -471,6 +416,14 @@ defmodule TymeslotWeb.Router do
 
     get "/cancel", MeetingLinkController, :cancel
     get "/reschedule", MeetingLinkController, :reschedule
+  end
+
+  # A series page link without a username, resolved the same way: "series"
+  # is a reserved username too.
+  scope "/series/:series_uid", TymeslotWeb do
+    pipe_through :theme_browser
+
+    get "/", MeetingLinkController, :series
   end
 
   # Payment return pages (the Stripe Checkout success and cancel URLs). One
@@ -490,6 +443,14 @@ defmodule TymeslotWeb.Router do
 
       live "/themes/:theme_slug/payment-cancelled/:meeting_id",
            Themes.Shared.PaymentReturnLive.Cancelled
+
+      # A held group seat's checkout returns here. Stripe stores these URLs
+      # with each session, so their shape never changes once shipped.
+      live "/themes/:theme_slug/payment-processing/seat/:seat_hold_id",
+           Themes.Shared.PaymentReturnLive.SeatProcessing
+
+      live "/themes/:theme_slug/payment-cancelled/seat/:seat_hold_id",
+           Themes.Shared.PaymentReturnLive.SeatCancelled
     end
   end
 
@@ -537,27 +498,43 @@ defmodule TymeslotWeb.Router do
 
   # Username-based scheduling routes (must be before catch-all)
   scope "/", TymeslotWeb do
-    pipe_through [:theme_browser, TymeslotWeb.Plugs.CaptureReferrerPlug]
+    # Fork: `LegacyPageAddressPlug` sends the fork's old top-level booking
+    # page addresses (`/ger`) on to `/<username>/ger`.
+    pipe_through [
+      :theme_browser,
+      TymeslotWeb.Plugs.CaptureReferrerPlug,
+      TymeslotWeb.Plugs.LegacyPageAddressPlug
+    ]
 
     live_session :username_scheduling,
       session: {__MODULE__, :scheduling_session, []},
       on_mount: [
         TymeslotWeb.Hooks.EmbedAuthHook,
         TymeslotWeb.Hooks.LocaleHook,
+        # Settles the booking URL before `ThemeHook`, which reads the
+        # organiser it found rather than looking them up again.
+        TymeslotWeb.Live.Scheduling.PageAddress,
         TymeslotWeb.Hooks.ThemeHook,
         TymeslotWeb.Hooks.ClientInfoHook,
         TymeslotWeb.Hooks.PageViewHook
       ] do
       live "/:username", Themes.Core.Dispatcher, :overview
       live "/:username/thank-you", Themes.Core.Dispatcher, :confirmation
+      # A meeting type of the username's page, or the start page of one of its
+      # booking pages: `TymeslotWeb.Live.Scheduling.PageAddress` tells them
+      # apart, since a page's slug and a type's never meet within a profile.
       live "/:username/:slug", Themes.Core.Dispatcher, :schedule
+      # Before `/:username/:page/:slug`. Where `:slug` is a page's,
+      # `PageAddress` reads it as that page's type slugged "book".
       live "/:username/:slug/book", Themes.Core.Dispatcher, :booking
+      # A booking page's flow, `/:username/:page` being its start page above.
+      # "thank-you" is no type's or page's slug, so its route goes first.
+      live "/:username/:page/thank-you", Themes.Core.Dispatcher, :confirmation
+      live "/:username/:page/:slug", Themes.Core.Dispatcher, :schedule
+      live "/:username/:page/:slug/book", Themes.Core.Dispatcher, :booking
     end
   end
 
-  # =============================================================================
-  # API Routes
-  # =============================================================================
   # =============================================================================
   # Catch-all Route
   # =============================================================================

@@ -314,7 +314,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentReminderTest do
       end
     end
 
-    test "the organiser's prep line treats a host link alone as a video meeting" do
+    test "a host link alone still gives the organiser a call to start" do
       details =
         build_appointment_details(%{
           meeting_url: nil,
@@ -324,7 +324,7 @@ defmodule Tymeslot.Emails.Templates.AppointmentReminderTest do
 
       email = AppointmentReminder.render(:organizer, "organizer@example.com", details)
 
-      assert email.text_body =~ "Camera & mic ready"
+      assert email.html_body =~ "Start Meeting"
       assert email.text_body =~ "jwt=HOST-TOKEN"
     end
   end
@@ -350,6 +350,39 @@ defmodule Tymeslot.Emails.Templates.AppointmentReminderTest do
         assert body =~ "jwt=GUEST-TOKEN"
         refute body =~ details.attendee_video_url
       end
+    end
+
+    # As in the guest's invitation (`GuestSchema.inviter/1`).
+    test "names the booker for a guest brought on the booking page" do
+      details =
+        guest_details(%{
+          attendee_name: "Bella Booker",
+          organizer_name: "Olive Host",
+          guest_invited_by: :booker
+        })
+
+      email = AppointmentReminder.render(:guest, "greg@example.com", details)
+
+      for body <- [email.html_body, email.text_body] do
+        assert body =~ "meeting with Olive Host that Bella Booker invited you to is coming up."
+        assert body =~ "Only Bella Booker can move or cancel the meeting itself."
+      end
+    end
+
+    test "names the host for a guest the host added, and nobody else as able to move it" do
+      details =
+        guest_details(%{
+          attendee_name: "Bella Booker",
+          organizer_name: "Olive Host",
+          guest_invited_by: :organizer
+        })
+
+      email = AppointmentReminder.render(:guest, "greg@example.com", details)
+
+      assert email.html_body =~ "the meeting Olive Host invited you to is coming up."
+      assert email.text_body =~ "The meeting Olive Host invited you to is coming up."
+
+      for body <- [email.html_body, email.text_body], do: refute(body =~ "Bella Booker")
     end
   end
 

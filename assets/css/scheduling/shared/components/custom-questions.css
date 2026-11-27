@@ -21,6 +21,7 @@
 
 .custom-question-note-body {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   margin-bottom: var(--space-sm);
 }
 
@@ -103,6 +104,8 @@
 
 /* ===== Option cards: single-select, multi-select and the note ack ===== */
 
+/* min-inline-size: a fieldset is otherwise as wide as its widest word, so a
+   long unbroken option label would widen the whole page. */
 .custom-question-option-cards {
   display: flex;
   flex-direction: column;
@@ -110,6 +113,7 @@
   margin: var(--space-sm) 0 var(--space-md);
   padding: 0;
   border: 0;
+  min-inline-size: 0;
 }
 
 .custom-question-option-card {
@@ -196,38 +200,35 @@
   transform: scale(1);
 }
 
+/* An organiser's label may be one long word: it wraps inside the card
+   rather than pushing the card past its column. */
 .custom-question-option-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: var(--theme-font-size-base);
   line-height: 1.35;
 }
 
 /* ===== Dropdown chevron: a single-select with more than five options =====
 
-   The select is appearance-none, so nothing draws its arrow. The
-   .custom-question-select wrapper (single_select.ex) holds the select
-   alone, so a chevron centred on the wrapper is centred on the select. The
-   mask takes the chevron's shape from the SVG and its colour from the
-   token, so the SVG's own stroke colour never shows. The select's padding
-   rule outranks each theme's `.<theme>-wrapper select.input` padding. */
+   The field's arrow is the .select-chevron icon that <.select> draws
+   beside it. These rules restyle that
+   icon for the booking page: themed position, size and colour from the
+   token, in place of its dashboard utilities (unlayered, so these beat
+   them). The padding rule outranks each theme's `.input` padding. */
 
-.scheduling-app .custom-question-select {
-  position: relative;
-}
-
-.scheduling-app .custom-question-select::after {
-  content: "";
+.scheduling-app .custom-question-select .select-chevron {
   position: absolute;
   inset-inline-end: var(--space-sm);
   top: 50%;
   translate: 0 -50%;
   width: 1rem;
   height: 1rem;
-  background: var(--select-chevron-ink, var(--ink-2));
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+  color: var(--select-chevron-ink, var(--ink-2));
   pointer-events: none;
 }
 
-.scheduling-app .custom-question-select select.input {
+.scheduling-app .custom-question-select select.input,
+.scheduling-app .custom-question-select .select-trigger {
   padding-inline-end: calc(var(--space-sm) * 2 + 1rem);
 }

@@ -6,8 +6,8 @@ defmodule TymeslotWeb.AdminLive do
       the sections `TymeslotWeb.AdminLive.Tabs` assigns them. A saved value
       outranks the application config, but not a set environment variable:
       a setting that variable fixes is shown greyed out.
-    * `:users` — list users with counts at the top and
-      promote/demote admin actions.
+    * `:users` — list users with counts at the top, invite a user by email,
+      and promote/demote admin actions.
 
   Mounted under `/admin` with the `RequireAdminUiEnabled` + `RequireAdmin`
   plugs on the static path and the `EnsureAdminHook` on_mount on the live
@@ -22,7 +22,8 @@ defmodule TymeslotWeb.AdminLive do
   use Gettext, backend: TymeslotWeb.Gettext
 
   alias Tymeslot.AppSettings
-  alias Tymeslot.Auth
+  alias Tymeslot.Auth.AdminRoles
+  alias Tymeslot.Auth.Invitations
   alias Tymeslot.Emails.Branding
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Locales
@@ -48,7 +49,10 @@ defmodule TymeslotWeb.AdminLive do
      |> assign(:profile, nil)
      |> assign(:pending_action, nil)
      |> assign(:role_change_submitting, false)
+     |> assign(:invite_form, UserActions.invite_form())
      |> assign(:accent_draft, nil)
+     |> assign(:setting_errors, %{})
+     |> assign(:setting_drafts, %{})
      |> assign(:max_logo_bytes, @logo_max_bytes)
      |> allow_upload(:email_logo,
        accept: ~w(.png),
@@ -67,7 +71,7 @@ defmodule TymeslotWeb.AdminLive do
   # --- Settings tab events ---
 
   @impl Phoenix.LiveView
-  def handle_event("set_setting", %{"key" => key, "state" => state}, socket) do
+  def handle_event("set_setting", %{"key" => key, "enabled" => state}, socket) do
     with {:ok, atom_key} <- parse_setting_key(key),
          :boolean <- Formatters.kind(atom_key),
          {:ok, parsed} <- parse_setting_value(state) do
@@ -99,7 +103,7 @@ defmodule TymeslotWeb.AdminLive do
         {:noreply, push_event(socket, "ts:setting-saved", %{key: key})}
 
       :invalid ->
-        {:noreply, put_flash(socket, :error, value_invalid_message(key))}
+        {:noreply, put_setting_error(socket, key, value_invalid_message(key), raw_value)}
 
       _other ->
         {:noreply,
@@ -117,11 +121,11 @@ defmodule TymeslotWeb.AdminLive do
     handle_event("save_setting", %{"key" => key, "value" => locale}, socket)
   end
 
-  # The accent swatch is preview-only: picking a colour never writes to
+  # The accent picker is preview-only: picking a colour never writes to
   # `AppSettings` directly. It only updates `accent_draft`, which the hex
   # field mirrors, so the hex form's submit remains the single writer for
   # `email_brand_accent` - see the comment on `Settings.brand_accent_row/1`.
-  def handle_event("preview_accent", %{"value" => value}, socket) do
+  def handle_event("preview_accent", %{"choice" => value}, socket) do
     case Branding.normalise_accent(value) do
       nil -> {:noreply, socket}
       hex -> {:noreply, assign(socket, :accent_draft, hex)}
@@ -189,6 +193,19 @@ defmodule TymeslotWeb.AdminLive do
     do: UserActions.open_pending_action(:delete, params, socket)
 
   def handle_event("delete_user", %{"id" => id}, socket), do: UserActions.delete(id, socket)
+
+  def handle_event("invite_user", %{"invite" => %{"email" => email}}, socket)
+      when is_binary(email),
+      do: UserActions.invite(email, socket)
+
+  def handle_event("resend_invitation", %{"id" => id}, socket),
+    do: UserActions.resend_invitation(id, socket)
+
+  def handle_event("request_cancel_invitation", params, socket),
+    do: UserActions.open_pending_action(:cancel_invitation, params, socket)
+
+  def handle_event("cancel_invitation", %{"id" => id}, socket),
+    do: UserActions.cancel_invitation(id, socket)
 
   # --- Email branding helpers ---
 
@@ -273,6 +290,8 @@ defmodule TymeslotWeb.AdminLive do
       {:ok, _settings} ->
         {:noreply,
          socket
+         |> update(:setting_errors, &Map.delete(&1, Atom.to_string(key)))
+         |> update(:setting_drafts, &Map.delete(&1, Atom.to_string(key)))
          |> put_flash(
            :info,
            dgettext("dashboard_admin", "%{name} updated.", name: Formatters.humanise(key))
@@ -284,7 +303,8 @@ defmodule TymeslotWeb.AdminLive do
         {:noreply, put_flash(socket, :error, Formatters.pinned_reason(env_var))}
 
       {:error, %Ecto.Changeset{} = changeset} ->
-        {:noreply, put_flash(socket, :error, changeset_message(changeset, key))}
+        {:noreply,
+         put_setting_error(socket, Atom.to_string(key), changeset_message(changeset, key), value)}
 
       {:error, _other} ->
         {:noreply,
@@ -388,6 +408,13 @@ defmodule TymeslotWeb.AdminLive do
     end
   end
 
+  # The refused value stays in the field beside its error.
+  defp put_setting_error(socket, key, message, value) do
+    socket
+    |> update(:setting_errors, &Map.put(&1, key, message))
+    |> update(:setting_drafts, &Map.put(&1, key, to_string(value)))
+  end
+
   # Changeset errors from validate_format ("has invalid format") and
   # validate_number ("must be greater than or equal to 0.0", etc.) are
   # accurate but not friendly. Map them to the same human messages the inline
@@ -415,10 +442,11 @@ defmodule TymeslotWeb.AdminLive do
     |> assign(:stock_accent, Branding.stock_accent())
     |> assign(:accent_preview, Branding.accent_preview(accent))
     |> assign(:accent_draft, nil)
-    |> assign(:users, Auth.list_users())
-    |> assign(:user_count, Auth.count_users())
-    |> assign(:admin_count, Auth.count_admins())
-    |> assign(:self_demote_blocked?, not Auth.remaining_signin_capable_admins?(user))
+    |> assign(:users, AdminRoles.list_users())
+    |> assign(:user_count, AdminRoles.count_users())
+    |> assign(:admin_count, AdminRoles.count_admins())
+    |> assign(:self_demote_blocked?, not AdminRoles.remaining_signin_capable_admins?(user))
+    |> assign(:invitations_available?, Invitations.available?())
   end
 
   # Config-level errors (`:too_many_files`) come from `upload_errors/1`; a
@@ -460,6 +488,13 @@ defmodule TymeslotWeb.AdminLive do
 
   defp logo_max_size_label, do: "#{div(@logo_max_bytes, 1_000_000)} MB"
 
+  # The support card asks for alert reports only once alerts can actually
+  # reach someone: switched on, with a recipient to send them to.
+  defp alerts_ready?(effective_values) do
+    Map.fetch!(effective_values, :admin_alerts_enabled).value == true and
+      Map.fetch!(effective_values, :admin_alert_email).value not in [nil, ""]
+  end
+
   # --- Render: each tab is a thin shell around its component module ---
 
   @impl Phoenix.LiveView
@@ -469,6 +504,7 @@ defmodule TymeslotWeb.AdminLive do
       live_action={@live_action}
       current_user={@current_user}
       profile={@profile}
+      alerts_ready={alerts_ready?(@effective_values)}
     >
       <Users.users_tab
         users={@users}
@@ -478,6 +514,8 @@ defmodule TymeslotWeb.AdminLive do
         self_demote_blocked?={@self_demote_blocked?}
         pending_action={@pending_action}
         role_change_submitting={@role_change_submitting}
+        invite_form={@invite_form}
+        invitations_available?={@invitations_available?}
       />
     </Layout.admin_layout>
     """
@@ -491,6 +529,7 @@ defmodule TymeslotWeb.AdminLive do
       live_action={@live_action}
       current_user={@current_user}
       profile={@profile}
+      alerts_ready={alerts_ready?(@effective_values)}
     >
       <Settings.settings_tab
         tab={@live_action}
@@ -501,6 +540,8 @@ defmodule TymeslotWeb.AdminLive do
         stock_accent={@stock_accent}
         accent_preview={@accent_preview}
         accent_draft={@accent_draft}
+        setting_errors={@setting_errors}
+        setting_drafts={@setting_drafts}
         max_logo_bytes={@max_logo_bytes}
       />
     </Layout.admin_layout>

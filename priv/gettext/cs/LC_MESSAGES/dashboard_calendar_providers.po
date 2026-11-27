@@ -37,6 +37,7 @@ msgid "Could not save: %{reason}"
 msgstr "Nepodařilo se uložit: %{reason}"
 
 #: lib/tymeslot_web/components/dashboard/integrations/calendar/caldav_reconnect_modal.ex
+#: lib/tymeslot_web/live/onboarding_live/calendar_handlers.ex
 #, elixir-autogen, elixir-format
 msgid "Could not sign in with those credentials"
 msgstr "S těmito přihlašovacími údaji se nepodařilo přihlásit"
@@ -57,6 +58,7 @@ msgid "Integration Name"
 msgstr "Název integrace"
 
 #: lib/tymeslot_web/components/dashboard/integrations/calendar/caldav_reconnect_modal.ex
+#: lib/tymeslot_web/live/onboarding_live/calendar_handlers.ex
 #, elixir-autogen, elixir-format
 msgid "Integration not found"
 msgstr "Integrace nebyla nalezena"
@@ -221,12 +223,12 @@ msgstr "Adresa serveru"
 msgid "Session expired. Please start the reconnect process again."
 msgstr "Platnost relace vypršela. Spusťte prosím opětovné připojení od začátku."
 
-#: lib/tymeslot_web/components/dashboard/integrations/calendar/caldav_family_config.ex
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/shared_form_components.ex
 #, elixir-autogen, elixir-format
 msgid "Settings → Security"
 msgstr "Settings → Security (Nastavení → Zabezpečení)"
 
-#: lib/tymeslot_web/components/dashboard/integrations/calendar/caldav_family_config.ex
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/shared_form_components.ex
 #, elixir-autogen, elixir-format
 msgid "Sign-In and Security → App-Specific Passwords"
 msgstr "Přihlášení a zabezpečení → Hesla pro konkrétní aplikace"
@@ -276,7 +278,7 @@ msgstr "Nepojmenovaný kalendář"
 msgid "Username"
 msgstr "Uživatelské jméno"
 
-#: lib/tymeslot_web/components/dashboard/integrations/calendar/caldav_family_config.ex
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/shared_form_components.ex
 #, elixir-autogen, elixir-format
 msgid "app-specific password"
 msgstr "heslo pro konkrétní aplikaci"
@@ -341,12 +343,12 @@ msgstr "https://mail.example.com"
 msgid "https://radicale.example.com:5232"
 msgstr "https://radicale.example.com:5232"
 
-#: lib/tymeslot_web/components/dashboard/integrations/calendar/caldav_family_config.ex
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/shared_form_components.ex
 #, elixir-autogen, elixir-format
 msgid "If you have two-factor authentication enabled, generate an application-specific password under %{location} on mailbox.org and use that here instead of your regular password."
 msgstr "Pokud máte zapnuté dvoufázové ověření, vygenerujte na mailbox.org v části %{location} heslo pro konkrétní aplikaci a zadejte je zde místo svého běžného hesla."
 
-#: lib/tymeslot_web/components/dashboard/integrations/calendar/caldav_family_config.ex
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/shared_form_components.ex
 #, elixir-autogen, elixir-format
 msgid "iCloud will not accept your Apple ID password here. Generate an %{app_specific_password} at %{link} under %{location}, then enter it below with your Apple ID email."
 msgstr "iCloud zde heslo k účtu Apple nepřijme. Na %{link} v části %{location} vygenerujte %{app_specific_password} a níže je zadejte spolu s e-mailovou adresou účtu Apple."
@@ -632,3 +634,33 @@ msgstr "Počítat každou událost jako obsazenou"
 msgid "Holiday and school-holiday calendars mark their events as free, so they would block nothing. With this on, every event in the feed blocks the time, however it is marked."
 msgstr ""
 "Kalendáře svátků a prázdnin označují své události jako volné, takže by nic neblokovaly. Když je tato volba zapnutá, každá událost ve zdroji blokuje čas bez ohledu na to, jak je označená."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/shared_form_components.ex
+#, elixir-autogen, elixir-format
+msgid "If you revoked the old app-specific password or changed your Apple ID password since connecting, the old one will not work again: generate a new one and enter it here."
+msgstr "Pokud bylo staré heslo pro konkrétní aplikaci od připojení zrušeno nebo se změnilo heslo k účtu Apple, staré heslo už fungovat nebude: vygenerujte nové a zadejte ho sem."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/shared_form_components.ex
+#, elixir-autogen, elixir-format
+msgid "Keep this password for as long as you use Tymeslot. Revoking it, or changing your Apple ID password, disconnects iCloud, and your booking page offers no times until you reconnect."
+msgstr "Toto heslo si ponechte po celou dobu, kdy Tymeslot používáte. Jeho zrušení nebo změna hesla k účtu Apple odpojí iCloud a vaše rezervační stránka pak nebude nabízet žádné termíny, dokud iCloud znovu nepřipojíte."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/shared_form_components.ex
+#, elixir-autogen, elixir-format
+msgid "Enter your Apple ID email and that password below."
+msgstr "Níže zadejte e-mail svého účtu Apple a toto heslo."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/shared_form_components.ex
+#, elixir-autogen, elixir-format
+msgid "Open your Apple Account"
+msgstr "Otevřete svůj účet Apple"
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/shared_form_components.ex
+#, elixir-autogen, elixir-format
+msgid "Under Sign-In and Security, choose App-Specific Passwords and create one."
+msgstr "V části Přihlášení a zabezpečení vyberte Hesla pro konkrétní aplikace a vygenerujte nové heslo."
+
+#: lib/tymeslot_web/components/dashboard/integrations/calendar/shared_form_components.ex
+#, elixir-autogen, elixir-format
+msgid "iCloud needs an app-specific password, not your Apple ID password."
+msgstr "iCloud vyžaduje heslo pro konkrétní aplikaci, ne heslo k účtu Apple."

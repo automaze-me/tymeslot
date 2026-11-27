@@ -16,8 +16,8 @@ defmodule Tymeslot.Availability.WeeklyAvailabilityQueries do
   alias Tymeslot.Clock
   alias Tymeslot.Repo
 
-  @default_start_time ~T[11:00:00]
-  @default_end_time ~T[19:30:00]
+  @default_start_time ~T[09:00:00]
+  @default_end_time ~T[17:00:00]
 
   @doc """
   The start time given to weekdays in a freshly created schedule.
@@ -98,6 +98,23 @@ defmodule Tymeslot.Availability.WeeklyAvailabilityQueries do
     WeeklyAvailabilitySchema
     |> where([wa], wa.schedule_id == ^schedule_id and wa.day_of_week == ^day_of_week)
     |> preload([wa], breaks: ^breaks_query)
+    |> Repo.one()
+  end
+
+  @doc """
+  As `get_day_availability_with_breaks/2`, locking the day's row
+  (`FOR UPDATE`) until the caller's transaction ends. The lock also holds off
+  a break being added to that day meanwhile: its insert waits on the row.
+  """
+  @spec lock_day_availability_with_breaks(integer(), integer()) ::
+          WeeklyAvailabilitySchema.t() | nil
+  def lock_day_availability_with_breaks(schedule_id, day_of_week) do
+    breaks_query = from(b in AvailabilityBreakSchema, order_by: b.sort_order)
+
+    WeeklyAvailabilitySchema
+    |> where([wa], wa.schedule_id == ^schedule_id and wa.day_of_week == ^day_of_week)
+    |> preload([wa], breaks: ^breaks_query)
+    |> lock("FOR UPDATE")
     |> Repo.one()
   end
 

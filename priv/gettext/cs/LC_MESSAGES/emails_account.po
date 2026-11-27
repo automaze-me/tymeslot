@@ -597,8 +597,8 @@ msgstr "Na vaši žádost byl váš účet Tymeslot smazán spolu se vším, co 
 
 #: lib/tymeslot/emails/templates/account_deletion_notice.ex
 #, elixir-autogen, elixir-format
-msgid "As you asked, your Tymeslot account is scheduled for deletion on %{date}. Until then it is frozen: your booking page is offline and nobody can book you. If you change your mind, sign in before that date and you can restore your account."
-msgstr "Na vaši žádost bude váš účet Tymeslot smazán dne %{date}. Do té doby je zmrazený: vaše rezervační stránka je offline a nikdo si u vás nemůže rezervovat termín. Pokud si to rozmyslíte, přihlaste se před tímto datem a svůj účet obnovíte."
+msgid "As you asked, your Tymeslot account is scheduled for deletion on %{on_date}. Until then it is frozen: your booking page is offline and nobody can book you. If you change your mind, sign in before that date and you can restore your account."
+msgstr "Na vaši žádost bude váš účet Tymeslot smazán dne %{on_date}. Do té doby je zmrazený: vaše rezervační stránka je offline a nikdo si u vás nemůže rezervovat termín. Pokud si to rozmyslíte, přihlaste se před tímto datem a svůj účet obnovíte."
 
 #: lib/tymeslot/emails/templates/account_deletion_notice.ex
 #, elixir-autogen, elixir-format
@@ -617,8 +617,8 @@ msgstr "Pokud k tomu nedošlo na vaši žádost, ihned se přihlaste, obnovte sv
 
 #: lib/tymeslot/emails/templates/account_deletion_notice.ex
 #, elixir-autogen, elixir-format
-msgid "On %{date}."
-msgstr "Dne %{date}."
+msgid "On %{on_date}."
+msgstr "Dne %{on_date}."
 
 #: lib/tymeslot/emails/templates/account_deletion_notice.ex
 #, elixir-autogen, elixir-format
@@ -652,8 +652,8 @@ msgstr "Vaše nadcházející rezervace budou ze služby Tymeslot smazány spolu
 
 #: lib/tymeslot/emails/templates/signup_attempt_notice.ex
 #, elixir-autogen, elixir-format
-msgid "Someone just tried to create a new Tymeslot account with this email address. It belongs to an account that is scheduled for deletion on %{date}. If it was you, sign in before then to restore that account, or sign up again after that date."
-msgstr "Někdo se právě pokusil vytvořit nový účet Tymeslot s touto e-mailovou adresou. Patří k účtu, který je naplánován ke smazání dne %{date}. Pokud šlo o vás, přihlaste se před tímto datem a účet obnovte, nebo se po tomto datu zaregistrujte znovu."
+msgid "Someone just tried to create a new Tymeslot account with this email address. It belongs to an account that is scheduled for deletion on %{on_date}. If it was you, sign in before then to restore that account, or sign up again after that date."
+msgstr "Někdo se právě pokusil vytvořit nový účet Tymeslot s touto e-mailovou adresou. Patří k účtu, který je naplánován ke smazání dne %{on_date}. Pokud šlo o vás, přihlaste se před tímto datem a účet obnovte, nebo se po tomto datu zaregistrujte znovu."
 
 #: lib/tymeslot/emails/templates/social_signup_confirmation.ex
 #, elixir-autogen, elixir-format
@@ -699,3 +699,98 @@ msgstr "Váš účet Tymeslot je naplánován ke smazání"
 #, elixir-autogen, elixir-format
 msgid "⚠️ Email Change Request - Security Alert"
 msgstr "⚠️ Žádost o změnu e-mailu – bezpečnostní upozornění"
+
+#: lib/tymeslot/emails/templates/booking_link.ex
+#, elixir-autogen, elixir-format
+msgid "Add it to your email signature"
+msgstr "Přidejte si odkaz do e-mailového podpisu"
+
+#: lib/tymeslot/emails/templates/booking_link.ex
+#, elixir-autogen, elixir-format
+msgid "Book a time with me: %{url}"
+msgstr "Rezervujte si u mě termín: %{url}"
+
+#: lib/tymeslot/emails/templates/booking_link.ex
+#, elixir-autogen, elixir-format
+msgid "Here is your booking page. Send it to anyone who needs a time with you."
+msgstr "Tady je vaše rezervační stránka. Pošlete ji každému, kdo si s vámi potřebuje domluvit schůzku."
+
+#: lib/tymeslot/emails/templates/booking_link.ex
+#, elixir-autogen, elixir-format
+msgid "Manage your page"
+msgstr "Spravovat stránku"
+
+#: lib/tymeslot/emails/templates/booking_link.ex
+#, elixir-autogen, elixir-format
+msgid "Manage your page: %{url}"
+msgstr "Spravovat stránku: %{url}"
+
+#: lib/tymeslot/emails/templates/booking_link.ex
+#, elixir-autogen, elixir-format
+msgid "Open your page"
+msgstr "Otevřít stránku"
+
+#: lib/tymeslot/emails/templates/booking_link.ex
+#, elixir-autogen, elixir-format
+msgid "QR code for your booking page"
+msgstr "QR kód vaší rezervační stránky"
+
+#: lib/tymeslot/emails/templates/booking_link.ex
+#, elixir-autogen, elixir-format
+msgid "Your booking link"
+msgstr "Váš rezervační odkaz"
+
+#: lib/tymeslot/emails/templates/booking_link.ex
+#, elixir-autogen, elixir-format
+msgid "Your booking page, ready to send to anyone."
+msgstr "Vaše rezervační stránka, připravená k odeslání komukoli."
+
+#: lib/tymeslot/emails/templates/booking_link.ex
+#, elixir-autogen, elixir-format
+msgid "Your page"
+msgstr "Vaše stránka"
+
+#: lib/tymeslot/emails/templates/account_invitation.ex
+#, elixir-autogen, elixir-format
+msgid "Accept invitation"
+msgstr "Přijmout pozvání"
+
+#: lib/tymeslot/emails/templates/account_invitation.ex
+#, elixir-autogen, elixir-format
+msgid "Accept invitation:"
+msgstr "Přijměte pozvání:"
+
+#: lib/tymeslot/emails/templates/account_invitation.ex
+#, elixir-autogen, elixir-format
+msgid "If you weren't expecting this invitation, you can ignore this email."
+msgstr "Pokud s tímto pozváním nepočítáte, můžete tento e-mail ignorovat."
+
+#: lib/tymeslot/emails/templates/account_invitation.ex
+#, elixir-autogen, elixir-format
+msgid "Invitation"
+msgstr "Pozvání"
+
+#: lib/tymeslot/emails/templates/account_invitation.ex
+#, elixir-autogen, elixir-format
+msgid "This link is valid for 7 days."
+msgstr "Platnost tohoto odkazu je 7 dní."
+
+#: lib/tymeslot/emails/templates/account_invitation.ex
+#, elixir-autogen, elixir-format
+msgid "You're invited to Tymeslot"
+msgstr "Pozvánka do aplikace Tymeslot"
+
+#: lib/tymeslot/emails/templates/account_invitation.ex
+#, elixir-autogen, elixir-format
+msgid "Your account is ready and waiting."
+msgstr "Váš účet je připraven a čeká na vás."
+
+#: lib/tymeslot/emails/templates/account_invitation.ex
+#, elixir-autogen, elixir-format
+msgid "An administrator has created a Tymeslot account for you. Accept the invitation to choose how you'll sign in and set up your booking page."
+msgstr "Správce pro vás vytvořil účet v aplikaci Tymeslot. Přijměte pozvání, zvolte si způsob přihlášení a nastavte si svou rezervační stránku."
+
+#: lib/tymeslot/emails/templates/account_invitation.ex
+#, elixir-autogen, elixir-format
+msgid "Your Tymeslot account is ready. Accept the invitation to sign in."
+msgstr "Váš účet v aplikaci Tymeslot je připraven. Přijměte pozvání a přihlaste se."

@@ -1,11 +1,12 @@
 defmodule Tymeslot.Integrations.Calendar.Runtime.EventsRead do
   @moduledoc """
-  Read-path calendar operations (per-client range fetch with fallback,
-  extracted from runtime operations).
+  Read-path calendar operations: a per-client range fetch with a fallback
+  read when the primary one fails.
   """
 
   require Logger
   alias Tymeslot.Infrastructure.Logging.Redactor
+  alias Tymeslot.Integrations.Calendar.CalDAV.HostAddresses
   alias Tymeslot.Integrations.Calendar.ICalNormaliser
   alias Tymeslot.Integrations.Calendar.Providers.ProviderAdapter
   alias Tymeslot.Integrations.Calendar.Shared.FetchAggregate.Outcome
@@ -40,7 +41,7 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.EventsRead do
         # degraded. Deciding this from `outcome.failed` (rather than a
         # provider-specific error atom) is what lets `MultiCalendarFetch`
         # report the real per-calendar failures instead of flattening them.
-        Logger.warning("Primary fetch reported unavailable calendars, skipping fallback",
+        Logger.debug("Primary fetch reported unavailable calendars, skipping fallback",
           calendar_path: get_calendar_path(client),
           failed_count: length(failed)
         )
@@ -60,9 +61,9 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.EventsRead do
   end
 
   # The fallback reads `ProviderAdapter.default_window/0`, widened to take in
-  # the whole range asked for, and filters the answer to that range. A read
-  # of the default window alone answered a range reaching outside it as
-  # empty, and an empty answer offers slots over the host's real conflicts.
+  # the whole range asked for, and filters the answer to that range. The read
+  # must cover the whole requested range: an empty answer for a part of it
+  # offers slots over the host's real conflicts.
   defp fallback_list_events_for_client(client, start_utc, end_utc, _original_error) do
     {window_start, window_end} = ProviderAdapter.default_window()
 
@@ -108,7 +109,13 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.EventsRead do
 
   # Every provider maps its `list_events/2` answer into atom-keyed plain maps,
   # so downstream code can always read :uid, :start_time, etc.
-  defp normalize_events(client, events), do: client.provider_module.convert_events(events)
+  # A CalDAV client carries its host's addresses (`ClientManager`), so an
+  # invitation the host declined reads as declined here as it does in sync.
+  defp normalize_events(client, events) do
+    events
+    |> HostAddresses.mark_declined(Map.get(client, :host_addresses, []))
+    |> client.provider_module.convert_events()
+  end
 
   # Expands recurring events (those with a recurrence_rule) into individual
   # occurrences within the requested date range, through the same expansion
@@ -170,23 +177,11 @@ defmodule Tymeslot.Integrations.Calendar.Runtime.EventsRead do
 
   # %Outcome{} carries the full events list of every calendar that
   # succeeded, so it must never be handed to a logger whole (see the
-  # generic clause below, which would otherwise inspect it). Log only the
-  # operational summary: counts and which calendars failed and why.
-  defp wrap_events_result(client, {:error, %Outcome{} = outcome}, _log_level) do
-    path = get_calendar_path(client)
-
-    Logger.error("Failed to fetch from calendar",
-      calendar_path: path,
-      attempted: outcome.attempted,
-      succeeded: outcome.succeeded,
-      failed:
-        Enum.map(outcome.failed, fn %{source: source, reason: reason} ->
-          %{source: source, reason: Redactor.redact_and_truncate(reason)}
-        end)
-    )
-
-    {:error, outcome, path}
-  end
+  # generic clause below, which would otherwise inspect it). Its failures
+  # were already logged, once each, by the `FetchAggregate.collect/3` that
+  # classified them.
+  defp wrap_events_result(client, {:error, %Outcome{} = outcome}, _log_level),
+    do: {:error, outcome, get_calendar_path(client)}
 
   defp wrap_events_result(client, {:error, error}, _log_level) do
     path = get_calendar_path(client)

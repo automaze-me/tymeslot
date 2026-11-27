@@ -2,7 +2,17 @@
 <html lang={assigns[:locale] || "en"}>
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <%!-- Dashboard pages pad their own safe areas, so only they run under the
+    notch; Android resizes them for the on-screen keyboard as iOS does. --%>
+    <meta
+      name="viewport"
+      content={
+        if assigns[:viewport_fit] == :cover,
+          do:
+            "width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content",
+          else: "width=device-width, initial-scale=1"
+      }
+    />
     <meta name="csrf-token" content={get_csrf_token()} />
     <meta name="csp-nonce" content={assigns[:csp_nonce]} />
     <%!-- Every surface rendered through this layout is private (auth, dashboard,
@@ -21,6 +31,12 @@
     <link rel="icon" type="image/svg+xml" href={~p"/images/brand/favicon.svg"} />
     <%!-- Default app styles --%>
     <link phx-track-static rel="stylesheet" href={~p"/assets/app.css"} />
+    <%!-- A page with the onboarding stage fits it before the first paint:
+         a classic script in the head blocks that paint, which a module
+         script, or one placed after the stage, does not in every browser
+         (assets/js/stage_prefit.js). --%>
+    <script :if={assigns[:stage_prefit]} phx-track-static src={~p"/assets/stage_prefit.js"}>
+    </script>
     <%!-- Core bundle: always loaded (LiveSocket + utilities) --%>
     <script phx-track-static type="module" src={~p"/assets/app.js"}>
     </script>

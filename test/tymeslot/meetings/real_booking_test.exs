@@ -43,7 +43,7 @@ defmodule Tymeslot.Meetings.RealBookingTest do
       organizer_user: user,
       organizer_email: user.email,
       attendee_email: "guest@example.com",
-      status: "cancelled"
+      status: :cancelled
     )
 
     refute booked?(user)
@@ -71,11 +71,25 @@ defmodule Tymeslot.Meetings.RealBookingTest do
     refute booked?(user)
   end
 
+  test "a group seat awaiting email verification does not count" do
+    user = host()
+    meeting = group_meeting(user)
+    insert(:participant, meeting: meeting, email: user.email)
+
+    insert(:participant,
+      meeting: meeting,
+      email: "guest@example.com",
+      verification_deadline_at: DateTime.add(DateTime.utc_now(:second), 30, :minute)
+    )
+
+    refute booked?(user)
+  end
+
   test "a cancelled group meeting does not count, whatever its participants" do
     user = host()
 
     insert(:participant,
-      meeting: group_meeting(user, status: "cancelled"),
+      meeting: group_meeting(user, status: :cancelled),
       email: "guest@example.com"
     )
 

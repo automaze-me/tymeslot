@@ -24,7 +24,7 @@ defmodule Tymeslot.Availability.TravelQueryBudgetTest do
   alias Tymeslot.Availability.Schedules
   alias Tymeslot.Availability.Travel
   alias Tymeslot.CalendarMock
-  alias TymeslotWeb.Live.Scheduling.CalendarHelpers
+  alias TymeslotWeb.Live.Scheduling.CalendarDays
 
   @home "America/New_York"
   @away "Europe/Berlin"
@@ -111,7 +111,7 @@ defmodule Tymeslot.Availability.TravelQueryBudgetTest do
     # offer and the home schedule does — so it separates the two answers.
     test "the month grid greys a weekday the trip does not offer", ctx do
       days =
-        CalendarHelpers.get_calendar_days(
+        CalendarDays.get_calendar_days(
           @home,
           ctx.in_trip.year,
           ctx.in_trip.month,
@@ -131,7 +131,7 @@ defmodule Tymeslot.Availability.TravelQueryBudgetTest do
       available =
         ctx.in_trip
         |> Date.beginning_of_week()
-        |> CalendarHelpers.get_week_days(ctx.profile, nil, @home, ctx.meeting_type)
+        |> CalendarDays.get_week_days(ctx.profile, nil, @home, ctx.meeting_type)
         |> Map.new(&{&1.date, &1.available})
 
       assert available[Date.to_string(ctx.in_trip)] == true
@@ -226,7 +226,7 @@ defmodule Tymeslot.Availability.TravelQueryBudgetTest do
           week_start = Date.beginning_of_week(ctx.in_trip)
 
           days =
-            CalendarHelpers.get_week_days(week_start, ctx.profile, nil, @home, ctx.meeting_type)
+            CalendarDays.get_week_days(week_start, ctx.profile, nil, @home, ctx.meeting_type)
 
           assert Enum.count(days) == 7
         end)

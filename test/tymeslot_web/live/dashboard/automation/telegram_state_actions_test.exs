@@ -54,7 +54,7 @@ defmodule TymeslotWeb.Dashboard.Automation.TelegramStateActionsTest do
   defp own_bot_integration(user, attrs \\ %{}) do
     defaults = %{
       user: user,
-      bot_mode: "own",
+      bot_mode: :own,
       bot_token_encrypted: Encryption.encrypt("1234567890:ABCdefGHIjklMNOpqrSTUvwxyz123456789"),
       chat_id: "123456789",
       is_active: true
@@ -66,7 +66,7 @@ defmodule TymeslotWeb.Dashboard.Automation.TelegramStateActionsTest do
   defp shared_bot_integration(user, attrs \\ %{}) do
     defaults = %{
       user: user,
-      bot_mode: "shared",
+      bot_mode: :shared,
       bot_token_encrypted: nil,
       chat_id: "987654321",
       is_active: true
@@ -132,7 +132,7 @@ defmodule TymeslotWeb.Dashboard.Automation.TelegramStateActionsTest do
       open_telegram_tab(view)
 
       view
-      |> element("button[title='Disconnect Telegram']")
+      |> element("button[aria-label='Disconnect Telegram']")
       |> render_click()
 
       assert render(view) =~ "Telegram disconnected"
@@ -157,7 +157,7 @@ defmodule TymeslotWeb.Dashboard.Automation.TelegramStateActionsTest do
       open_telegram_tab(view)
 
       view
-      |> element("button[title='Disconnect Telegram']")
+      |> element("button[aria-label='Disconnect Telegram']")
       |> render_click()
 
       assert {:ok, %{chat_id: nil}} = Telegram.get_integration(integration.id, user.id)
@@ -260,7 +260,7 @@ defmodule TymeslotWeb.Dashboard.Automation.TelegramStateActionsTest do
       {:ok, view, _html} = live(conn, "/dashboard/automation")
       open_telegram_tab(view)
 
-      view |> element("button[title='Disconnect Telegram']") |> render_click()
+      view |> element("button[aria-label='Disconnect Telegram']") |> render_click()
       view |> element("button", "Connect") |> render_click()
 
       assert render(view) =~ "Open in Telegram"

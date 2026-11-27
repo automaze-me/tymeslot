@@ -22,6 +22,7 @@ defmodule TymeslotWeb.SeatController do
   use TymeslotWeb, :controller
   use Gettext, backend: TymeslotWeb.Gettext
 
+  alias Tymeslot.ContentTranslations.AttendeeTexts
   alias Tymeslot.Locales
   alias Tymeslot.Meetings
   alias Tymeslot.MeetingTypes
@@ -40,10 +41,11 @@ defmodule TymeslotWeb.SeatController do
            Meetings.fetch_cancellable_seat(token) do
       conn
       |> put_participant_locale(participant)
+      |> assign_legal_links(meeting)
       |> seat_page(dgettext("booking_manage", "Cancel your spot"))
       |> render(:cancel_confirm,
         participant: participant,
-        meeting: meeting,
+        meeting: as_read_by(meeting, participant),
         token: token,
         keep_path: booking_page_path(meeting)
       )
@@ -64,10 +66,11 @@ defmodule TymeslotWeb.SeatController do
          {:ok, _outcome} <- Meetings.cancel_seat(token) do
       conn
       |> put_participant_locale(participant)
+      |> assign_legal_links(meeting)
       |> seat_page(dgettext("booking_manage", "Spot cancelled"))
       |> render(:cancelled,
         participant: participant,
-        meeting: meeting,
+        meeting: as_read_by(meeting, participant),
         booking_path: booking_page_path(meeting)
       )
     else
@@ -98,6 +101,7 @@ defmodule TymeslotWeb.SeatController do
           # still works.
           conn
           |> put_participant_locale(participant)
+          |> assign_legal_links(meeting)
           |> seat_page(dgettext("booking_manage", "Spot cannot be moved"))
           |> render(:not_movable, token: token)
 
@@ -127,6 +131,14 @@ defmodule TymeslotWeb.SeatController do
         assign(conn, :locale, locale)
     end
   end
+
+  # The meeting's type, title and location as the participant reads them:
+  # their language's copy (`AttendeeTexts.attendee_view/2`), in the language
+  # their emails read it in, with a group slot's title, which is the type's
+  # original name, naming it in that copy too. Called after
+  # `put_participant_locale/2`, so the title renders in their language.
+  defp as_read_by(meeting, %{locale: locale}),
+    do: AttendeeTexts.attendee_view(meeting, locale)
 
   # These pages render without the app layout, so the browser tab takes its
   # name from `page_title` alone — without one every seat page reads
@@ -187,8 +199,31 @@ defmodule TymeslotWeb.SeatController do
   defp render_error(conn, error, token) do
     conn
     |> assign(:booking_path, spent_link_booking_path(error, token))
+    |> assign_error_legal_links(error, token)
     |> render_error(error)
   end
+
+  # The organiser's legal links for a page about their meeting.
+  defp assign_legal_links(conn, %{organizer_user_id: user_id}),
+    do: assign(conn, :legal_links, organiser_legal_links(user_id))
+
+  # An error page knows its organiser only while the token still resolves to
+  # a seat; otherwise (and for a rate-limited visitor, whose token is not
+  # looked at) it shows the instance defaults.
+  defp assign_error_legal_links(conn, {:error, :rate_limited, _message}, _token),
+    do: assign(conn, :legal_links, Profiles.public_legal_links(nil))
+
+  defp assign_error_legal_links(conn, _error, token) do
+    case Meetings.seat_organizer_user_id(token) do
+      {:ok, user_id} -> assign(conn, :legal_links, organiser_legal_links(user_id))
+      {:error, :not_found} -> assign(conn, :legal_links, Profiles.public_legal_links(nil))
+    end
+  end
+
+  defp organiser_legal_links(user_id) when is_integer(user_id),
+    do: user_id |> Profiles.get_profile() |> Profiles.public_legal_links()
+
+  defp organiser_legal_links(_no_organiser), do: Profiles.public_legal_links(nil)
 
   defp spent_link_booking_path({:error, reason}, token)
        when reason in [:already_cancelled, :meeting_cancelled, :meeting_past] do

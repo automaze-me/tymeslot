@@ -19,6 +19,7 @@ defmodule Tymeslot.Emails.SMTPDeliveryTest do
 
   import ExUnit.CaptureLog
   import Tymeslot.ConfigTestHelpers
+  import Tymeslot.Test.DirectEmailSends
 
   alias Swoosh.Email
   alias Tymeslot.Emails.Delivery
@@ -26,6 +27,9 @@ defmodule Tymeslot.Emails.SMTPDeliveryTest do
   alias Tymeslot.Infrastructure.CircuitBreakerSupervisor
   alias Tymeslot.Mailer.SMTPConfig
   alias Tymeslot.Test.FakeSmtpRelay
+
+  # Exercises sends directly rather than through the job that makes them.
+  setup :allow_direct_sends
 
   setup do
     # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
@@ -101,8 +105,12 @@ defmodule Tymeslot.Emails.SMTPDeliveryTest do
       relay = FakeSmtpRelay.start(rcpt_reply: @unknown_user)
       use_relay(relay)
 
-      assert {:error, {:recipient_rejected, {:send, {:permanent_failure, _host, message}}}} =
-               Delivery.deliver(email("Dead address"), breaker: breaker)
+      assert {:error,
+              {:recipient_rejected,
+               %{
+                 reason: {:send, {:permanent_failure, _host, message}},
+                 recipients_masked: "g***@example.com"
+               }}} = Delivery.deliver(email("Dead address"), breaker: breaker)
 
       assert message =~ "5.1.1"
     end

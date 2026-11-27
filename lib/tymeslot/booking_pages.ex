@@ -1,17 +1,38 @@
 defmodule Tymeslot.BookingPages do
   @moduledoc """
-  Booking pages: extra public start pages of a profile, each at its own
-  top-level address with its own theme, colours, texts and meeting types.
+  Booking pages: extra public start pages of a profile, each with its own
+  theme, colours, texts and meeting types, at `/<username>/<slug>`.
 
   The profile's own page at `/<username>` is not one of these; it stays on the
-  profile. An address shares one namespace with usernames and reserved paths,
-  so neither can take the other's.
+  profile. `/<username>/<x>` is either one of the profile's pages or one of
+  its meeting types on its own page, so a page's slug and a meeting type's
+  effective slug never meet within one profile (`claim_meeting_type_slug/2`
+  and the page writes check each other under `BookingPageQueries.lock_addresses/1`).
+  Addresses are per profile, so a page's former slugs lead to it for good
+  (`locate/2`).
+
+  A page is a draft until it lists a meeting type it can offer
+  (`published?/1`): its addresses answer as unknown, except to its owner's
+  preview.
+
+  Creating and changing pages may be a paid feature (`Access`): without it a
+  host's pages stay published and may be deleted, but every other write is
+  `{:error, :upgrade_required}`. Each write that changes what the dashboard
+  shows of a profile's pages is broadcast to its owner's dashboards
+  (`subscribe/1`).
   """
+  use Gettext, backend: TymeslotWeb.Gettext
+
   alias Ecto.Changeset
+  alias Tymeslot.BookingPages.Access
+  alias Tymeslot.BookingPages.Addresses
   alias Tymeslot.BookingPages.BookingPageQueries
+  alias Tymeslot.BookingPages.BookingPageRedirectQueries
   alias Tymeslot.BookingPages.BookingPageSchema
-  alias Tymeslot.MeetingTypes.GroupAccess
-  alias Tymeslot.Profiles
+  alias Tymeslot.BookingPages.Listing
+  alias Tymeslot.BookingPages.SlugSuggestion
+  alias Tymeslot.MeetingTypes
+  alias Tymeslot.MeetingTypes.MeetingTypeSchema
   alias Tymeslot.Profiles.ProfileQueries
   alias Tymeslot.Profiles.ProfileSchema
   alias Tymeslot.Repo
@@ -36,6 +57,53 @@ defmodule Tymeslot.BookingPages do
   def max_pages, do: @max_pages
 
   @doc """
+  Whether `user_id` may create pages and change them (`Access`). Deleting a
+  page needs no permission.
+  """
+  @spec editable?(integer()) :: boolean()
+  def editable?(user_id), do: Access.allowed?(user_id)
+
+  @doc "What a write refused for want of the feature tells the host (`Access`)."
+  @spec locked_message() :: String.t()
+  defdelegate locked_message, to: Access
+
+  @doc "The address the new-page dialog suggests for `name` (`SlugSuggestion`)."
+  @spec suggest_slug(String.t() | nil) :: String.t()
+  def suggest_slug(name), do: SlugSuggestion.from_name(name)
+
+  @doc """
+  Subscribes the caller to the profile's page changes: a page created,
+  renamed, moved, deleted or given other meeting types arrives as
+  `{:booking_pages_changed, profile_id}`, so an open dashboard notices a
+  change made in another tab.
+  """
+  @spec subscribe(integer()) :: :ok | {:error, term()}
+  def subscribe(profile_id) when is_integer(profile_id),
+    do: Phoenix.PubSub.subscribe(Tymeslot.PubSub, topic(profile_id))
+
+  # Best effort: a lost notice leaves another tab stale until its next edit,
+  # which reports a page gone, so it never fails the write.
+  defp broadcast(profile_id) do
+    _sent =
+      Phoenix.PubSub.broadcast(
+        Tymeslot.PubSub,
+        topic(profile_id),
+        {:booking_pages_changed, profile_id}
+      )
+
+    :ok
+  end
+
+  defp broadcast_ok({:ok, %BookingPageSchema{profile_id: profile_id}} = result) do
+    broadcast(profile_id)
+    result
+  end
+
+  defp broadcast_ok(result), do: result
+
+  defp topic(profile_id), do: "booking_pages:#{profile_id}"
+
+  @doc """
   `profile` as `page` presents it: the page's theme and booking texts in place
   of the profile's, and the page itself under the virtual `:booking_page`.
   Name, photo, timezone, username and embed domains stay the profile's.
@@ -51,53 +119,92 @@ defmodule Tymeslot.BookingPages do
   end
 
   @doc """
-  The owner's profile, as the page at `address` presents it, or nil when no
-  page has that address. Callers try usernames first.
+  What `/<username>/<slug>` is for `profile`, ignoring case:
+
+    * `{:ok, page}`: one of its pages, draft or not (`published?/1`), with
+      its stored, lowercase slug;
+    * `{:moved, slug}`: a page's former address, which now leads to the
+      page at `slug`, or to the profile's own page (`nil`) once that page
+      was deleted;
+    * `:error`: neither, so a meeting type's slug or nothing.
   """
-  @spec profile_for_address(String.t()) :: ProfileSchema.t() | nil
-  def profile_for_address(address) when is_binary(address) do
-    case page_at(address, [:profile]) do
-      nil -> nil
-      page -> apply_to_profile(page.profile, page)
+  @spec locate(ProfileSchema.t(), String.t()) ::
+          {:ok, page()} | {:moved, String.t() | nil} | :error
+  def locate(%ProfileSchema{id: profile_id}, slug) when is_binary(slug) do
+    with nil <- BookingPageQueries.get_by_slug(profile_id, slug),
+         nil <- BookingPageRedirectQueries.get(profile_id, String.downcase(slug)) do
+      :error
+    else
+      %BookingPageSchema{} = page -> {:ok, page}
+      %{booking_page: %BookingPageSchema{slug: current}} -> {:moved, current}
+      %{booking_page: nil} -> {:moved, nil}
     end
   end
 
   @doc """
-  `profile_for_address/1` with the owner's user preloaded, as the scheduling
-  flow's organiser context needs it.
+  The profile at `username`, with its user, as its page at `slug` presents
+  it, draft or not. The scheduling flow's organiser context, once the
+  address has been settled (`locate/2`).
   """
-  @spec resolve_with_user(String.t()) :: {:ok, ProfileSchema.t()} | {:error, :not_found}
-  def resolve_with_user(address) when is_binary(address) do
-    case page_at(address, profile: :user) do
-      nil -> {:error, :not_found}
-      page -> {:ok, apply_to_profile(page.profile, page)}
+  @spec resolve_with_user(String.t(), String.t()) ::
+          {:ok, ProfileSchema.t()} | {:error, :not_found}
+  def resolve_with_user(username, slug) when is_binary(username) and is_binary(slug) do
+    with {:ok, profile} <- ProfileQueries.get_by_username_with_user(username),
+         %BookingPageSchema{} = page <- BookingPageQueries.get_by_slug(profile.id, slug) do
+      {:ok, apply_to_profile(profile, page)}
+    else
+      _no_profile_or_page -> {:error, :not_found}
     end
   end
 
-  # A page is found whatever the case of its address, a username only as
-  # typed (usernames are stored lowercase). So the caller's username lookup
-  # misses `/Clash` for the username `clash`, and the username has to win
-  # here instead, as it does at `/clash`.
-  defp page_at(address, preload) do
-    lowercase = String.downcase(address)
+  @doc "Whether `page` is public (`Listing.published?/1`)."
+  @spec published?(page()) :: boolean()
+  defdelegate published?(page), to: Listing
 
-    if address != lowercase and match?({:ok, _profile}, ProfileQueries.get_by_username(lowercase)),
-      do: nil,
-      else: BookingPageQueries.get_by_slug(address, preload)
-  end
-
-  @doc """
-  The address a profile's start page is at: its page's for a profile resolved
-  through a page, otherwise its username.
-  """
+  @doc "The address a profile's start page is at (`Addresses.public_address/1`)."
   @spec public_address(map() | nil) :: String.t() | nil
-  def public_address(%{booking_page: %BookingPageSchema{slug: slug}}), do: slug
-  def public_address(%{username: username}), do: username
-  def public_address(_no_profile), do: nil
+  defdelegate public_address(profile), to: Addresses
 
-  @doc "A page as the dashboard lists it: its name, then its address."
-  @spec name_and_address(page()) :: String.t()
-  def name_and_address(%BookingPageSchema{name: name, slug: slug}), do: "#{name} · /#{slug}"
+  @doc "A page as the dashboard lists it (`Addresses.name_and_address/2`)."
+  @spec name_and_address(page(), String.t() | nil) :: String.t()
+  defdelegate name_and_address(page, username), to: Addresses
+
+  @doc "The one address `meeting_type` is booked at (`Addresses.meeting_type_path/2`)."
+  @spec meeting_type_path(map(), map()) :: String.t()
+  defdelegate meeting_type_path(profile, meeting_type), to: Addresses
+
+  @doc "`meeting_type_path/2` for each of `meeting_types` (`Addresses.meeting_type_paths/2`)."
+  @spec meeting_type_paths(map(), [map()]) :: %{optional(integer()) => String.t()}
+  defdelegate meeting_type_paths(profile, meeting_types), to: Addresses
+
+  @doc "`meeting_type_paths/2` from pages and memberships in hand (`Addresses.meeting_type_paths/4`)."
+  @spec meeting_type_paths(map(), [map()], [page()], map()) ::
+          %{optional(integer()) => String.t()}
+  defdelegate meeting_type_paths(profile, meeting_types, pages, memberships), to: Addresses
+
+  @doc "The page `meeting_type` belongs to, or nil (`Addresses.home_page/1`)."
+  @spec home_page(map()) :: page() | nil
+  defdelegate home_page(meeting_type), to: Addresses
+
+  @doc "The address to send someone back to for `meeting` (`Addresses.address_for_meeting/2`)."
+  @spec address_for_meeting(map(), String.t() | nil) :: String.t() | nil
+  defdelegate address_for_meeting(meeting, username), to: Addresses
+
+  @doc "The meeting types `page` alone lists (`Listing.only_listed_on/1`)."
+  @spec only_listed_on(page()) :: [MeetingTypeSchema.t()]
+  defdelegate only_listed_on(page), to: Listing
+
+  @doc "The meeting types `page` offers on its start page (`Listing.list_meeting_types/1`)."
+  @spec list_meeting_types(page()) :: [MeetingTypeSchema.t()]
+  defdelegate list_meeting_types(page), to: Listing
+
+  @doc "Whether `page` serves `meeting_type` (`Listing.serves?/2`)."
+  @spec serves?(page(), map()) :: boolean()
+  defdelegate serves?(page, meeting_type), to: Listing
+
+  @doc "Which extra pages each of the profile's meeting types is listed on (`Listing.memberships/1`)."
+  @spec memberships(integer()) :: %{optional(integer()) => MapSet.t(integer())}
+  defdelegate memberships(profile_id), to: Listing
 
   @doc "The page a profile was resolved through, by id, or nil."
   @spec page_id(map() | nil) :: integer() | nil
@@ -105,17 +212,19 @@ defmodule Tymeslot.BookingPages do
   def page_id(_profile), do: nil
 
   @doc """
-  `id` when that page still exists, otherwise nil: a booking keeps the page it
-  came through only while there is one, so a page deleted while its visitor
-  was on the booking form is dropped from the booking. This is a check before
-  the booking is written, not a guarantee: a page deleted between the check
-  and the insert still fails that booking on the foreign key.
+  `id` when that page still exists and belongs to the organiser
+  `organizer_user_id`, otherwise nil: a booking keeps the page it came through
+  only while there is one, so a page deleted while its visitor was on the
+  booking form is dropped from the booking, and another host's page is never
+  recorded on it. This is a check before the booking is written, not a
+  guarantee: a page deleted between the check and the insert still fails that
+  booking on the foreign key.
   """
-  @spec existing_id(integer() | nil) :: integer() | nil
-  def existing_id(id) when is_integer(id),
-    do: if(BookingPageQueries.exists?(id), do: id, else: nil)
+  @spec existing_id(integer() | nil, integer() | nil) :: integer() | nil
+  def existing_id(id, organizer_user_id) when is_integer(id) and is_integer(organizer_user_id),
+    do: if(BookingPageQueries.exists_for_user?(id, organizer_user_id), do: id, else: nil)
 
-  def existing_id(_none), do: nil
+  def existing_id(_id, _organizer_user_id), do: nil
 
   @doc "A profile's pages, oldest first."
   @spec list(integer()) :: [page()]
@@ -141,60 +250,115 @@ defmodule Tymeslot.BookingPages do
   end
 
   @doc """
-  The new-page form's changeset, address namespace included, for showing
-  errors while the host types.
+  The new-page form's changeset, the slug checked against the profile's
+  other pages and meeting types, for showing errors while the host types.
   """
   @spec change_new(ProfileSchema.t(), map()) :: Changeset.t()
   def change_new(%ProfileSchema{} = profile, attrs) do
     profile
     |> new_changeset(attrs)
+    |> validate_slug_free(profile.id, profile.user_id, nil)
     |> Map.put(:action, :validate)
   end
 
   @doc """
   Creates a page for `profile` on the profile's current theme, with copies of
   its colours (`ThemeCustomizations.copy_to_page/2`). Texts start switched off
-  and no meeting types are listed.
+  and no meeting types are listed, so it starts as a draft (`published?/1`).
+  Taking a slug the profile once had for another page ends that old
+  address's redirect.
   """
   @spec create(ProfileSchema.t(), map()) ::
-          {:ok, page()} | {:error, :limit_reached} | {:error, Changeset.t()}
+          {:ok, page()}
+          | {:error, :limit_reached | :upgrade_required}
+          | {:error, Changeset.t()}
   def create(%ProfileSchema{} = profile, attrs) do
-    if BookingPageQueries.count_for_profile(profile.id) >= @max_pages do
-      {:error, :limit_reached}
-    else
+    cond do
+      Access.check(profile.user_id) != :ok ->
+        {:error, :upgrade_required}
+
+      BookingPageQueries.count_for_profile(profile.id) >= @max_pages ->
+        {:error, :limit_reached}
+
+      true ->
+        do_create(profile, attrs)
+    end
+  end
+
+  defp do_create(profile, attrs) do
+    broadcast_ok(
       Repo.transaction(fn ->
-        with {:ok, page} <- profile |> new_changeset(attrs) |> BookingPageQueries.insert(),
+        :ok = BookingPageQueries.lock_addresses(profile.id)
+
+        with {:ok, page} <-
+               profile
+               |> new_changeset(attrs)
+               |> validate_slug_free(profile.id, profile.user_id, nil)
+               |> BookingPageQueries.insert(),
+             :ok <- BookingPageRedirectQueries.delete(profile.id, page.slug),
              :ok <- ThemeCustomizations.copy_to_page(profile.id, page.id) do
           page
         else
           {:error, error} -> Repo.rollback(error)
         end
       end)
-    end
+    )
   end
 
-  @doc "The details form's changeset, address namespace included."
+  @doc "The details form's changeset, the slug checked as `change_new/2` checks it."
   @spec change_details(page(), map()) :: Changeset.t()
   def change_details(%BookingPageSchema{} = page, attrs) do
     page
     |> BookingPageSchema.details_changeset(attrs)
-    |> validate_address_free(page.slug)
+    |> validate_slug_free(
+      page.profile_id,
+      ProfileQueries.user_id_for_profile(page.profile_id),
+      page.id
+    )
     |> Map.put(:action, :validate)
   end
 
   @doc """
-  Renames a page or moves it to another address. A page deleted meanwhile, say
-  in another tab, is not found, as `fetch/2` would report it.
+  Renames a page or moves it to another slug. The slug it leaves keeps
+  leading to the page (`locate/2`), and the one it takes stops leading
+  anywhere else. A page deleted meanwhile, say in another tab, is not found,
+  as `fetch/2` would report it.
   """
   @spec update_details(page(), map()) ::
-          {:ok, page()} | {:error, :not_found} | {:error, Changeset.t()}
+          {:ok, page()} | {:error, :not_found | :upgrade_required} | {:error, Changeset.t()}
   def update_details(%BookingPageSchema{} = page, attrs) do
-    page
-    |> BookingPageSchema.details_changeset(attrs)
-    |> validate_address_free(page.slug)
-    |> BookingPageQueries.update()
-    |> not_found_when_gone()
+    with :ok <- Access.check_profile(page.profile_id) do
+      page |> do_update_details(attrs) |> broadcast_ok()
+    end
   end
+
+  defp do_update_details(page, attrs) do
+    result =
+      Repo.transaction(fn ->
+        :ok = BookingPageQueries.lock_addresses(page.profile_id)
+        user_id = ProfileQueries.user_id_for_profile(page.profile_id)
+
+        page
+        |> BookingPageSchema.details_changeset(attrs)
+        |> validate_slug_free(page.profile_id, user_id, page.id)
+        |> BookingPageQueries.update()
+        |> ok_or_rollback()
+        |> record_move(page.slug)
+      end)
+
+    not_found_when_gone(result)
+  end
+
+  defp record_move(%BookingPageSchema{slug: same} = page, same), do: page
+
+  defp record_move(%BookingPageSchema{} = page, old_slug) do
+    :ok = BookingPageRedirectQueries.delete(page.profile_id, page.slug)
+    :ok = BookingPageRedirectQueries.put(page.profile_id, old_slug, page.id)
+    page
+  end
+
+  defp ok_or_rollback({:ok, value}), do: value
+  defp ok_or_rollback({:error, reason}), do: Repo.rollback(reason)
 
   # `BookingPageQueries.update/1` reports a vanished row as a stale `:id`.
   defp not_found_when_gone({:error, %Changeset{errors: errors}} = result) do
@@ -207,11 +371,14 @@ defmodule Tymeslot.BookingPages do
   defp not_found_when_gone(result), do: result
 
   @doc "Switches a page to another theme."
-  @spec update_theme(page(), String.t()) :: {:ok, page()} | {:error, Changeset.t()}
+  @spec update_theme(page(), String.t()) ::
+          {:ok, page()} | {:error, :upgrade_required} | {:error, Changeset.t()}
   def update_theme(%BookingPageSchema{} = page, theme_id) do
-    page
-    |> BookingPageSchema.theme_changeset(theme_id)
-    |> BookingPageQueries.update()
+    with :ok <- Access.check_profile(page.profile_id) do
+      page
+      |> BookingPageSchema.theme_changeset(theme_id)
+      |> BookingPageQueries.update()
+    end
   end
 
   @doc """
@@ -220,72 +387,80 @@ defmodule Tymeslot.BookingPages do
   found, as in `update_details/2`.
   """
   @spec update_booking_text(page(), map()) ::
-          {:ok, page()} | {:error, :not_found} | {:error, Changeset.t()}
+          {:ok, page()} | {:error, :not_found | :upgrade_required} | {:error, Changeset.t()}
   def update_booking_text(%BookingPageSchema{} = page, attrs) do
-    page
-    |> ProfileSchema.booking_text_changeset(attrs)
-    |> BookingPageQueries.update()
-    |> not_found_when_gone()
+    with :ok <- Access.check_profile(page.profile_id) do
+      page
+      |> ProfileSchema.booking_text_changeset(attrs)
+      |> BookingPageQueries.update()
+      |> not_found_when_gone()
+    end
   end
 
   @doc """
-  Deletes a page. Its colours go first, through `ThemeCustomizations`, so
-  their uploaded background files are removed too; the database would drop the
-  rows on its own but leave the files behind. Its meeting type listings go
-  with the page, and its bookings keep everything but the page id.
+  Deletes a page, its colours and their uploaded background files. Its meeting
+  type listings go with the page, and its bookings keep everything but the
+  page id. Its address, and every former one, then lead to the profile's own
+  page. A page already gone counts as deleted. Allowed with or without the
+  feature (`Access`), so a host who lost it can still tidy up.
+
+  The page is locked first, so a colour saved in another tab either lands
+  before the delete (and goes with it) or fails on the missing page, never
+  between. The colour rows and the page go in one transaction; the files only
+  once it has committed, so a failed delete leaves the page whole.
   """
   @spec delete(page()) :: {:ok, page()} | {:error, term()}
   def delete(%BookingPageSchema{} = page) do
-    with :ok <- ThemeCustomizations.delete_page_customizations(page.id) do
-      BookingPageQueries.delete(page)
+    result =
+      Repo.transaction(fn ->
+        case BookingPageQueries.lock(page.id) do
+          nil ->
+            {page, []}
+
+          %BookingPageSchema{} = current ->
+            customizations = ThemeCustomizations.delete_page_customizations(page.id)
+            deleted = page |> BookingPageQueries.delete() |> ok_or_rollback()
+            # The former addresses' rows lose the page by the foreign key.
+            :ok = BookingPageRedirectQueries.put(current.profile_id, current.slug, nil)
+            {deleted, customizations}
+        end
+      end)
+
+    with {:ok, {deleted, customizations}} <- result do
+      ThemeCustomizations.cleanup_page_files(customizations)
+      broadcast(page.profile_id)
+      {:ok, deleted}
     end
   end
 
   @doc """
   Lists `meeting_type_id` on `page` or takes it off. Listing checks in the
   query that the type is the page owner's: another account's type, a missing
-  one, or a page deleted meanwhile is `{:error, :not_found}`.
+  one, or a page deleted meanwhile is `{:error, :not_found}`, and an account
+  without the feature (`Access`) `{:error, :upgrade_required}`.
   """
   @spec set_meeting_type(page(), integer(), boolean()) :: :ok | {:error, term()}
-  def set_meeting_type(%BookingPageSchema{id: page_id}, meeting_type_id, true),
+  def set_meeting_type(%BookingPageSchema{} = page, meeting_type_id, listed?) do
+    with :ok <- Access.check_profile(page.profile_id),
+         :ok <- write_listing(page.id, meeting_type_id, listed?) do
+      broadcast(page.profile_id)
+    end
+  end
+
+  defp write_listing(page_id, meeting_type_id, true),
     do: BookingPageQueries.add_meeting_type(page_id, meeting_type_id)
 
-  def set_meeting_type(%BookingPageSchema{id: page_id}, meeting_type_id, false),
+  defp write_listing(page_id, meeting_type_id, false),
     do: BookingPageQueries.remove_meeting_type(page_id, meeting_type_id)
 
-  @doc """
-  The meeting types `page` offers on its start page: listed on it, active, and
-  not a paused group type, as `MeetingTypes.get_public_meeting_types/1` treats
-  the profile's own page.
-  """
-  @spec list_meeting_types(page()) :: [Tymeslot.MeetingTypes.MeetingTypeSchema.t()]
-  def list_meeting_types(%BookingPageSchema{id: page_id}) do
-    page_id
-    |> BookingPageQueries.list_meeting_types()
-    |> GroupAccess.reject_paused()
-  end
-
-  @doc """
-  Which extra pages each of the profile's meeting types is listed on. A type
-  on none of them has no key.
-  """
-  @spec memberships(integer()) :: %{optional(integer()) => MapSet.t(integer())}
-  def memberships(profile_id) do
-    profile_id
-    |> BookingPageQueries.memberships_for_profile()
-    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-    |> Map.new(fn {type_id, page_ids} -> {type_id, MapSet.new(page_ids)} end)
-  end
-
   defp new_changeset(profile, attrs) do
-    %BookingPageSchema{}
-    |> BookingPageSchema.create_changeset(
+    BookingPageSchema.create_changeset(
+      %BookingPageSchema{},
       Map.merge(stringify(attrs), %{
         "profile_id" => profile.id,
         "booking_theme" => profile.booking_theme || Catalog.default_id()
       })
     )
-    |> validate_address_free(nil)
   end
 
   defp stringify(attrs), do: Map.new(attrs, fn {key, value} -> {to_string(key), value} end)
@@ -309,30 +484,47 @@ defmodule Tymeslot.BookingPages do
   def for_meeting(profile, _meeting), do: profile
 
   @doc """
-  The address to send someone back to for `meeting`: its page's while the
-  page exists, otherwise `fallback` (the host's username).
+  Claims `slug` as a meeting type's address for `user_id`'s profile, inside
+  the caller's transaction: refused when one of the profile's pages holds
+  it, and otherwise ending the redirect a former page address of that slug
+  had. Serialised with the page writes (`BookingPageQueries.lock_addresses/1`).
+  A user without a profile has no pages, so anything is free.
   """
-  @spec address_for_meeting(map(), String.t() | nil) :: String.t() | nil
-  def address_for_meeting(%{booking_page_id: page_id}, fallback) when is_integer(page_id) do
-    case BookingPageQueries.get(page_id) do
-      %BookingPageSchema{slug: slug} -> slug
-      nil -> fallback
+  @spec claim_meeting_type_slug(integer(), String.t()) :: :ok | {:error, :taken_by_page}
+  def claim_meeting_type_slug(user_id, slug) when is_integer(user_id) and is_binary(slug) do
+    case ProfileQueries.id_for_user(user_id) do
+      nil ->
+        :ok
+
+      profile_id ->
+        :ok = BookingPageQueries.lock_addresses(profile_id)
+
+        if BookingPageQueries.slug_taken?(profile_id, slug),
+          do: {:error, :taken_by_page},
+          else: BookingPageRedirectQueries.delete(profile_id, String.downcase(slug))
     end
   end
 
-  def address_for_meeting(_meeting, fallback), do: fallback
-
-  # The page's own current address is never a clash with itself. Otherwise
-  # `Profiles.username_available?/1` answers for usernames and pages alike
-  # (Task 4), case-insensitively; the unique index settles a race between
-  # pages, and resolution lets a username win a race against a page.
-  defp validate_address_free(changeset, current_slug) do
+  # The slug must be free of the profile's other pages (the unique index is
+  # the backstop) and of its meeting types' effective slugs, which share the
+  # second segment of `/<username>/<x>`. Writes call this under
+  # `BookingPageQueries.lock_addresses/1`.
+  defp validate_slug_free(changeset, profile_id, user_id, page_id) do
     Changeset.validate_change(changeset, :slug, fn :slug, slug ->
       cond do
-        slug == current_slug -> []
-        Profiles.username_available?(slug) -> []
-        true -> [slug: {"has already been taken", validation: :unsafe_unique}]
+        is_integer(profile_id) and BookingPageQueries.slug_taken?(profile_id, slug, page_id) ->
+          [slug: {"has already been taken", validation: :unsafe_unique}]
+
+        is_integer(user_id) and MeetingTypes.slug_in_use?(user_id, slug) ->
+          [slug: {meeting_type_clash_message(), validation: :meeting_type_slug}]
+
+        true ->
+          []
       end
     end)
   end
+
+  # Built at call time so it follows the caller's locale.
+  defp meeting_type_clash_message,
+    do: dgettext("errors", "is already the address of one of your meeting types")
 end

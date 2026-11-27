@@ -47,6 +47,11 @@ body {
   z-index: 9990;
 }
 
+/* Above the calendar: the row alone, so the grid keeps the height. */
+.brand-nav.brand-nav-compact {
+  padding-block: 0;
+}
+
 /* Mobile Navigation Styles */
 .mobile-menu {
   z-index: 9999;
@@ -60,10 +65,6 @@ body {
 .mobile-nav-button {
   font-size: 16px;
   font-weight: 600;
-}
-
-.mobile-menu-toggle.mobile-menu-open svg {
-  transform: rotate(90deg);
 }
 
 /* Mobile responsive navigation improvements */

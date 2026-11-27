@@ -24,3 +24,51 @@
 .spinner {
   @apply animate-spin;
 }
+
+/* Flash group on a phone: show at most the last two visible toasts. The group
+   (<.flash_group>) is bottom-anchored there and orders its toasts from least
+   to most severe, so the hidden ones are the older, milder messages, which
+   come back once a later toast is dismissed. A toast counts as visible unless
+   it carries LiveView's inline `display: none` (dismissed, or the
+   connection-lost toast while connected); the cap sets no inline style itself,
+   so hiding a toast never changes the count. `!important` outranks the inline
+   `display` that JS.show writes. Not loaded on booking pages, which place the
+   group themselves. */
+@media (width < 40rem) {
+  .flash-group > [role="alert"]:not([style*="display: none"]):has(
+      ~ [role="alert"]:not([style*="display: none"]) ~ [role="alert"]:not([style*="display: none"])
+    ) {
+    display: none !important;
+  }
+}
+
+
+/* ===================================
+   TOOLTIP
+   =================================== */
+
+/* The wrapper takes no box, so the control stays a direct participant in its
+   flex or grid parent. Placement comes from assets/js/tooltip.js. */
+@layer components {
+  .tooltip-anchor {
+    display: contents;
+  }
+
+  .tooltip-bubble[popover] {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    max-width: min(20rem, calc(100vw - 16px));
+    padding: var(--spacing-2) var(--spacing-3);
+    border: 0;
+    border-radius: var(--radius-lg);
+    background: var(--color-neutral-800);
+    color: white;
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    line-height: 1.4;
+    box-shadow: var(--shadow-glass-md);
+    pointer-events: auto;
+    white-space: normal;
+  }
+}

@@ -40,14 +40,24 @@
   border-color: var(--theme-primary);
 }
 
+/* From the darker red down, not from --theme-danger: white is only 3.76:1
+   on that one. */
 .action-button--danger {
-  background: linear-gradient(135deg, var(--theme-danger) 0%, var(--theme-danger-dark) 100%);
-  color: white;
+  background: linear-gradient(135deg, var(--theme-danger-dark) 0%, var(--theme-danger-deep) 100%);
+  color: var(--text-opacity-full);
 }
 
 .action-button--danger:hover {
   transform: var(--button-hover-transform);
   box-shadow: var(--shadow-danger-md);
+}
+
+/* Under a finger the button stays a full touch target however short the
+   window makes its padding (a phone on its side, below). */
+@media (pointer: coarse) {
+  .action-button {
+    min-height: var(--min-touch-target);
+  }
 }
 
 .action-button:disabled {

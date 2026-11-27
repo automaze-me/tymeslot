@@ -1,16 +1,18 @@
 defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ScheduleComponent do
   @moduledoc """
   Rhythm theme component for the schedule (date/time selection) step.
-  Extracted from the monolithic RhythmSlidesComponent to improve separation of concerns.
   """
   use TymeslotWeb, :live_component
   use Gettext, backend: TymeslotWeb.Gettext
 
   alias Tymeslot.Timezones
-  alias TymeslotWeb.Live.Scheduling.CalendarHelpers
+  alias TymeslotWeb.Live.Scheduling.CalendarDays
   alias TymeslotWeb.Live.Scheduling.CalendarNavigation
   alias TymeslotWeb.Themes.Rhythm.Shared.OrganizerHeader
+  alias TymeslotWeb.Themes.Shared.ChosenLength
   alias TymeslotWeb.Themes.Shared.Components.GroupSession
+  alias TymeslotWeb.Themes.Shared.Components.MeetingTypeDescription
+  alias TymeslotWeb.Themes.Shared.Components.SessionList
   alias TymeslotWeb.Themes.Shared.Components.SlotList
   alias TymeslotWeb.Themes.Shared.Components.TimezonePicker
   alias TymeslotWeb.Themes.Shared.LocalizationHelpers
@@ -30,9 +32,16 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ScheduleComponent do
   @impl Phoenix.LiveComponent
   def render(assigns) do
     ~H"""
-    <div class="scheduling-box booker-card" data-locale={@locale}>
+    <div
+      class="scheduling-box booker-card"
+      data-locale={@locale}
+      data-testid="booker-card"
+      id={assigns[:moment] && "#{assigns[:moment]}-step"}
+      data-moment={assigns[:moment]}
+      data-moment-state={assigns[:moment_state]}
+    >
       <div class="slide-container">
-        <div class="slide active">
+        <div class="slide slide--enter active">
           <div class="slide-content schedule-slide">
             <GroupSession.seat_move_notice
               from={assigns[:reschedule_seat_from]}
@@ -41,8 +50,20 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ScheduleComponent do
             <div class="schedule-header">
               <OrganizerHeader.organizer_header_small
                 organizer_profile={@organizer_profile}
+                length_minutes={ChosenLength.minutes(assigns)}
                 meeting_type={@meeting_type}
                 selected_duration={@selected_duration}
+                host_currency={@host_currency}
+                show_price={!@is_rescheduling}
+                locale={@locale}
+                moment={assigns[:moment]}
+                moment_state={assigns[:moment_state]}
+                focus={assigns[:journey_focus]}
+              />
+              <MeetingTypeDescription.description
+                id="schedule-meeting-description"
+                meeting_type={@meeting_type}
+                class="schedule-header__description"
               />
               <div class="timezone-selector-container">
                 <%!-- Visual label only: it names no control (the trigger below carries
@@ -58,30 +79,37 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ScheduleComponent do
                       <.timezone_flag
                         timezone={@user_timezone}
                         class="timezone-flag"
-                        fallback_icon="🌐"
+                        fallback_icon="hero-globe-alt"
                       />
-                      <span class="timezone-text">{Timezones.format(@user_timezone)}</span>
+                      <span class="timezone-text">{Timezones.time_label(@user_timezone)}</span>
                     </div>
-                    <div class="timezone-arrow">▼</div>
+                    <.icon name="hero-chevron-down" class="timezone-arrow" />
                   </:trigger>
                 </TimezonePicker.timezone_picker>
               </div>
             </div>
 
-            <div class="schedule-grid">
+            <SessionList.session_list
+              sessions={assigns[:planned_sessions]}
+              selected_date={@selected_date}
+              timezone={@user_timezone}
+              target={@myself}
+            />
+
+            <div :if={SessionList.show_calendar?(assigns[:planned_sessions])} class="schedule-grid">
               <div class="calendar-section calendar-section-wrapper">
                 <div class="calendar-header">
                   <button
-                    class="calendar-nav-button phx-click-loading:animate-pulse"
+                    class="calendar-nav-button phx-click-loading:animate-pulse phx-click-loading:pointer-events-none"
                     phx-click="prev_week"
+                    aria-label={dgettext("booking", "Previous week")}
                     phx-target={@myself}
                     data-intent="earlier"
-                    phx-disable-with="..."
                     disabled={
                       CalendarNavigation.prev_week_disabled?(@current_week_start, @user_timezone)
                     }
                   >
-                    ←
+                    <.icon name="hero-arrow-left" class="inline-icon stroke-2" />
                   </button>
                   <h3 class="calendar-month-year">
                     {LocalizationHelpers.get_week_display(@current_week_start)}
@@ -89,23 +117,16 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ScheduleComponent do
                   <div class="cluster cluster-xs">
                     <%= if @availability_status == :error do %>
                       <div class="calendar-error-inline">
-                        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                            stroke-width="2"
-                            d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-                          />
-                        </svg>
+                        <.icon name="hero-exclamation-triangle" />
                         {dgettext("booking", "Service slow")}
                       </div>
                     <% end %>
                     <button
-                      class="calendar-nav-button phx-click-loading:animate-pulse"
+                      class="calendar-nav-button phx-click-loading:animate-pulse phx-click-loading:pointer-events-none"
                       phx-click="next_week"
+                      aria-label={dgettext("booking", "Next week")}
                       phx-target={@myself}
                       data-intent="later"
-                      phx-disable-with="..."
                       disabled={
                         CalendarNavigation.next_week_disabled?(
                           @current_week_start,
@@ -114,13 +135,13 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ScheduleComponent do
                         )
                       }
                     >
-                      →
+                      <.icon name="hero-arrow-right" class="inline-icon stroke-2" />
                     </button>
                   </div>
                 </div>
 
                 <div class="calendar-grid">
-                  <%= for day <- CalendarHelpers.get_week_days(@current_week_start, @organizer_profile, @month_availability_map, @user_timezone, @meeting_type) do %>
+                  <%= for day <- CalendarDays.get_week_days(@current_week_start, @organizer_profile, @month_availability_map, @user_timezone, ChosenLength.meeting_type(assigns)) do %>
                     <button
                       class={[
                         "calendar-day",
@@ -135,11 +156,17 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ScheduleComponent do
                       phx-value-date={day.date}
                       phx-target={@myself}
                       disabled={not day.available || day.loading}
-                      aria-label={LocalizationHelpers.format_full_date_label(day.date)}
                       aria-current={day.today && "date"}
+                      aria-pressed={to_string(@selected_date == day.date)}
                     >
-                      <div class="day-name" aria-hidden="true">{day.day_name}</div>
-                      <div class="day-number" aria-hidden="true">{day.day_number}</div>
+                      <%!-- The name starts with the visible text, so speech input
+                            can say what is on screen; the full date follows for
+                            screen readers. --%>
+                      <div class="day-name">{day.day_name}</div>
+                      <div class="day-number">{day.day_number}</div>
+                      <span class="sr-only">
+                        , {LocalizationHelpers.format_full_date_label(day.date)}
+                      </span>
                     </button>
                   <% end %>
                 </div>
@@ -163,14 +190,15 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ScheduleComponent do
 
             <div class="slide-actions horizontal" data-testid="schedule-actions">
               <button
-                :if={@entered_via_overview}
+                :if={@entered_via_overview or ChosenLength.choose?(assigns)}
                 class="prev-button"
                 phx-click="back_step"
                 phx-target={@myself}
                 data-testid="back-step"
                 data-intent="back"
               >
-                ← {dgettext("booking", "Back")}
+                <.icon name="hero-arrow-left" class="inline-icon" />
+                {dgettext("booking", "Back")}
               </button>
               <button
                 class={
@@ -182,7 +210,8 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ScheduleComponent do
                 data-intent="continue"
                 disabled={is_nil(@selected_date) or is_nil(@selected_time)}
               >
-                {dgettext("booking", "Next")} →
+                {dgettext("booking", "Next")}
+                <.icon name="hero-arrow-right" class="inline-icon" />
               </button>
             </div>
           </div>

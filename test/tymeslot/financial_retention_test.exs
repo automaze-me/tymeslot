@@ -1,11 +1,15 @@
 defmodule Tymeslot.FinancialRetentionTest do
   use Tymeslot.DataCase, async: true
+  use Oban.Testing, repo: Tymeslot.Repo
+
+  import Tymeslot.StripeConnectTestHelpers, only: [expect_deauthorize: 1]
 
   @moduletag :database
   @moduletag :payments
 
   alias Tymeslot.FinancialRetention
   alias Tymeslot.MeetingPayments.ConnectAccountQueries
+  alias Tymeslot.MeetingPayments.Workers.DeauthorizeConnectAccount
   alias Tymeslot.Payments.PaymentTransactionSchema
   alias Tymeslot.Payments.SubscriptionInvoiceQueries
   alias Tymeslot.Payments.SubscriptionInvoiceSchema
@@ -19,9 +23,45 @@ defmodule Tymeslot.FinancialRetentionTest do
   @start_of_2027 ~U[2027-01-01 00:00:00Z]
 
   describe "anonymise_host/1" do
+    test "revokes an OAuth-connected Stripe account once checkouts can have ended" do
+      user = insert(:user)
+
+      insert(:connect_account,
+        user: user,
+        stripe_account_id: "acct_RET",
+        oauth_connected_at: DateTime.utc_now(:second)
+      )
+
+      assert :ok = FinancialRetention.anonymise_host(user.id)
+
+      refute ConnectAccountQueries.live_for_user(user.id)
+
+      assert_enqueued(
+        worker: DeauthorizeConnectAccount,
+        args: %{stripe_account_id: "acct_RET"},
+        scheduled_at: {DateTime.add(DateTime.utc_now(:second), 35 * 60), delta: 60}
+      )
+
+      expect_deauthorize("acct_RET")
+
+      assert %{success: 1, failure: 0} =
+               Oban.drain_queue(queue: :payments, with_scheduled: true)
+
+      assert_received {:oauth_deauthorize, "acct_RET"}
+    end
+
+    test "schedules revocation for a legacy account too" do
+      user = insert(:user)
+      insert(:connect_account, user: user, stripe_account_id: "acct_OLD")
+
+      assert :ok = FinancialRetention.anonymise_host(user.id)
+
+      assert_enqueued(worker: DeauthorizeConnectAccount, args: %{stripe_account_id: "acct_OLD"})
+    end
+
     test "scrubs attendee PII, retains host PII, soft-deletes connect, touches both tables" do
       user = insert(:user, email: "host@example.com")
-      insert(:connect_account, user: user, status: "active")
+      insert(:connect_account, user: user, status: :active)
 
       bp =
         insert(:booking_payment,
@@ -188,6 +228,16 @@ defmodule Tymeslot.FinancialRetentionTest do
 
       refute Repo.reload(expired)
       assert Repo.reload(current)
+    end
+
+    test "deletes a booking payment's refund records with it" do
+      expired = retained_booking_payment(paid_at: @end_of_2026)
+      refund = insert(:booking_payment_refund, booking_payment: expired, status: :succeeded)
+
+      assert {:ok, %{booking_payments_deleted: 1}} =
+               FinancialRetention.purge_expired(@first_day_purged)
+
+      refute Repo.reload(refund)
     end
 
     test "counts from the end of the year, so January and December rows expire together" do

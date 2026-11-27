@@ -3,14 +3,14 @@ defmodule TymeslotWeb.Themes.Shared.CustomQuestions.Inputs.SingleSelect do
   Single-choice answer.
 
   Renders as a stack of branded option cards when there are five or fewer
-  options, otherwise falls back to the global `<.input type="select">` for
-  compactness, inside a form: LiveView's client sends `phx-change` only from
-  an input that has a form, so a bare select would never commit the answer.
+  options, otherwise falls back to the core `<.select>` for compactness, inside
+  a form: LiveView's client sends `phx-change` only from an input that has a
+  form, so a bare select would never commit the answer.
 
-  The select is `appearance-none`, so its chevron is drawn by the
-  `custom-question-select` wrapper (`shared/components/custom-questions.css`).
-  The wrapper holds the select alone (the input gets no label and no
-  errors here), so the chevron centres on the select itself.
+  `shared/components/select.css` themes its list from each theme's own tokens,
+  and `shared/components/custom-questions.css` restyles its chevron for the
+  booking page through the `custom-question-select` wrapper. Its empty choice is the
+  `:select_prompt` voice line, worded by the theme `theme_key` names.
   """
   use Phoenix.Component
   use Gettext, backend: TymeslotWeb.Gettext
@@ -18,12 +18,14 @@ defmodule TymeslotWeb.Themes.Shared.CustomQuestions.Inputs.SingleSelect do
   use TymeslotWeb.Components.CoreComponents
 
   alias TymeslotWeb.Themes.Shared.CustomQuestions.Inputs.OptionCard
+  alias TymeslotWeb.Themes.Shared.Voice
 
   @radio_threshold 5
 
   attr :definition, :map, required: true
   attr :value, :any, required: true
   attr :myself, :any, required: true
+  attr :theme_key, :atom, default: nil, doc: "the rendering theme's catalogue key"
 
   @spec render(map()) :: Phoenix.LiveView.Rendered.t()
   def render(%{definition: %{"options" => options}} = assigns)
@@ -35,6 +37,7 @@ defmodule TymeslotWeb.Themes.Shared.CustomQuestions.Inputs.SingleSelect do
         :for={opt <- @definition["options"]}
         indicator={:radio}
         input_type="radio"
+        name={"cq-#{@definition["id"]}"}
         value={opt["key"]}
         selected?={@value == opt["key"]}
         event="answer"
@@ -56,19 +59,24 @@ defmodule TymeslotWeb.Themes.Shared.CustomQuestions.Inputs.SingleSelect do
       phx-target={@myself}
       data-fact="answer"
       data-question={@definition["id"]}
+      novalidate
     >
+      <input type="hidden" name="question" value={@definition["id"]} />
       <div class="custom-question-select">
-        <.input
+        <.select
           id={"cq-input-#{@definition["id"]}"}
-          type="select"
           name="value"
           value={@value}
           options={Enum.map(@definition["options"], &{&1["label"], &1["key"]})}
-          prompt={dgettext("booking", "Select…")}
+          prompt={select_prompt(@theme_key)}
           aria-label={@definition["label"]}
         />
       </div>
     </form>
     """
+  end
+
+  defp select_prompt(theme_key) do
+    Voice.line(Voice.of(theme_key), :select_prompt, %{}, fn -> dgettext("booking", "Select…") end)
   end
 end

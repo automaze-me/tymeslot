@@ -12,9 +12,8 @@ defmodule Tymeslot.Workers.DataRetentionWorker do
   6. Hourly calendar availability refusal counters (30 days retention)
   7. Abandoned Telegram setup stubs (own minute-scale TTL, not a day count)
   8. Analytics visitor-hash salts (each kept only for its own UTC day)
-  9. Abandoned sign-ups: password accounts still unverified 30 days after
-     sign-up that never had a session, never finished onboarding and are not
-     admins, with the email address and sign-up IP they hold
+  9. Abandoned sign-ups: accounts still unverified 30 days after sign-up
+     that are not admins, with the email address and sign-up IP they hold
   10. Financial records past their statutory retention period (years, counted
       from the end of the financial year; see
       `Tymeslot.FinancialRetention`)
@@ -23,7 +22,19 @@ defmodule Tymeslot.Workers.DataRetentionWorker do
   12. Slack OAuth installs never finished by picking a channel, a day after
       they were started, with the workspace bot token they hold
   13. What invitees gave on meetings and polls that ended two years ago,
+      and the invitees of draft polls last saved before then,
       anonymised rather than deleted (see `Tymeslot.InviteeData`)
+  14. Requests for a poll voting link never confirmed within the link's
+      lifetime (48 hours, not a day count), with the name and email they hold
+  15. Extra available times on dates that have passed (see
+      `Tymeslot.Availability.ExtraAvailability`)
+  16. Bookings that expired or were disowned without ever being verified, a
+      day after their verification deadline (not a day count), deleted with
+      the name, email and answers they hold (see
+      `Tymeslot.Meetings.EmailVerification.prune_unverified/1`)
+  17. Seat holds (what a booker gave while paying for a seat), 30 days
+      after they converted or lapsed; a hold still held is never pruned
+      by age (see `Tymeslot.Meetings.SeatHolds.prune_settled/1`)
 
   Ensures the database doesn't grow indefinitely by removing
   old records based on configured retention periods.
@@ -37,13 +48,19 @@ defmodule Tymeslot.Workers.DataRetentionWorker do
   require Logger
 
   alias Tymeslot.Analytics
-  alias Tymeslot.Auth
+  alias Tymeslot.Auth.AccountDeletion
+  alias Tymeslot.Availability.ExtraAvailability
+  alias Tymeslot.Clock
   alias Tymeslot.FinancialRetention
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Integrations.HealthCheck.AvailabilityRefusalQueries
   alias Tymeslot.Integrations.Shared.OAuth.PendingFlow
   alias Tymeslot.InviteeData
+  alias Tymeslot.Meetings.EmailVerification
+  alias Tymeslot.Meetings.SeatHolds
+  alias Tymeslot.MeetingTypes.OfferedTimes
   alias Tymeslot.Payments.Webhooks.StripeEventQueries
+  alias Tymeslot.Polls
   alias Tymeslot.Slack
   alias Tymeslot.Telegram
   alias Tymeslot.Webhooks.WebhookQueries
@@ -104,7 +121,7 @@ defmodule Tymeslot.Workers.DataRetentionWorker do
       args_key: "unverified_account_retention_days",
       config_key: :unverified_account_days,
       default_days: 30,
-      prune: {Auth, :purge_unverified_accounts}
+      prune: {AccountDeletion, :purge_unverified_accounts}
     },
     %{
       name: "invitee data",
@@ -112,6 +129,13 @@ defmodule Tymeslot.Workers.DataRetentionWorker do
       config_key: :invitee_data_days,
       default_days: 730,
       prune: {InviteeData, :anonymise_expired}
+    },
+    %{
+      name: "seat hold",
+      args_key: "seat_hold_retention_days",
+      config_key: :seat_hold_days,
+      default_days: 30,
+      prune: {SeatHolds, :prune_settled}
     }
   ]
 
@@ -121,6 +145,14 @@ defmodule Tymeslot.Workers.DataRetentionWorker do
     nullify_stale_payloads(args)
 
     prune_orphaned_telegram_stubs()
+
+    prune_unconfirmed_poll_participants()
+
+    prune_past_extra_availability()
+
+    EmailVerification.prune_unverified()
+
+    prune_past_offered_times()
 
     prune_orphaned_slack_stubs()
 
@@ -182,6 +214,28 @@ defmodule Tymeslot.Workers.DataRetentionWorker do
       {0, _rows} ->
         Logger.debug("No abandoned Telegram setup stubs to prune")
     end
+  end
+
+  # Not a `@retention_jobs` entry: an unconfirmed participant's lifetime is
+  # their link's, counted in hours from their first request.
+  defp prune_unconfirmed_poll_participants do
+    {count, _rows} = Polls.prune_unconfirmed_participants()
+    Logger.info("Pruned unconfirmed poll participants", deleted_count: count)
+  end
+
+  # Not a `@retention_jobs` entry: an extra available time lasts until its
+  # date has passed everywhere, so yesterday's UTC date is the cutoff and a
+  # time still today in some timezone is never removed.
+  defp prune_past_extra_availability do
+    {count, _rows} = ExtraAvailability.prune_past(Date.add(Clock.utc_today(), -1))
+    Logger.info("Pruned past extra available times", deleted_count: count)
+  end
+
+  # Not a `@retention_jobs` entry either: an offered time is an instant, so
+  # one that has started can no longer be booked and goes at once.
+  defp prune_past_offered_times do
+    {count, _rows} = OfferedTimes.prune_past(Clock.utc_now())
+    Logger.info("Pruned past offered times", deleted_count: count)
   end
 
   # Not a `@retention_jobs` entry: an unfinished install has a fixed one-day

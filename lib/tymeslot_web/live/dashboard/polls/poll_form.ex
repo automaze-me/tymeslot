@@ -1,15 +1,30 @@
 defmodule TymeslotWeb.Dashboard.Polls.PollForm do
   @moduledoc """
-  LiveComponent for creating a poll.
+  LiveComponent for creating a poll, or saving it as a draft and coming back
+  to it.
 
-  Owns the interactive create form: the meeting details and the candidate-slot
-  builder (each row a `datetime-local` input in the host's timezone). A row
-  whose time falls inside the host's time off carries a warning; it does not
-  stop the poll being created, because confirmation is where time off is
-  enforced.
+  Owns the interactive create form: the meeting details, where it will be
+  held (`PollLocationField`), and the candidate-slot builder (each row a `datetime-local` input in the host's timezone). A row
+  whose time falls inside the host's time off, or clashes with an event in
+  their calendar (`Tymeslot.Polls.SlotHealth`, checked off the LiveView
+  process whenever the times change), carries a warning; neither stops the
+  poll being created, because confirmation is where both are enforced.
+  The rows and those checks are kept on the socket by `CandidateTimesState`.
 
-  On submit it converts the local datetime values to UTC and calls
-  `Tymeslot.Polls.create_poll/2`. Success flashes via the parent LiveView and
+  "Save draft" keeps the poll as it stands without publishing it
+  (`Tymeslot.Polls.create_draft/2`). Given a saved `draft`, the form opens
+  filled from it (`DraftFields`), saves over it, and publishes it
+  (`Tymeslot.Polls.publish_draft/3`) with what the form holds.
+
+  The host may list people to invite by email (see `PollInvite`); they are
+  invited with the poll and emailed once it is saved.
+
+  "Who can vote" starts as anyone with the link and follows the invitee field
+  until the host chooses: listing anyone presets it to invited people only
+  (`Tymeslot.Polls.default_invite_only?/1`, the rule `create_poll/2` applies).
+
+  On submit it converts the local datetime values to UTC (`PollFormAttrs`) and calls
+  `Tymeslot.Polls.create_poll/2`, or the draft function the button chose. Success flashes via the parent LiveView and
   asks the parent `PollsComponent` to refresh and close the form; failures map
   to friendly inline errors.
   """
@@ -18,14 +33,33 @@ defmodule TymeslotWeb.Dashboard.Polls.PollForm do
 
   alias Ecto.Changeset
   alias Tymeslot.Polls
-  alias Tymeslot.Polls.PollSchema
-  alias Tymeslot.Profiles
-  alias Tymeslot.Timezones
-  alias Tymeslot.Utils.DateTimeUtils
-  alias Tymeslot.Validation.Constraints
-  alias TymeslotWeb.Dashboard.Polls.PollsComponent
-  alias TymeslotWeb.Helpers.FormErrors
+  alias Tymeslot.Polls.{Invitations, PollLocation, PollSchema}
+
+  alias TymeslotWeb.Dashboard.Polls.{
+    AvailabilityWeek,
+    CandidateTimes,
+    CandidateTimesField,
+    CandidateTimesState,
+    DraftFields,
+    LocalTime,
+    PollAccess,
+    PollDuration,
+    PollFormActions,
+    PollFormAttrs,
+    PollFormErrors,
+    PollInvite,
+    PollLocationField,
+    PollReminders,
+    PollsComponent,
+    PollTimezone
+  }
+
   alias TymeslotWeb.Live.Shared.Flash
+
+  import PollFormErrors, only: [error_list: 2]
+
+  @reminder_events PollReminders.Events.all()
+  @timezone_events ~w(toggle_timezone_dropdown close_timezone_dropdown search_timezone change_timezone)
 
   @impl Phoenix.LiveComponent
   def mount(socket) do
@@ -34,11 +68,28 @@ defmodule TymeslotWeb.Dashboard.Polls.PollForm do
        title: "",
        description: "",
        meeting_type_id: "",
+       location_choice: "",
+       location_details: "",
+       type_location: nil,
+       type_location_for: "",
        duration: "30",
        deadline: "",
+       timezone_dropdown_open: false,
+       timezone_search: "",
+       notify_on_vote: true,
+       reminder_picker: PollReminders.new([%{value: 1, unit: "days"}]),
+       invitees: "",
+       access: "anyone",
+       access_chosen?: false,
        slots: [],
        slot_counter: 0,
        time_off_keys: MapSet.new(),
+       conflict_keys: MapSet.new(),
+       checked_ranges: [],
+       week_offset: 0,
+       availability_window: nil,
+       draft: nil,
+       loaded_draft_id: nil,
        errors: %{}
      )}
   end
@@ -51,19 +102,43 @@ defmodule TymeslotWeb.Dashboard.Polls.PollForm do
       if socket.assigns[:timezone] do
         socket
       else
-        assign(socket, :timezone, host_timezone(socket.assigns.profile))
+        assign(socket, :timezone, LocalTime.host_timezone(socket.assigns.profile))
       end
 
-    {:ok, socket}
+    {:ok,
+     socket
+     |> assign_new(:location_options, &Polls.location_options(&1.current_user.id))
+     |> load_draft()
+     |> assign_type_location()
+     |> CandidateTimesState.refresh_availability()}
   end
+
+  # Once per draft: the parent passes the same draft on every update, and the
+  # host's edits since must not be written over.
+  defp load_draft(
+         %{assigns: %{draft: %PollSchema{id: id} = draft, loaded_draft_id: loaded}} = socket
+       )
+       when id != loaded do
+    socket
+    |> assign(DraftFields.assigns(draft))
+    |> assign(loaded_draft_id: id, errors: %{})
+    |> CandidateTimesState.assign_time_off_keys()
+    |> CandidateTimesState.check_calendar()
+  end
+
+  defp load_draft(socket), do: socket
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
     ~H"""
     <div id={"poll-form-#{@id}"}>
       <.card
-        icon="hero-plus-circle"
-        title={dgettext("dashboard_common", "New poll")}
+        icon={if @draft, do: "hero-pencil-square", else: "hero-plus-circle"}
+        title={
+          if @draft,
+            do: dgettext("dashboard_polls", "Edit draft"),
+            else: dgettext("dashboard_polls", "New poll")
+        }
         class="space-y-6"
       >
         <form
@@ -76,10 +151,10 @@ defmodule TymeslotWeb.Dashboard.Polls.PollForm do
         >
           <.input
             name="poll[title]"
-            label={dgettext("dashboard_common", "Title")}
+            label={dgettext("dashboard_polls", "Title")}
             value={@title}
             required
-            placeholder={dgettext("dashboard_common", "e.g., Team sync")}
+            placeholder={dgettext("dashboard_polls", "e.g., Team sync")}
             errors={error_list(@errors, :title)}
             icon="hero-hand-raised"
           />
@@ -87,151 +162,130 @@ defmodule TymeslotWeb.Dashboard.Polls.PollForm do
           <.input
             type="textarea"
             name="poll[description]"
-            label={dgettext("dashboard_common", "Description (optional)")}
+            label={dgettext("dashboard_polls", "Description (optional)")}
             value={@description}
-            placeholder={dgettext("dashboard_common", "Add any context for your guests")}
+            placeholder={dgettext("dashboard_polls", "Add any context for your guests")}
             errors={error_list(@errors, :description)}
           />
 
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <.input
-              type="select"
+            <.select
+              id={"poll-meeting-type-#{@id}"}
               name="poll[meeting_type_id]"
-              label={dgettext("dashboard_common", "Meeting type (optional)")}
+              label={dgettext("dashboard_polls", "Meeting type (optional)")}
               value={@meeting_type_id}
-              prompt={dgettext("dashboard_common", "No meeting type")}
+              prompt={dgettext("dashboard_polls", "No meeting type")}
               options={meeting_type_options(@meeting_types)}
               errors={error_list(@errors, :meeting_type_id)}
             />
 
-            <div :if={meeting_type_selected?(@meeting_types, @meeting_type_id)}>
-              <input type="hidden" name="poll[duration]" value={@duration} />
-              <p class="text-token-sm text-tymeslot-600 mt-8">
-                {dgettext("dashboard_common", "Duration: %{minutes} min (from meeting type)",
-                  minutes: @duration
-                )}
-              </p>
-            </div>
-            <.input
-              :if={!meeting_type_selected?(@meeting_types, @meeting_type_id)}
-              type="number"
-              name="poll[duration]"
-              label={dgettext("dashboard_common", "Duration (minutes)")}
-              value={@duration}
-              min={Constraints.poll_duration_minutes_opts()[:greater_than_or_equal_to]}
-              max={Constraints.poll_duration_minutes_opts()[:less_than_or_equal_to]}
-              required
+            <PollDuration.duration_field
+              meeting_type={selected_meeting_type(@meeting_types, @meeting_type_id)}
+              duration={@duration}
               errors={error_list(@errors, :duration_minutes)}
-              icon="hero-clock"
             />
           </div>
 
+          <PollLocationField.field
+            id={"poll-location-#{@id}"}
+            choice={@location_choice}
+            details={@location_details}
+            options={@location_options}
+            type_location={@type_location}
+            errors={@errors}
+          />
+
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <.input
-              type="select"
-              name="poll[timezone]"
-              label={dgettext("dashboard_common", "Timezone")}
-              value={@timezone}
-              options={Timezones.all_options()}
+            <PollTimezone.field
+              timezone={@timezone}
+              open={@timezone_dropdown_open}
+              search={@timezone_search}
               errors={error_list(@errors, :timezone)}
+              target={@myself}
             />
 
-            <.input
-              type="datetime-local"
+            <.datetime_picker
+              id={"poll-deadline-#{@id}"}
               name="poll[deadline]"
-              label={dgettext("dashboard_common", "Voting deadline (optional)")}
+              label={dgettext("dashboard_polls", "Voting deadline (optional)")}
               value={@deadline}
               errors={error_list(@errors, :deadline_at)}
             />
           </div>
 
-          <div class="space-y-3">
-            <div class="flex items-center justify-between">
-              <label class="label mb-0">
-                {dgettext("dashboard_common", "Candidate times")}
-              </label>
-              <span class="text-token-xs text-tymeslot-500">
-                {dngettext(
-                  "dashboard_common",
-                  "%{count} of %{max} time",
-                  "%{count} of %{max} times",
-                  length(@slots),
-                  count: length(@slots),
-                  max: PollSchema.max_slots()
-                )}
-              </span>
-            </div>
+          <CandidateTimesField.field
+            id={"poll-candidates-#{@id}"}
+            slots={@slots}
+            time_off_keys={@time_off_keys}
+            conflict_keys={@conflict_keys}
+            errors={error_list(@errors, :slots)}
+            myself={@myself}
+            week={
+              %{
+                first_day: @first_day,
+                timezone: @timezone,
+                minutes: PollDuration.parse(@duration),
+                availability: @availability,
+                deadline: @deadline,
+                time_format: @time_format
+              }
+            }
+          />
 
-            <div :for={{slot, index} <- Enum.with_index(@slots)} class="space-y-1">
-              <div class="flex items-center gap-2">
-                <div class="flex-1">
-                  <.input
-                    type="datetime-local"
-                    name={"poll[slots][#{slot.key}]"}
-                    value={slot.value}
-                    aria-label={dgettext("dashboard_common", "Candidate time %{n}", n: index + 1)}
-                  />
-                </div>
-                <.icon_button
-                  icon="hero-x-mark"
-                  label={dgettext("dashboard_common", "Remove time")}
-                  variant={:danger}
-                  phx-click="remove_slot"
-                  phx-value-key={slot.key}
-                  phx-target={@myself}
-                />
-              </div>
-              <p
-                :if={MapSet.member?(@time_off_keys, slot.key)}
-                data-testid="poll-slot-time-off-warning"
-                data-slot-key={slot.key}
-                class="flex items-center gap-1 text-token-xs text-amber-700"
-              >
-                <.icon name="hero-exclamation-triangle-mini" class="w-4 h-4 shrink-0" />
-                {dgettext(
-                  "dashboard_common",
-                  "This time falls within your time off, so it can't be confirmed while that stays in place."
-                )}
-              </p>
-            </div>
-
-            <p :for={error <- error_list(@errors, :slots)} class="form-error">{error}</p>
-
-            <.action_button
-              variant={:secondary}
-              size={:sm}
-              icon="hero-plus"
-              phx-click="add_slot"
-              phx-target={@myself}
-            >
-              {dgettext("dashboard_common", "Add time")}
-            </.action_button>
-          </div>
+          <.input
+            type="checkbox"
+            id={"poll-notify-on-vote-#{@id}"}
+            name="poll[notify_on_vote]"
+            value={@notify_on_vote}
+            label={dgettext("dashboard_polls", "Email me about new votes")}
+          >
+            <:description>
+              {dgettext(
+                "dashboard_polls",
+                "At most one email every 15 minutes, naming who voted, with the current standings."
+              )}
+            </:description>
+          </.input>
+          <PollInvite.invitees_input
+            name="poll[invitees]"
+            value={@invitees}
+            errors={error_list(@errors, :invitees)}
+          />
+          <PollAccess.access_input
+            id={"poll-access-#{@id}"}
+            name="poll[access]"
+            value={@access}
+            hint={PollAccess.create_hint(@access, @invitees)}
+          />
 
           <p :for={error <- error_list(@errors, :base)} class="form-error">{error}</p>
-
-          <div class="flex justify-end gap-3 pt-2">
-            <.action_button
-              variant={:secondary}
-              phx-click="cancel_poll_form"
-              phx-target={@parent_myself}
-            >
-              {dgettext("dashboard_common", "Cancel")}
-            </.action_button>
-            <.action_button type="submit">
-              {dgettext("dashboard_common", "Create poll")}
-            </.action_button>
-          </div>
         </form>
+
+        <PollReminders.reminders_form
+          :if={PollFormAttrs.invitees_entered?(@invitees)}
+          id={"poll-create-reminders-#{@id}"}
+          state={@reminder_picker}
+          myself={@myself}
+        />
+        <p :for={error <- error_list(@errors, :reminder_config)} class="form-error">{error}</p>
+
+        <%!-- Outside the form above, so the reminder picker can sit before it;
+              `form` ties the submit buttons back to the poll. --%>
+        <PollFormActions.actions
+          form={"poll-create-form-#{@id}"}
+          draft?={@draft != nil}
+          parent_myself={@parent_myself}
+        />
       </.card>
     </div>
     """
   end
 
   @impl Phoenix.LiveComponent
-  def handle_event("form_change", %{"poll" => params}, socket) do
+  def handle_event("form_change", %{"poll" => params} = event, socket) do
     meeting_type_id = Map.get(params, "meeting_type_id", socket.assigns.meeting_type_id)
     duration = resolve_duration(params, meeting_type_id, socket)
+    {access, access_chosen?} = PollAccess.resolve(params, event["_target"], socket.assigns)
 
     {:noreply,
      socket
@@ -241,40 +295,137 @@ defmodule TymeslotWeb.Dashboard.Polls.PollForm do
        meeting_type_id: meeting_type_id,
        duration: duration,
        deadline: Map.get(params, "deadline", socket.assigns.deadline),
+       notify_on_vote:
+         PollFormAttrs.checked?(params, "notify_on_vote", socket.assigns.notify_on_vote),
+       invitees: Map.get(params, "invitees", socket.assigns.invitees),
+       access: access,
+       access_chosen?: access_chosen?,
        timezone: Map.get(params, "timezone", socket.assigns.timezone),
-       slots: merge_slot_values(socket.assigns.slots, Map.get(params, "slots", %{}))
+       slots: CandidateTimes.merge(socket.assigns.slots, Map.get(params, "slots", %{}))
      )
-     |> assign_time_off_keys()}
+     |> assign(PollLocationField.form_state(params, socket.assigns))
+     |> assign_type_location()
+     |> CandidateTimesState.assign_time_off_keys()
+     |> CandidateTimesState.check_calendar()
+     |> CandidateTimesState.refresh_availability()}
   end
 
   def handle_event("form_change", _params, socket), do: {:noreply, socket}
 
-  @impl Phoenix.LiveComponent
-  def handle_event("add_slot", _params, socket) do
-    {:noreply, append_slot(socket, "")}
+  def handle_event(event, params, socket) when event in @timezone_events do
+    case PollTimezone.handle_event(event, params, socket) do
+      {:changed, socket} ->
+        {:noreply,
+         socket
+         |> CandidateTimesState.assign_time_off_keys()
+         |> CandidateTimesState.check_calendar()
+         |> CandidateTimesState.refresh_availability()}
+
+      {:unchanged, socket} ->
+        {:noreply, socket}
+    end
   end
 
   @impl Phoenix.LiveComponent
-  def handle_event("remove_slot", %{"key" => key}, socket) do
-    key = String.to_integer(key)
-    slots = Enum.reject(socket.assigns.slots, &(&1.key == key))
-
+  def handle_event(event, params, socket) when event in @reminder_events do
     {:noreply,
-     assign(socket,
-       slots: slots,
-       time_off_keys: MapSet.delete(socket.assigns.time_off_keys, key),
-       errors: Map.delete(socket.assigns.errors, :slots)
+     assign(
+       socket,
+       :reminder_picker,
+       PollReminders.apply_event(event, socket.assigns.reminder_picker, params)
      )}
   end
 
   @impl Phoenix.LiveComponent
-  def handle_event("create_poll", %{"poll" => params}, socket) do
-    attrs = build_attrs(params, socket)
+  def handle_event("add_slot", _params, socket) do
+    {:noreply, CandidateTimesState.append(socket, "")}
+  end
 
-    case Polls.create_poll(socket.assigns.current_user.id, attrs) do
-      {:ok, _poll} ->
-        Flash.info(dgettext("dashboard_common", "Poll created"))
+  @impl Phoenix.LiveComponent
+  def handle_event("remove_slot", %{"key" => key}, socket),
+    do: {:noreply, CandidateTimesState.remove(socket, key)}
+
+  def handle_event("pick_time", %{"at" => value}, socket) do
+    case AvailabilityWeek.toggle(socket.assigns.slots, value) do
+      {:remove, key} ->
+        {:noreply, CandidateTimesState.remove(socket, key)}
+
+      :add ->
+        {:noreply,
+         socket
+         |> CandidateTimesState.append(value)
+         |> CandidateTimesState.assign_time_off_keys()
+         |> CandidateTimesState.check_calendar()}
+    end
+  end
+
+  def handle_event("availability_week", %{"to" => direction}, socket) do
+    offset = AvailabilityWeek.shift(socket.assigns.week_offset, direction)
+
+    {:noreply,
+     socket |> assign(:week_offset, offset) |> CandidateTimesState.refresh_availability()}
+  end
+
+  @impl Phoenix.LiveComponent
+  def handle_event("create_poll", %{"poll" => poll_params} = event, socket) do
+    # Which submit button was pressed. Enter in a field submits through the
+    # first, Save draft, so nothing goes out by accident.
+    params = Map.put(poll_params, "intent", event["intent"])
+
+    # The picker shows only with invitees, so a lead time typed into it
+    # before they were cleared is not the host's intent any more, and an
+    # invalid one must not stop a save through an error nobody can see.
+    if PollFormAttrs.invitees_entered?(Map.get(params, "invitees", socket.assigns.invitees)) do
+      case PollReminders.commit_pending(socket.assigns.reminder_picker) do
+        {:ok, picker} -> create(assign(socket, :reminder_picker, picker), params)
+        {:error, rejected} -> {:noreply, assign(socket, :reminder_picker, rejected)}
+      end
+    else
+      create(socket, params)
+    end
+  end
+
+  @impl Phoenix.LiveComponent
+  def handle_async(:calendar_conflicts, {:ok, keys}, socket),
+    do: {:noreply, assign(socket, :conflict_keys, keys)}
+
+  # The check never raises; an exit is the task cut short, and an unchecked
+  # time is shown without a warning, as one whose fetch failed is.
+  def handle_async(:calendar_conflicts, {:exit, _reason}, socket),
+    do: {:noreply, assign(socket, :conflict_keys, MapSet.new())}
+
+  # Unread, the grid shows the week without busy times, as the warnings
+  # show a time whose check failed without one.
+  def handle_async(:host_availability, {:ok, availability}, socket),
+    do: {:noreply, assign(socket, :availability, availability)}
+
+  def handle_async(:host_availability, {:exit, _reason}, socket),
+    do: {:noreply, assign(socket, :availability, nil)}
+
+  defp create(socket, params) do
+    intent = if params["intent"] == "draft", do: :draft, else: :publish
+
+    with :ok <- PollFormErrors.finished_times(params, "slots"),
+         {:ok, invitees} <- PollFormAttrs.invitees(params),
+         attrs = Map.put(PollFormAttrs.attrs(params, socket.assigns), :invitees, invitees),
+         {:ok, poll} <- save(intent, socket.assigns.draft, socket.assigns.current_user.id, attrs) do
+      Flash.info(saved_message(intent, poll, invitees))
+      send_update(PollsComponent, id: socket.assigns.parent_id, poll_created: true)
+      {:noreply, socket}
+    else
+      # Published or deleted from another tab while this one held it open.
+      {:error, reason} when reason in [:not_draft, :not_found] ->
+        Flash.warning(
+          dgettext("dashboard_polls", "This draft has already been published or deleted.")
+        )
+
         send_update(PollsComponent, id: socket.assigns.parent_id, poll_created: true)
+        {:noreply, socket}
+
+      # The calendar went while the form was open: nothing in the form can fix
+      # that, so it is said once rather than under a field.
+      {:error, :no_calendar} ->
+        Flash.error(PollInvite.error_message(:no_calendar))
         {:noreply, socket}
 
       {:error, reason} ->
@@ -282,102 +433,27 @@ defmodule TymeslotWeb.Dashboard.Polls.PollForm do
     end
   end
 
-  # --- Slot helpers ---
+  defp save(:draft, nil, user_id, attrs), do: Polls.create_draft(user_id, attrs)
+  defp save(:draft, draft, user_id, attrs), do: Polls.update_draft(draft.id, user_id, attrs)
+  defp save(:publish, nil, user_id, attrs), do: Polls.create_poll(user_id, attrs)
+  defp save(:publish, draft, user_id, attrs), do: Polls.publish_draft(draft.id, user_id, attrs)
 
-  defp append_slot(socket, value) do
-    if length(socket.assigns.slots) >= PollSchema.max_slots() do
-      assign(socket, :errors, Map.put(socket.assigns.errors, :slots, [too_many_message()]))
-    else
-      key = socket.assigns.slot_counter
-      slots = socket.assigns.slots ++ [%{key: key, value: value}]
-
-      assign(socket,
-        slots: slots,
-        slot_counter: key + 1,
-        errors: Map.delete(socket.assigns.errors, :slots)
-      )
-    end
+  defp saved_message(:draft, _poll, _invitees) do
+    dgettext(
+      "dashboard_polls",
+      "Draft saved. Nobody can see it or has been invited until you publish it."
+    )
   end
 
-  defp merge_slot_values(slots, values) do
-    Enum.map(slots, fn %{key: key} = slot ->
-      %{slot | value: Map.get(values, Integer.to_string(key), slot.value)}
-    end)
-  end
-
-  # The rows whose time the host is away for. Recomputed on every change
-  # because the time, the timezone it is read in and the duration all move it.
-  defp assign_time_off_keys(socket) do
-    %{slots: slots, timezone: timezone, duration: duration} = socket.assigns
-
-    starts =
-      for %{key: key, value: value} <- slots,
-          start_time = to_utc(value, timezone),
-          start_time != nil,
-          do: {key, start_time}
-
-    clashing =
-      Polls.starts_during_time_off(
-        socket.assigns.current_user.id,
-        Enum.map(starts, &elem(&1, 1)),
-        parse_duration(duration)
-      )
-
-    keys = for {key, start_time} <- starts, start_time in clashing, into: MapSet.new(), do: key
-    assign(socket, :time_off_keys, keys)
-  end
-
-  # --- Attribute building ---
-
-  defp build_attrs(params, socket) do
-    timezone = Map.get(params, "timezone", socket.assigns.timezone)
-
-    %{
-      title: Map.get(params, "title", ""),
-      description: blank_to_nil(Map.get(params, "description")),
-      timezone: timezone,
-      duration_minutes: parse_duration(Map.get(params, "duration", socket.assigns.duration)),
-      meeting_type_id: parse_meeting_type_id(Map.get(params, "meeting_type_id")),
-      deadline_at: to_utc(Map.get(params, "deadline"), timezone),
-      slots: build_slots(Map.get(params, "slots", %{}), timezone)
-    }
-  end
-
-  defp build_slots(values, timezone) do
-    values
-    |> Enum.sort_by(fn {key, _value} -> String.to_integer(key) end)
-    |> Enum.map(fn {_key, value} -> to_utc(value, timezone) end)
-    |> Enum.reject(&is_nil/1)
-    |> Enum.map(fn start_time -> %{start_time: start_time} end)
-  end
-
-  defp to_utc(value, _timezone) when value in [nil, ""], do: nil
-
-  defp to_utc(value, timezone) do
-    with {:ok, naive} <- parse_naive(value),
-         {:ok, datetime} <- DateTimeUtils.convert_to_utc(naive, timezone) do
-      DateTime.truncate(datetime, :second)
-    else
-      _other -> nil
-    end
-  end
-
-  defp parse_naive(value) do
-    normalized = if String.length(value) == 16, do: value <> ":00", else: value
-    NaiveDateTime.from_iso8601(normalized)
-  end
+  defp saved_message(:publish, poll, invitees),
+    do: PollInvite.created_message(Invitations.uninvited(poll, invitees))
 
   # --- Meeting-type / duration resolution ---
 
   defp resolve_duration(params, meeting_type_id, socket) do
-    case selected_meeting_type(socket.assigns.meeting_types, meeting_type_id) do
-      nil -> Map.get(params, "duration", socket.assigns.duration)
-      meeting_type -> Integer.to_string(meeting_type.duration_minutes)
-    end
-  end
-
-  defp meeting_type_selected?(meeting_types, meeting_type_id) do
-    selected_meeting_type(meeting_types, meeting_type_id) != nil
+    socket.assigns.meeting_types
+    |> selected_meeting_type(meeting_type_id)
+    |> PollDuration.resolve(params, socket.assigns.duration)
   end
 
   defp selected_meeting_type(_meeting_types, id) when id in [nil, ""], do: nil
@@ -386,68 +462,30 @@ defmodule TymeslotWeb.Dashboard.Polls.PollForm do
     Enum.find(meeting_types, &(Integer.to_string(&1.id) == to_string(id)))
   end
 
+  # The selected type's location, which the poll takes while it has none of
+  # its own, read again only when the type changes.
+  defp assign_type_location(%{assigns: %{meeting_type_id: id, type_location_for: id}} = socket),
+    do: socket
+
+  defp assign_type_location(%{assigns: %{meeting_types: types, meeting_type_id: id}} = socket) do
+    location = types |> selected_meeting_type(id) |> PollLocation.of_meeting_type()
+    assign(socket, type_location: location, type_location_for: id)
+  end
+
   defp meeting_type_options(meeting_types) do
     Enum.map(meeting_types, &{&1.name, &1.id})
   end
 
-  defp parse_meeting_type_id(id) when id in [nil, ""], do: nil
+  defp errors_for({:invitees, reason}), do: %{invitees: [PollInvite.error_message(reason)]}
+  defp errors_for(:poll_full), do: %{invitees: [PollInvite.error_message(:poll_full)]}
+  defp errors_for(:no_username), do: %{invitees: [PollInvite.error_message(:no_username)]}
 
-  defp parse_meeting_type_id(id) do
-    case Integer.parse(id) do
-      {int, _rest} -> int
-      :error -> nil
-    end
-  end
+  defp errors_for({:rate_limited, _remaining} = reason),
+    do: %{invitees: [PollInvite.error_message(reason)]}
 
-  # --- Misc ---
+  defp errors_for(:location_not_found),
+    do: %{location_kind: [PollLocationField.not_found_message()]}
 
-  defp parse_duration(value) when is_integer(value), do: value
-
-  defp parse_duration(value) when is_binary(value) do
-    case Integer.parse(value) do
-      {int, _rest} when int > 0 -> int
-      _other -> 30
-    end
-  end
-
-  defp parse_duration(_other), do: 30
-
-  defp blank_to_nil(value) when value in [nil, ""], do: nil
-  defp blank_to_nil(value), do: value
-
-  defp host_timezone(%{timezone: timezone}) when is_binary(timezone) and timezone != "",
-    do: timezone
-
-  defp host_timezone(_profile), do: Profiles.get_default_timezone()
-
-  defp error_list(errors, field) do
-    case Map.get(errors, field) do
-      nil -> []
-      messages when is_list(messages) -> messages
-      message -> [message]
-    end
-  end
-
-  defp errors_for(:no_slots),
-    do: %{slots: [dgettext("dashboard_common", "Add at least one candidate time")]}
-
-  defp errors_for(:too_many_slots), do: %{slots: [too_many_message()]}
-
-  defp errors_for(:slot_in_past),
-    do: %{slots: [dgettext("dashboard_common", "Times must be in the future")]}
-
-  defp errors_for(:payment_required_type),
-    do: %{
-      meeting_type_id: [
-        dgettext("dashboard_common", "Paid meeting types can't be used for polls")
-      ]
-    }
-
-  defp errors_for(:meeting_type_not_found),
-    do: %{meeting_type_id: [dgettext("dashboard_common", "That meeting type is unavailable")]}
-
-  defp errors_for(%Changeset{} = changeset), do: FormErrors.to_map(changeset)
-
-  defp too_many_message,
-    do: dgettext("dashboard_common", "Up to %{max} times", max: PollSchema.max_slots())
+  defp errors_for(%Changeset{} = changeset), do: PollFormErrors.changeset_errors(changeset)
+  defp errors_for(reason), do: PollFormErrors.errors_for(reason, :slots)
 end

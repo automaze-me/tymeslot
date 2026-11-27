@@ -46,18 +46,6 @@ defmodule Tymeslot.CalendarGrid.EventCreation do
   alias Tymeslot.Meetings.Guests
 
   @doc """
-  Returns the flash message surfaced to the user when an integration's
-  credentials require reauthentication during event creation.
-  """
-  @spec reauth_flash_message() :: String.t()
-  def reauth_flash_message,
-    do:
-      dgettext(
-        "dashboard_calendar_events",
-        "Your calendar needs to be reconnected. Please reconnect it from the Integrations page."
-      )
-
-  @doc """
   Creates a calendar event from a resolved create-form payload.
 
   The payload carries the `:creating` form map, the organiser `:user_id`, the
@@ -159,15 +147,25 @@ defmodule Tymeslot.CalendarGrid.EventCreation do
   @doc """
   Creates an ad-hoc meeting from a flat params map (used by the calendar grid's
   ad-hoc creation flow).
+
+  With `managed_by_host: true` the meeting has no main participant: the host
+  manages it alone (`Tymeslot.Meetings.HostManaged`) and every address in
+  `guest_emails` is a guest. The first of them fills the attendee fields a
+  calendar entry needs, under their address for a name, as the first
+  participant does on a meeting confirmed from a poll
+  (`Tymeslot.Polls.Confirm`); they stay a guest like the rest, so no
+  attendee fields are taken from `params`.
   """
   @spec run_create_ad_hoc_meeting(map()) :: {:ok, map()} | {:error, term()}
   def run_create_ad_hoc_meeting(params) do
+    {attendee, guest_emails} = attendee_and_guests(params)
+
     ad_hoc_params = %{
       title: params.title,
       start_time: params.start_time,
       end_time: params.end_time,
-      attendee_name: params.attendee_name,
-      attendee_email: params.attendee_email,
+      attendee_name: attendee.name,
+      attendee_email: attendee.email,
       attendee_timezone: params[:attendee_timezone] || "Etc/UTC",
       organizer_user_id: params.organizer_user_id,
       calendar_integration_id: params[:calendar_integration_id],
@@ -175,11 +173,10 @@ defmodule Tymeslot.CalendarGrid.EventCreation do
       video_integration_id: params[:video_integration_id],
       organizer_note: params[:organizer_note],
       attendee_locale: params[:attendee_locale],
-      # `CreateAdHoc` expects a pre-validated list. The form checks each address
-      # as it is added, but the main guest can still be typed in afterwards as
-      # one of them, so the list is settled here against the final address.
-      guest_emails: Guests.sanitize_emails(params[:guest_emails] || [], params.attendee_email),
-      reminders: params[:reminders] || []
+      guest_emails: guest_emails,
+      reminders: params[:reminders] || [],
+      managed_by_host: params[:managed_by_host] == true,
+      location: params[:location]
     }
 
     case CreateAdHoc.execute(ad_hoc_params) do
@@ -192,6 +189,36 @@ defmodule Tymeslot.CalendarGrid.EventCreation do
   end
 
   # Private
+
+  # `CreateAdHoc` expects a pre-validated list. The form checks each address
+  # as it is added, but the main guest can still be typed in afterwards as one
+  # of them, so the list is settled here against the final address. Without a
+  # main participant nothing is taken out: the attendee is the first guest,
+  # and stays one. No guest at all leaves the attendee blank, which
+  # `CreateAdHoc` refuses.
+  defp attendee_and_guests(%{managed_by_host: true} = params) do
+    case Guests.sanitize_emails(params[:guest_emails] || [], nil, Guests.max_guests()) do
+      [first | _rest] = guests -> {%{name: first, email: first}, guests}
+      [] -> {%{name: nil, email: nil}, []}
+    end
+  end
+
+  defp attendee_and_guests(params) do
+    {%{name: params.attendee_name, email: params.attendee_email},
+     Guests.sanitize_emails(
+       params[:guest_emails] || [],
+       params.attendee_email,
+       Guests.max_guests()
+     )}
+  end
+
+  # The place the organiser gave the event, written as the provider's own
+  # location field. None leaves the key out, so a provider never
+  # receives an empty one.
+  defp put_location(event_data, location) when is_binary(location) and location != "",
+    do: Map.put(event_data, :location, location)
+
+  defp put_location(event_data, _none), do: event_data
 
   # Outlook's repeat pattern is built from the event's timing, so the check
   # runs the Outlook mapping on that same timing (`timing_data/1`), read in the
@@ -229,7 +256,9 @@ defmodule Tymeslot.CalendarGrid.EventCreation do
     description = build_description(creating[:description], video_context)
 
     raw_base =
-      Map.merge(timing_data(payload), %{
+      payload
+      |> timing_data()
+      |> Map.merge(%{
         uid: uid,
         summary: creating.title,
         reminders: Map.get(creating, :reminders, []),
@@ -237,13 +266,27 @@ defmodule Tymeslot.CalendarGrid.EventCreation do
         calendar_id: creating[:calendar_id],
         description: description
       })
+      |> Map.merge(optional_fields(creating))
 
-    base_data = MeetingProvisioning.attach_conference_data(raw_base, plan)
+    base_data =
+      raw_base
+      |> put_location(creating[:location])
+      |> MeetingProvisioning.attach_conference_data(plan)
 
     case event_details.attendees do
       [] -> base_data
       attendees -> Map.put(base_data, :attendees, attendees)
     end
+  end
+
+  # The place and free/busy are written only when the create gave them, so a
+  # create without them sends what it always has and each provider keeps its
+  # own default (busy). `transparency` is "opaque" or "transparent", which
+  # every provider mapper reads.
+  defp optional_fields(creating) do
+    creating
+    |> Map.take([:location, :transparency])
+    |> Map.reject(fn {_field, value} -> value in [nil, ""] end)
   end
 
   defp finalise_create_result({:ok, %CreatedEvent{} = created}, ctx) do
@@ -338,7 +381,7 @@ defmodule Tymeslot.CalendarGrid.EventCreation do
 
   # A video integration was asked for but is not one the user can use
   # (another user's, switched off, disconnected): the event is written without
-  # a room, as before, and the refusal is still logged.
+  # a room, and the refusal is logged.
   defp warn_unusable_video(:none, video_id, user_id) when is_integer(video_id) do
     Logger.warning("Video integration not usable; event created without a video room",
       user_id: user_id,
@@ -426,6 +469,7 @@ defmodule Tymeslot.CalendarGrid.EventCreation do
         description: build_description(creating[:description], video_context),
         video_link: meeting_url,
         attendee_video_url: meeting_url,
+        recurrence_rule: creating[:recurrence_rule],
         ical_sequence: 0,
         calendar_integration: %{user_id: user_id}
       })

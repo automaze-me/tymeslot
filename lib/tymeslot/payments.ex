@@ -2,6 +2,13 @@ defmodule Tymeslot.Payments do
   @moduledoc """
   Main entry point for payment operations.
   Provides a high-level interface for executing payment transactions.
+
+  It makes no Stripe calls of its own on a caller's behalf: Stripe's API is
+  reached through `Tymeslot.Integrations.Stripe` and its resource modules.
+  The platform account's subscription billing calls (customers, subscription
+  checkout, cancellation) belong to the configured subscription manager
+  (`Tymeslot.Payments.Behaviours.SubscriptionManager`), which makes them
+  through those same modules.
   """
 
   require Logger
@@ -51,6 +58,15 @@ defmodule Tymeslot.Payments do
   end
 
   @doc """
+  The payments a user has made for platform subscriptions, oldest first, as
+  `%{subscription_id, paid_at}`. See `SubscriptionInvoices.payments/1`.
+  """
+  @spec list_subscription_payments(pos_integer()) :: [
+          %{subscription_id: String.t() | nil, paid_at: DateTime.t()}
+        ]
+  def list_subscription_payments(user_id), do: SubscriptionInvoices.payments(user_id)
+
+  @doc """
   Lists a user's platform subscription invoices, newest first.
 
   Each entry carries the Stripe-hosted invoice page and PDF, so callers can
@@ -92,7 +108,12 @@ defmodule Tymeslot.Payments do
     * metadata - Additional metadata for the subscription (app-specific data)
 
   ## Returns
-    * `{:ok, %{checkout_url: url}}` - URL for the Stripe checkout session
+    * `{:ok, %{checkout_url: url}}` - URL for the Stripe checkout session; a
+      checkout already started for the same plan and amount returns its URL
+    * `{:error, :retry_later}` - Another checkout for the user is still being
+      prepared and has no URL yet
+    * `{:error, :checkout_superseded}` - A newer checkout replaced this one
+      while its session was being created; the session is expired
     * `{:error, reason}` - If the subscription creation fails
   """
   @spec initiate_subscription(
@@ -144,10 +165,22 @@ defmodule Tymeslot.Payments do
   defdelegate charge_invoice(charge_id), to: ChargeInvoice, as: :for_charge_id
 
   @doc """
+  As `charge_invoice/1`, for a charge the caller already holds (a webhook
+  body or an API read), so the charge itself is not read again.
+  """
+  @spec invoice_for_charge(map()) :: {:ok, ChargeInvoice.t()} | {:error, term()}
+  defdelegate invoice_for_charge(charge), to: ChargeInvoice, as: :for_charge
+
+  @doc """
   Records a checkout session's outcome against its transaction row, attaching
   the subscription it produced.
   """
-  @spec update_transaction_for_subscription(String.t(), String.t(), String.t(), map()) ::
+  @spec update_transaction_for_subscription(
+          String.t(),
+          String.t(),
+          PaymentTransaction.status(),
+          map()
+        ) ::
           {:ok, transaction()} | {:error, term()}
   defdelegate update_transaction_for_subscription(
                 checkout_session_id,

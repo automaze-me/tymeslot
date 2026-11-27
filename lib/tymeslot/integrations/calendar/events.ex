@@ -22,8 +22,9 @@ defmodule Tymeslot.Integrations.Calendar.Events do
   alias Tymeslot.Integrations.Calendar.Providers.ProviderAdapter
   alias Tymeslot.Integrations.Calendar.Shared.ProviderCommon
   alias Tymeslot.Integrations.Calendar.Sync
-  alias Tymeslot.Integrations.HealthCheck.Alerting
   alias Tymeslot.Meetings.MeetingSchema
+  alias Tymeslot.Meetings.MeetingState
+  alias Tymeslot.MeetingTypes
   alias Tymeslot.MeetingTypes.MeetingTypeSchema
   alias Tymeslot.Profiles.ProfileQueries
 
@@ -37,12 +38,15 @@ defmodule Tymeslot.Integrations.Calendar.Events do
   @no_calendar_errors [:no_calendar_client, :no_calendar_integration]
 
   # A repeat rule the provider has no pattern for, or one it would move onto
-  # days the organiser never chose, is refused the same way every time.
+  # days the organiser never chose, is refused the same way every time, as is
+  # a request the provider declined outright.
   @non_queueable_errors [
                           :unauthorized,
                           :not_found,
                           :meeting_not_found,
                           :rate_limited,
+                          :refused,
+                          :conference_refused,
                           :rule_not_supported_by_outlook,
                           :day_missing_in_some_months
                         ] ++
@@ -92,7 +96,10 @@ defmodule Tymeslot.Integrations.Calendar.Events do
     case organizer_profile(organizer_user_id, Keyword.get(opts, :organizer_profile)) do
       {:ok, profile} ->
         today = Clock.utc_today()
-        end_date = Date.add(today, booking_window_days(profile) + meeting_reach_days())
+
+        end_date =
+          Date.add(today, booking_window_days(profile, organizer_user_id) + meeting_reach_days())
+
         get_events_for_range_fresh(organizer_user_id, today, end_date)
 
       {:error, _reason} ->
@@ -117,16 +124,16 @@ defmodule Tymeslot.Integrations.Calendar.Events do
   @doc """
   Get fresh events for range with user context (preferred variant).
 
-  A result saying the user's calendars could not all be read is recorded for
-  `HealthCheck.Alerting`: every caller here is an availability decision (a
-  booking page, a booking submit, a poll check) that fails closed on it.
+  A result saying the user's calendars could not all be read is not counted
+  here: only the caller knows whether a guest was turned away by it, so the
+  guest-facing reads record it for `HealthCheck.Alerting` themselves
+  (`Tymeslot.Availability.Offer.HostCalendar`, `Tymeslot.Bookings.CalendarCheck`).
   """
   @spec get_events_for_range_fresh(user_id(), Date.t(), Date.t()) ::
           {:ok, list()} | {:error, term()}
   def get_events_for_range_fresh(user_id, start_date, end_date)
       when is_integer(user_id) do
-    result = behaviour_module().get_events_for_range_fresh(user_id, start_date, end_date)
-    Alerting.track_availability(result, user_id)
+    behaviour_module().get_events_for_range_fresh(user_id, start_date, end_date)
   end
 
   # ---------------------------
@@ -202,6 +209,25 @@ defmodule Tymeslot.Integrations.Calendar.Events do
   end
 
   @doc """
+  Fetches one event of a calendar integration straight from its provider,
+  bypassing the sync cache. `event_ref` carries the event's `:uid`, and its
+  `:provider_event_id` and `:calendar_id` where known.
+
+  Answers `{:ok, events}` once a writable calendar of the account has it,
+  `{:error, :not_found}` only when none does (a cancelled event counts as
+  none), `{:error, :unsupported}` when the provider cannot fetch a single
+  event, and `{:error, :no_calendar_integration}` for an integration that is
+  not the user's or no longer active. See
+  `Tymeslot.Integrations.Calendar.Runtime.EventOperations.fetch_event/2`.
+  """
+  @spec fetch_event(map(), {integration_id(), user_id()}) ::
+          {:ok, list()} | {:error, :not_found} | {:error, term()}
+  def fetch_event(event_ref, {integration_id, user_id} = context)
+      when is_integer(integration_id) and is_integer(user_id) do
+    behaviour_module().fetch_event(event_ref, context)
+  end
+
+  @doc """
   Delete an event with optional target integration, meeting context, or user_id.
 
   `opts` reach the provider unchanged; pass `provider_event_id:` when the
@@ -227,6 +253,18 @@ defmodule Tymeslot.Integrations.Calendar.Events do
   can still be reported once the reconciliation has cancelled it. Nothing is
   reconciled when the delete fails.
 
+  An event the account no longer has is not a failed delete: it is already
+  off the calendar, removed by another client or a sync race, and its booking
+  is reconciled exactly as a successful delete's would be, the result marked
+  `already_gone: true`. The delete's `:not_found` does not prove that on its
+  own: it says only that nothing was at the address the delete used, which
+  is also what a stale calendar id gets, for an event moved to another
+  calendar since it was synced. So the event is looked for in
+  every writable calendar of the account (`fetch_event/2`) first: only when
+  none has it is it already gone. When one does, or the lookup itself
+  fails, the delete fails and nothing is reconciled. A provider that cannot
+  fetch a single event has only the 404 to go on.
+
   Returns `{:ok, result}` where `result` carries `:uid`, `:integration_id`,
   `:reconcile_result` and, when a meeting was linked, `:meeting_attendee_email`.
   A delete of one occurrence (the `occurrence:` option of `delete_event/3`)
@@ -250,9 +288,9 @@ defmodule Tymeslot.Integrations.Calendar.Events do
         {integration_id, _user_id} = context,
         opts
       ) do
-    linked_meeting = Sync.find_meeting(integration_id, provider_event_id, uid)
+    linked_meeting = live_linked_meeting(integration_id, provider_event_id, uid)
 
-    with {:ok, deleted} <- deleted(delete_event(uid, context, opts)) do
+    with {:ok, deleted} <- delete_found(uid, provider_event_id, context, opts) do
       reconcile_result = reconcile_deleted(integration_id, provider_event_id, uid)
 
       result =
@@ -266,6 +304,41 @@ defmodule Tymeslot.Integrations.Calendar.Events do
         {:ok, meeting} -> {:ok, Map.put(result, :meeting_attendee_email, meeting.attendee_email)}
         {:error, :not_found} -> {:ok, result}
       end
+    end
+  end
+
+  # Only a meeting that still expects its calendar event is cancelled by the
+  # delete; the copy of a cancelled, declined, expired or voided one is a
+  # plain event.
+  defp live_linked_meeting(integration_id, provider_event_id, uid) do
+    with {:ok, meeting} <- Sync.find_meeting(integration_id, provider_event_id, uid) do
+      if MeetingState.expects_calendar_event?(meeting),
+        do: {:ok, meeting},
+        else: {:error, :not_found}
+    end
+  end
+
+  defp delete_found(uid, provider_event_id, context, opts) do
+    case delete_event(uid, context, opts) do
+      {:error, :not_found} -> confirm_gone(uid, provider_event_id, context, opts)
+      result -> deleted(result)
+    end
+  end
+
+  # An event found anywhere is still on the calendar, so the delete's 404
+  # stands as the failure it is. `:unsupported` leaves only the 404 to go on.
+  defp confirm_gone(uid, provider_event_id, context, opts) do
+    event_ref = %{
+      uid: uid,
+      ical_uid: uid,
+      provider_event_id: provider_event_id,
+      calendar_id: opts[:calendar_id]
+    }
+
+    case fetch_event(event_ref, context) do
+      {:ok, _found} -> {:error, :not_found}
+      {:error, reason} when reason in [:not_found, :unsupported] -> {:ok, %{already_gone: true}}
+      {:error, _reason} = error -> error
     end
   end
 
@@ -490,7 +563,8 @@ defmodule Tymeslot.Integrations.Calendar.Events do
           | Tymeslot.MeetingTypes.MeetingTypeSchema.t()
           | Tymeslot.Meetings.MeetingSchema.t()
         ) ::
-          {:ok, %{integration_id: pos_integer(), calendar_path: String.t()}} | {:error, term()}
+          {:ok, %{integration_id: pos_integer(), calendar_path: String.t() | nil}}
+          | {:error, term()}
   def get_booking_integration_info(context) do
     behaviour_module().get_booking_integration_info(context)
   end
@@ -520,14 +594,16 @@ defmodule Tymeslot.Integrations.Calendar.Events do
   defp organizer_profile(user_id, nil), do: ProfileQueries.get_by_user_id(user_id)
 
   # The prefetch range must cover the furthest date any of the host's schedules
-  # can be booked into: a meeting type on a longer window than the default would
-  # otherwise offer slots for dates this range never fetched events for.
-  defp booking_window_days(%{id: profile_id}) when is_integer(profile_id) do
+  # or meeting types can be booked into: a meeting type on a longer window than
+  # the default would otherwise offer slots for dates this range never fetched
+  # events for.
+  defp booking_window_days(%{id: profile_id}, user_id) when is_integer(profile_id) do
     profile_id
     |> Schedules.list_for_profile()
     |> Enum.map(& &1.advance_booking_days)
+    |> Enum.concat(List.wrap(MeetingTypes.max_advance_booking_days_override(user_id)))
     |> Enum.max(fn -> 90 end)
   end
 
-  defp booking_window_days(_profile), do: 90
+  defp booking_window_days(_profile, _user_id), do: 90
 end

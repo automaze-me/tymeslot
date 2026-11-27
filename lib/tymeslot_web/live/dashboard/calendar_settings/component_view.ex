@@ -2,9 +2,8 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ComponentView do
   @moduledoc """
   Markup for the calendar settings component.
 
-  Extracted from `CalendarSettingsComponent` so that module stays focused on
-  lifecycle and event routing, matching how `CalendarGrid.ComponentView` sits
-  behind `CalendarGridComponent`. `settings/1` receives the component's assigns
+  `CalendarSettingsComponent` keeps to lifecycle and event routing; the
+  markup lives here. `settings/1` receives the component's assigns
   unchanged (its `render/1` delegates straight to it), so LiveView change
   tracking is preserved.
 
@@ -27,7 +26,7 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ComponentView do
   @spec settings(map()) :: Phoenix.LiveView.Rendered.t()
   def settings(assigns) do
     ~H"""
-    <div class="space-y-12">
+    <div id="calendar-settings-panel" class="space-y-12">
       <%!-- The hub's tab names the panel, so it carries no title of its own.
            With nothing connected, the empty state below carries the action. --%>
       <div :if={@integrations != []} class="flex justify-end">
@@ -89,6 +88,8 @@ defmodule TymeslotWeb.Dashboard.CalendarSettings.ComponentView do
         show={@managing_calendar_id != nil}
         integration={Enum.find(@integrations, &(&1.id == @managing_calendar_id))}
         booking_calendar_ids={Map.get(@booking_calendar_ids, @managing_calendar_id, [])}
+        rename_error={@rename_error}
+        rename_value={@rename_value}
         target={@myself}
         on_cancel={JS.push("close_manage_calendars", target: @myself)}
       />

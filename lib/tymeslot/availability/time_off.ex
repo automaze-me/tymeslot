@@ -238,6 +238,19 @@ defmodule Tymeslot.Availability.TimeOff do
   end
 
   @doc """
+  Deletes one of a profile's periods, but only once it has ended
+  (`ended?/2`): a finished period no longer affects availability, so it can
+  go without the confirmation a current one asks for.
+  """
+  @spec delete_ended(integer(), integer(), Date.t()) ::
+          result() | {:error, :not_found | :not_ended}
+  def delete_ended(profile_id, id, today) do
+    with {:ok, period} <- fetch(profile_id, id) do
+      if ended?(period, today), do: delete(period), else: {:error, :not_ended}
+    end
+  end
+
+  @doc """
   Fetches one of a profile's periods.
 
   Scoped by profile rather than by id alone so a submitted id can never reach
@@ -301,6 +314,23 @@ defmodule Tymeslot.Availability.TimeOff do
     case ProfileQueries.get_by_user_id(user_id) do
       {:ok, profile} -> clashing_for_profile(profile, ranges)
       {:error, :not_found} -> []
+    end
+  end
+
+  @doc """
+  `:ok` when `user_id`'s time off leaves `start_time` to `end_time` clear,
+  `{:error, :time_off}` when it reaches into any of it, measured as
+  `clashing_ranges/2` measures.
+
+  For one time the host chose: a poll's slot when they confirm it
+  (`Tymeslot.Polls.Confirm`), and the new time when they move the meeting it
+  made (`Tymeslot.Bookings.HostMove`).
+  """
+  @spec ensure_clear(integer(), DateTime.t(), DateTime.t()) :: :ok | {:error, :time_off}
+  def ensure_clear(user_id, start_time, end_time) do
+    case clashing_ranges(user_id, [{start_time, end_time}]) do
+      [] -> :ok
+      [_clash] -> {:error, :time_off}
     end
   end
 

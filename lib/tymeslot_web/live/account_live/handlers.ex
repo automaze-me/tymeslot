@@ -7,14 +7,17 @@ defmodule TymeslotWeb.AccountLive.Handlers do
   use TymeslotWeb, :verified_routes
   use Gettext, backend: TymeslotWeb.Gettext
 
-  import Phoenix.Component, only: [assign: 2, assign: 3]
+  import Phoenix.Component, only: [assign: 3]
 
   alias Phoenix.LiveView
   alias Tymeslot.Auth
+  alias Tymeslot.Auth.AccountDeletion
   alias Tymeslot.Locales
   alias TymeslotWeb.AccountLive.Helpers
   alias TymeslotWeb.Helpers.ClientIP
   alias TymeslotWeb.Helpers.DeletionDate
+  alias TymeslotWeb.Helpers.LocaleFormat
+  alias TymeslotWeb.Hooks.ModalHook
 
   # Provider constants
   @social_provider_default "social"
@@ -111,24 +114,29 @@ defmodule TymeslotWeb.AccountLive.Handlers do
   end
 
   def handle_event("open_delete_account_modal", _params, socket) do
-    due_at = Auth.account_deletion_due_at(DateTime.utc_now())
+    due_at = AccountDeletion.account_deletion_due_at(DateTime.utc_now())
 
     {:noreply,
-     assign(socket,
-       show_delete_modal: true,
-       delete_errors: %{},
-       deletion_date: DeletionDate.format(due_at, socket.assigns.current_user)
-     )}
+     socket
+     |> ModalHook.show_modal(:delete, DeletionDate.format(due_at, socket.assigns.current_user))
+     |> assign(:delete_errors, %{})
+     |> assign(:delete_values, %{})}
   end
 
   def handle_event("close_delete_account_modal", _params, socket) do
-    {:noreply, assign(socket, show_delete_modal: false, delete_errors: %{})}
+    {:noreply,
+     socket
+     |> ModalHook.hide_modal(:delete)
+     |> assign(:delete_errors, %{})
+     |> assign(:delete_values, %{})}
   end
 
   def handle_event("request_account_deletion", %{"delete_account" => params}, socket) do
     opts = ClientIP.request_opts(socket) ++ [current_session_token: socket.assigns.session_token]
+    # Everything but the password, which is never sent back to the browser.
+    socket = assign(socket, :delete_values, Map.delete(params, "current_password"))
 
-    case Auth.request_account_deletion(socket.assigns.current_user, params, opts) do
+    case AccountDeletion.request_account_deletion(socket.assigns.current_user, params, opts) do
       {:ok, pending} ->
         {:noreply,
          socket
@@ -139,7 +147,12 @@ defmodule TymeslotWeb.AccountLive.Handlers do
         {:noreply, socket |> LiveView.put_flash(:error, message) |> assign(:delete_errors, %{})}
 
       {:error, errors} ->
-        {:noreply, assign(socket, :delete_errors, Map.new(errors, fn {k, v} -> {k, [v]} end))}
+        # The errors sit in the dialog's scrolling body, below the fold on a
+        # phone; scroll, never focus, so no on-screen keyboard covers them.
+        {:noreply,
+         socket
+         |> assign(:delete_errors, Map.new(errors, fn {k, v} -> {k, [v]} end))
+         |> LiveView.push_event("scroll-to-error", %{id: "delete-account-modal"})}
     end
   end
 
@@ -185,7 +198,7 @@ defmodule TymeslotWeb.AccountLive.Handlers do
            params["current_password"],
            params["new_password"],
            params["new_password_confirmation"],
-           ClientIP.request_opts(socket)
+           ClientIP.request_opts(socket) ++ [current_session_token: socket.assigns.session_token]
          ) do
       {:ok, _updated_user} ->
         {:noreply,
@@ -209,13 +222,16 @@ defmodule TymeslotWeb.AccountLive.Handlers do
   end
 
   defp deletion_requested_message(pending) do
-    if Auth.account_deletion_grace_days() == 0 do
+    if AccountDeletion.account_deletion_grace_days() == 0 do
       dgettext("account", "Your account has been deleted.")
     else
       dgettext(
         "account",
-        "Your account will be deleted on %{date}. Sign in before then if you change your mind.",
-        date: DeletionDate.format(pending.deletion_scheduled_at, pending)
+        "Your account will be deleted on %{on_date}. Sign in before then if you change your mind.",
+        on_date:
+          pending.deletion_scheduled_at
+          |> DeletionDate.format(pending)
+          |> LocaleFormat.with_article(:none, Gettext.get_locale(TymeslotWeb.Gettext))
       )
     end
   end

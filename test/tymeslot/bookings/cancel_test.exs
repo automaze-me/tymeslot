@@ -14,10 +14,10 @@ defmodule Tymeslot.Bookings.CancelTest do
   alias Tymeslot.HTTPClientMock
   alias Tymeslot.Integrations.Video
   alias Tymeslot.MeetingPayments.BookingPaymentQueries
-  alias Tymeslot.MeetingPayments.StripeAdapterMock
   alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.Meetings.MeetingSchema
-  alias Tymeslot.Security.Encryption
+  alias Tymeslot.StripeStub
+  alias Tymeslot.StripeStubResponses
   alias Tymeslot.TestMocks
   alias Tymeslot.Workers.EmailWorker
   alias Tymeslot.Workers.SendBookingPaymentRefunded
@@ -33,6 +33,9 @@ defmodule Tymeslot.Bookings.CancelTest do
     :ok
   end
 
+  # A grant without the update scope; the factory's Zoom holds all three.
+  @zoom_scope "meeting:write:meeting meeting:delete:meeting"
+
   describe "execute/1 with meeting UID" do
     test "successfully cancels a future meeting" do
       %{user: user} = create_user_with_profile()
@@ -41,7 +44,7 @@ defmodule Tymeslot.Bookings.CancelTest do
       assert {:ok, cancelled_meeting} =
                Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
 
-      assert cancelled_meeting.status == "cancelled"
+      assert cancelled_meeting.status == :cancelled
       assert %DateTime{} = cancelled_meeting.cancelled_at
     end
 
@@ -49,7 +52,7 @@ defmodule Tymeslot.Bookings.CancelTest do
       %{user: user} = create_user_with_profile()
 
       meeting =
-        insert_meeting_for_user(user, %{status: "cancelled", start_offset: 3600, duration: 3600})
+        insert_meeting_for_user(user, %{status: :cancelled, start_offset: 3600, duration: 3600})
 
       assert {:error, :already_cancelled} =
                Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
@@ -60,7 +63,7 @@ defmodule Tymeslot.Bookings.CancelTest do
 
       meeting =
         insert_meeting_for_user(user, %{
-          status: "completed",
+          status: :completed,
           start_offset: -7_200,
           duration: 3_600
         })
@@ -95,6 +98,23 @@ defmodule Tymeslot.Bookings.CancelTest do
                Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
     end
 
+    test "the host can withdraw an unanswered reschedule request after its original slot passed" do
+      %{user: user} = create_user_with_profile()
+
+      meeting =
+        insert_meeting_for_user(user, %{
+          start_offset: -7_200,
+          duration: 3_600,
+          reschedule_requested_at: DateTime.add(DateTime.utc_now(), -86_400, :second)
+        })
+
+      assert {:ok, cancelled} =
+               Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid), caller: :organizer)
+
+      assert cancelled.status == :cancelled
+      assert Repo.get!(MeetingSchema, meeting.id).status == :cancelled
+    end
+
     test "refuses the withdraw link on a request that already expired" do
       %{user: user} = create_user_with_profile()
 
@@ -106,7 +126,7 @@ defmodule Tymeslot.Bookings.CancelTest do
       # contradicting round of emails for a meeting that never happened.
       expired =
         insert_meeting_for_user(user, %{
-          status: "expired",
+          status: :expired,
           start_offset: 3_600,
           duration: 3_600,
           approval_requested_at: DateTime.add(DateTime.utc_now(:second), -13, :hour),
@@ -119,7 +139,7 @@ defmodule Tymeslot.Bookings.CancelTest do
                Cancel.execute(Repo.get_by!(MeetingSchema, uid: expired.uid))
 
       {:ok, stored} = MeetingQueries.get_meeting_by_uid(expired.uid)
-      assert stored.status == "expired"
+      assert stored.status == :expired
 
       refute_enqueued(
         worker: EmailWorker,
@@ -137,7 +157,7 @@ defmodule Tymeslot.Bookings.CancelTest do
       {:ok, loaded_meeting} = MeetingQueries.get_meeting_by_uid(meeting.uid)
 
       assert {:ok, cancelled_meeting} = Cancel.execute(loaded_meeting)
-      assert cancelled_meeting.status == "cancelled"
+      assert cancelled_meeting.status == :cancelled
       assert %DateTime{} = cancelled_meeting.cancelled_at
     end
 
@@ -146,7 +166,7 @@ defmodule Tymeslot.Bookings.CancelTest do
 
       meeting =
         insert_meeting_for_user(user, %{
-          status: "cancelled",
+          status: :cancelled,
           start_offset: 3600,
           duration: 3600
         })
@@ -168,7 +188,26 @@ defmodule Tymeslot.Bookings.CancelTest do
       {:ok, loaded_meeting} = MeetingQueries.get_meeting_by_uid(meeting.uid)
 
       assert {:ok, cancelled_meeting} = Cancel.execute(loaded_meeting)
-      assert cancelled_meeting.status == "cancelled"
+      assert cancelled_meeting.status == :cancelled
+    end
+  end
+
+  describe "an unverified booking" do
+    test "the cancel page refuses an unverified booking" do
+      %{user: user} = create_user_with_profile()
+
+      meeting =
+        insert_meeting_for_user(user, %{
+          start_offset: 86_400,
+          duration: 3600,
+          status: :awaiting_verification
+        })
+
+      assert {:error, {:not_cancellable, :awaiting_verification}} =
+               Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
+
+      assert Repo.get!(MeetingSchema, meeting.id).status == :awaiting_verification
+      refute_enqueued(worker: EmailWorker)
     end
   end
 
@@ -183,17 +222,19 @@ defmodule Tymeslot.Bookings.CancelTest do
       meeting = insert_held_paid_request(user)
       payment = BookingPaymentQueries.by_meeting_id(meeting.id)
 
-      expect(StripeAdapterMock, :create_refund, fn params, _opts ->
-        assert params.charge == payment.stripe_charge_id
-        assert params.amount == 5000
-        {:ok, %{id: "re_withdrawn"}}
+      StripeStub.expect(:create_refund, 1, fn request ->
+        assert request.form["charge"] == payment.stripe_charge_id
+        assert request.form["amount"] == "5000"
+        StripeStubResponses.refund(request, "re_withdrawn")
       end)
 
       assert {:ok, cancelled} = Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
-      assert cancelled.status == "cancelled"
+      assert cancelled.status == :cancelled
+      # The release records the refund; its job makes it.
+      assert %{success: 1} = Oban.drain_queue(queue: :payments, with_scheduled: true)
 
       reloaded = BookingPaymentQueries.by_meeting_id(meeting.id)
-      assert reloaded.status == "refunded"
+      assert reloaded.status == :refunded
       assert reloaded.refunded_amount_cents == 5000
 
       assert_enqueued(
@@ -209,21 +250,21 @@ defmodule Tymeslot.Bookings.CancelTest do
         insert_meeting_for_user(user, %{
           start_offset: 86_400,
           duration: 3600,
-          status: "awaiting_approval"
+          status: :awaiting_approval
         })
 
       test_pid = self()
 
       # A stub rather than a missing expectation: the withdrawal runs its
-      # refund step inside a rescue, so an unexpected Mox call would be
+      # refund step inside a rescue, so an unexpected Stripe call would be
       # swallowed and this test would pass over the refund it exists to catch.
-      stub(StripeAdapterMock, :create_refund, fn _params, _opts ->
+      StripeStub.stub(:create_refund, fn request ->
         send(test_pid, :refund_attempted)
-        {:ok, %{id: "re_unexpected"}}
+        StripeStubResponses.refund(request, "re_unexpected")
       end)
 
       assert {:ok, cancelled} = Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
-      assert cancelled.status == "cancelled"
+      assert cancelled.status == :cancelled
 
       refute_received :refund_attempted
       refute_enqueued(worker: SendBookingPaymentRefunded)
@@ -234,13 +275,13 @@ defmodule Tymeslot.Bookings.CancelTest do
     # than automatic. Withdrawing a *held request* is the case that refunds.
     test "leaves a confirmed booking's payment alone" do
       %{user: user} = create_user_with_profile()
-      meeting = insert_held_paid_request(user, "confirmed")
+      meeting = insert_held_paid_request(user, :confirmed)
 
       assert {:ok, cancelled} = Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
-      assert cancelled.status == "cancelled"
+      assert cancelled.status == :cancelled
 
       reloaded = BookingPaymentQueries.by_meeting_id(meeting.id)
-      assert reloaded.status == "paid"
+      assert reloaded.status == :paid
       assert reloaded.refunded_amount_cents == 0
       refute_enqueued(worker: SendBookingPaymentRefunded)
     end
@@ -260,7 +301,7 @@ defmodule Tymeslot.Bookings.CancelTest do
       %{user: user} = create_user_with_profile()
 
       meeting =
-        insert_held_paid_request(user, "awaiting_approval", %{
+        insert_held_paid_request(user, :awaiting_approval, %{
           announced_at: nil,
           first_announced_at: DateTime.utc_now(:second)
         })
@@ -268,21 +309,21 @@ defmodule Tymeslot.Bookings.CancelTest do
       test_pid = self()
 
       # A stub rather than a missing expectation: the withdrawal runs its
-      # refund step inside a rescue, so an unexpected Mox call would be
+      # refund step inside a rescue, so an unexpected Stripe call would be
       # swallowed and every assertion below would still pass over a refund
       # that had just gone out.
-      stub(StripeAdapterMock, :create_refund, fn _params, _opts ->
+      StripeStub.stub(:create_refund, fn request ->
         send(test_pid, :refund_attempted)
-        {:ok, %{id: "re_unexpected"}}
+        StripeStubResponses.refund(request, "re_unexpected")
       end)
 
       assert {:ok, cancelled} = Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
-      assert cancelled.status == "cancelled"
+      assert cancelled.status == :cancelled
 
       refute_received :refund_attempted
 
       reloaded = BookingPaymentQueries.by_meeting_id(meeting.id)
-      assert reloaded.status == "paid"
+      assert reloaded.status == :paid
       assert reloaded.refunded_amount_cents == 0
       refute_enqueued(worker: SendBookingPaymentRefunded)
     end
@@ -299,15 +340,15 @@ defmodule Tymeslot.Bookings.CancelTest do
       stale_meeting = insert_held_paid_request(user)
 
       {:ok, _confirmed} =
-        MeetingQueries.update_meeting(stale_meeting, %{status: "confirmed"})
+        MeetingQueries.update_meeting(stale_meeting, %{status: :confirmed})
 
       assert {:error, :not_awaiting_approval} = Cancel.execute(stale_meeting)
 
       {:ok, reloaded} = MeetingQueries.get_meeting_by_uid(stale_meeting.uid)
-      assert reloaded.status == "confirmed"
+      assert reloaded.status == :confirmed
 
       reloaded_payment = BookingPaymentQueries.by_meeting_id(stale_meeting.id)
-      assert reloaded_payment.status == "paid"
+      assert reloaded_payment.status == :paid
       assert reloaded_payment.refunded_amount_cents == 0
     end
   end
@@ -322,18 +363,20 @@ defmodule Tymeslot.Bookings.CancelTest do
       meeting = insert_held_paid_request(user)
       payment = BookingPaymentQueries.by_meeting_id(meeting.id)
 
-      expect(StripeAdapterMock, :create_refund, fn params, _opts ->
-        assert params.charge == payment.stripe_charge_id
-        assert params.amount == 5000
-        {:ok, %{id: "re_external"}}
+      StripeStub.expect(:create_refund, 1, fn request ->
+        assert request.form["charge"] == payment.stripe_charge_id
+        assert request.form["amount"] == "5000"
+        StripeStubResponses.refund(request, "re_external")
       end)
 
       assert {:ok, cancelled} = Cancel.execute_external(meeting)
-      assert cancelled.status == "cancelled"
+      assert cancelled.status == :cancelled
+      # The release records the refund; its job makes it.
+      assert %{success: 1} = Oban.drain_queue(queue: :payments, with_scheduled: true)
       assert cancelled.cancellation_reason == "Cancelled externally via calendar sync"
 
       reloaded = BookingPaymentQueries.by_meeting_id(meeting.id)
-      assert reloaded.status == "refunded"
+      assert reloaded.status == :refunded
       assert reloaded.refunded_amount_cents == 5000
 
       assert_enqueued(
@@ -353,7 +396,7 @@ defmodule Tymeslot.Bookings.CancelTest do
 
       # Reload from database to verify persistence
       {:ok, reloaded_meeting} = MeetingQueries.get_meeting_by_uid(meeting.uid)
-      assert reloaded_meeting.status == "cancelled"
+      assert reloaded_meeting.status == :cancelled
       assert %DateTime{} = reloaded_meeting.cancelled_at
     end
 
@@ -381,7 +424,7 @@ defmodule Tymeslot.Bookings.CancelTest do
   describe "Zoom video room cleanup" do
     test "enqueues a video-sync delete job that calls the Zoom REST API" do
       %{user: user} = create_user_with_profile()
-      integration = insert_zoom_integration(user)
+      integration = insert(:zoom_video_integration, user: user, oauth_scope: @zoom_scope)
 
       meeting =
         insert_meeting_for_user(user, %{
@@ -392,7 +435,7 @@ defmodule Tymeslot.Bookings.CancelTest do
         })
 
       assert {:ok, cancelled} = Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
-      assert cancelled.status == "cancelled"
+      assert cancelled.status == :cancelled
 
       # The provider call is deferred to a supervised, retrying Oban job rather
       # than made inline — so a transient Zoom failure no longer orphans the
@@ -417,7 +460,7 @@ defmodule Tymeslot.Bookings.CancelTest do
 
     test "still cancels successfully and the job retries when Zoom delete fails" do
       %{user: user} = create_user_with_profile()
-      integration = insert_zoom_integration(user)
+      integration = insert(:zoom_video_integration, user: user, oauth_scope: @zoom_scope)
 
       meeting =
         insert_meeting_for_user(user, %{
@@ -428,7 +471,7 @@ defmodule Tymeslot.Bookings.CancelTest do
         })
 
       assert {:ok, cancelled} = Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
-      assert cancelled.status == "cancelled"
+      assert cancelled.status == :cancelled
 
       assert_enqueued(
         worker: EmailWorker,
@@ -454,7 +497,7 @@ defmodule Tymeslot.Bookings.CancelTest do
 
     test "the delete job treats Zoom 404 as success so cancellation is idempotent" do
       %{user: user} = create_user_with_profile()
-      integration = insert_zoom_integration(user)
+      integration = insert(:zoom_video_integration, user: user, oauth_scope: @zoom_scope)
 
       meeting =
         insert_meeting_for_user(user, %{
@@ -465,7 +508,7 @@ defmodule Tymeslot.Bookings.CancelTest do
         })
 
       assert {:ok, cancelled} = Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
-      assert cancelled.status == "cancelled"
+      assert cancelled.status == :cancelled
 
       stub(ZoomOAuthHelperMock, :validate_token, fn _config -> {:ok, :valid} end)
 
@@ -479,7 +522,7 @@ defmodule Tymeslot.Bookings.CancelTest do
 
     test "still enqueues the delete job after the integration was disconnected" do
       %{user: user} = create_user_with_profile()
-      integration = insert_zoom_integration(user)
+      integration = insert(:zoom_video_integration, user: user, oauth_scope: @zoom_scope)
 
       meeting =
         insert_meeting_for_user(user, %{
@@ -495,7 +538,7 @@ defmodule Tymeslot.Bookings.CancelTest do
       assert {:ok, :deleted} = Video.delete_integration(user.id, integration.id)
 
       assert {:ok, cancelled} = Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
-      assert cancelled.status == "cancelled"
+      assert cancelled.status == :cancelled
       assert cancelled.video_integration_id == nil
       assert cancelled.video_room_id == "86360699337"
 
@@ -508,7 +551,7 @@ defmodule Tymeslot.Bookings.CancelTest do
 
     test "does not enqueue a video-sync job when meeting has no video_room_id" do
       %{user: user} = create_user_with_profile()
-      integration = insert_zoom_integration(user)
+      integration = insert(:zoom_video_integration, user: user, oauth_scope: @zoom_scope)
 
       meeting =
         insert_meeting_for_user(user, %{
@@ -519,32 +562,13 @@ defmodule Tymeslot.Bookings.CancelTest do
         })
 
       assert {:ok, cancelled} = Cancel.execute(Repo.get_by!(MeetingSchema, uid: meeting.uid))
-      assert cancelled.status == "cancelled"
+      assert cancelled.status == :cancelled
 
       refute_enqueued(worker: VideoSyncWorker)
     end
   end
 
-  defp insert_zoom_integration(user) do
-    insert(:video_integration,
-      user: user,
-      name: "Zoom",
-      provider: "zoom",
-      base_url: nil,
-      api_key_encrypted: nil,
-      tenant_id_encrypted: nil,
-      client_id_encrypted: nil,
-      client_secret_encrypted: nil,
-      teams_user_id_encrypted: nil,
-      access_token_encrypted: Encryption.encrypt("access-token"),
-      refresh_token_encrypted: Encryption.encrypt("refresh-token"),
-      token_expires_at: DateTime.add(DateTime.utc_now(), 3600, :second),
-      oauth_scope: "meeting:write:meeting meeting:delete:meeting",
-      provider_account_id: nil
-    )
-  end
-
-  defp insert_held_paid_request(user, status \\ "awaiting_approval", extra_attrs \\ %{}) do
+  defp insert_held_paid_request(user, status \\ :awaiting_approval, extra_attrs \\ %{}) do
     meeting =
       insert_meeting_for_user(
         user,
@@ -565,7 +589,7 @@ defmodule Tymeslot.Bookings.CancelTest do
       amount_cents: 5000,
       refunded_amount_cents: 0,
       application_fee_cents: 0,
-      status: "paid",
+      status: :paid,
       paid_at: DateTime.utc_now(:second)
     })
 

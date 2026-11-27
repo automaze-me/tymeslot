@@ -51,8 +51,8 @@ defmodule TymeslotWeb.Components.CoreComponentsSegmentedControlTest do
 
     [chosen] = attr_of(doc, "#range-30d", "class")
     [other] = attr_of(doc, "#range-7d", "class")
-    assert chosen =~ "bg-turquoise-600"
-    refute other =~ "bg-turquoise-600"
+    assert chosen =~ "bg-turquoise-700"
+    refute other =~ "bg-turquoise-700"
   end
 
   test "matches the chosen value whether it is given as an atom or a string" do
@@ -69,6 +69,26 @@ defmodule TymeslotWeb.Components.CoreComponentsSegmentedControlTest do
     assert attr_of(doc, "#range-7d", "phx-value-range") == ["7d"]
     assert attr_of(doc, "#range-7d", "phx-target") == ["#owner"]
     assert attr_of(doc, "#range-7d", "phx-value-value") == []
+  end
+
+  # A click sends the button's own `value` under "value", over phx-value-value,
+  # so the default parameter only arrives if the button carries it.
+  test "each button carries its option's value, for the default parameter" do
+    assigns = %{}
+
+    doc =
+      ~H"""
+      <Navigation.segmented_control id="show" value="busy" on_change="set" aria_label="Show me as">
+        <:option value="busy" label="Busy" />
+        <:option value="free" label="Free" />
+      </Navigation.segmented_control>
+      """
+      |> rendered_to_string()
+      |> Floki.parse_fragment!()
+
+    assert attr_of(doc, "#show-free", "value") == ["free"]
+    assert attr_of(doc, "#show-free", "phx-value-value") == ["free"]
+    assert attr_of(doc, "#show-busy", "value") == ["busy"]
   end
 
   test "sends its fixed values with every option, beside the chosen one" do

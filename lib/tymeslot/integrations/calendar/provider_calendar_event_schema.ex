@@ -92,11 +92,14 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventSchema do
           sync_last_attempt_at: DateTime.t() | nil,
           sync_last_error: String.t() | nil,
           sync_deferred_since: DateTime.t() | nil,
+          sync_reminders_changed: boolean(),
           created_by_tymeslot: boolean(),
           ical_sequence: integer(),
           last_notified_state: map(),
           video_link: String.t() | nil,
           video_integration_id: integer() | nil,
+          preview_of: t() | nil,
+          preview_key: String.t() | nil,
           video_integration:
             Tymeslot.Integrations.Video.VideoIntegrationSchema.t()
             | Ecto.Association.NotLoaded.t()
@@ -173,6 +176,9 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventSchema do
     # When a replay of the queued change first went unanswered, for as long
     # as every replay since has; `nil` otherwise. See `OfflineQueue`.
     field :sync_deferred_since, :utc_datetime_usec
+    # Whether the queued change edits the reminders, so the replay sends them
+    # even when it removed every one. See `OfflineQueue`.
+    field :sync_reminders_changed, :boolean, default: false
 
     # Notification tracking
     field :ical_sequence, :integer, default: 0
@@ -180,6 +186,12 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventSchema do
 
     # Video conferencing
     field :video_link, :string
+
+    # Set only on an occurrence `Tymeslot.Integrations.Calendar.SeriesPreview`
+    # computed from a series no sync has cached yet: the series' own row, and
+    # the slot's key. Never stored.
+    field :preview_of, :any, virtual: true
+    field :preview_key, :string, virtual: true
 
     belongs_to :calendar_integration, CalendarIntegrationSchema
 
@@ -224,6 +236,7 @@ defmodule Tymeslot.Integrations.Calendar.ProviderCalendarEventSchema do
     :sync_last_attempt_at,
     :sync_last_error,
     :sync_deferred_since,
+    :sync_reminders_changed,
     :created_by_tymeslot,
     :ical_sequence,
     :last_notified_state,

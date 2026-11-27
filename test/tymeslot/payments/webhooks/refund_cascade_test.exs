@@ -8,12 +8,14 @@ defmodule Tymeslot.Payments.Webhooks.RefundCascadeTest do
   import Tymeslot.Factory
 
   alias Swoosh.Email
+  alias Tymeslot.Integrations.Stripe.Error
   alias Tymeslot.Payments.PaymentTransactionSchema
-  alias Tymeslot.Payments.StripeMock
   alias Tymeslot.Payments.SubscriptionInvoiceQueries
   alias Tymeslot.Payments.SubscriptionManagerMock
   alias Tymeslot.Payments.Webhooks.RefundHandler
   alias Tymeslot.Repo
+  alias Tymeslot.StripeFixtures
+  alias Tymeslot.StripeStub
 
   defmodule FailingHandler do
     @spec handle_payment_event(map()) :: {:error, term()}
@@ -21,9 +23,9 @@ defmodule Tymeslot.Payments.Webhooks.RefundCascadeTest do
   end
 
   defmodule CapturingTemplate do
-    @spec refund_processed_email(map(), integer(), String.t(), boolean()) :: Swoosh.Email.t()
-    def refund_processed_email(user, refund_amount_cents, currency, revoked?) do
-      send(self(), {:refund_email, user.id, refund_amount_cents, currency, revoked?})
+    @spec refund_processed_email(map(), integer(), String.t(), String.t()) :: Swoosh.Email.t()
+    def refund_processed_email(user, refund_amount_cents, currency, access) do
+      send(self(), {:refund_email, user.id, refund_amount_cents, currency, access})
 
       Email.new(
         to: user.email,
@@ -48,6 +50,11 @@ defmodule Tymeslot.Payments.Webhooks.RefundCascadeTest do
     Application.put_env(:tymeslot, :subscription_manager, SubscriptionManagerMock)
     stub_lookups_over_transactions()
 
+    # Current API versions send charge.refunded without the charge's refunds,
+    # so the handler reads the latest one from Stripe. By default there is
+    # none to read, and the email quotes the charge's refunded total.
+    StripeStub.stub(:list_refunds, StripeFixtures.list([]))
+
     on_exit(fn ->
       restore(:subscription_manager, original_manager)
       restore(:payment_event_handler, original_handler)
@@ -57,7 +64,8 @@ defmodule Tymeslot.Payments.Webhooks.RefundCascadeTest do
   end
 
   # Payment transactions stand in for the subscription records a subscription
-  # manager keeps: they carry the same user, customer and subscription ids.
+  # manager keeps: they carry the same user, customer and subscription ids, and
+  # the subscription's status rides in their metadata.
   defp stub_lookups_over_transactions do
     stub(SubscriptionManagerMock, :get_subscription_by_customer_id, fn id ->
       PaymentTransactionSchema |> Repo.get_by(stripe_customer_id: id) |> as_subscription()
@@ -73,11 +81,29 @@ defmodule Tymeslot.Payments.Webhooks.RefundCascadeTest do
   defp as_subscription(transaction),
     do: %{
       user_id: transaction.user_id,
-      status: transaction.status,
+      status: transaction.metadata["subscription_status"],
       stripe_subscription_id: transaction.subscription_id
     }
 
   defp with_object(event, object), do: Map.put(event, "data", %{"object" => object})
+
+  defp refund(id, amount, created, metadata) do
+    StripeFixtures.object("refund", %{
+      "id" => id,
+      "amount" => amount,
+      "created" => created,
+      "metadata" => metadata
+    })
+  end
+
+  # The event as Stripe sends it for one refund among several: the charge as
+  # it stood once this refund was made, and what it had refunded before.
+  defp for_refund(event, charge, previously_refunded) do
+    Map.put(event, "data", %{
+      "object" => charge,
+      "previous_attributes" => %{"amount_refunded" => previously_refunded}
+    })
+  end
 
   defp restore(key, nil), do: Application.delete_env(:tymeslot, key)
   defp restore(key, value), do: Application.put_env(:tymeslot, key, value)
@@ -91,7 +117,8 @@ defmodule Tymeslot.Payments.Webhooks.RefundCascadeTest do
     # subscription: only a live one has access a refund can end.
     insert(:payment_transaction,
       user: user,
-      status: "active",
+      status: :completed,
+      metadata: %{"subscription_status" => "active"},
       stripe_customer_id: customer_id,
       subscription_id: "sub_current"
     )
@@ -151,7 +178,7 @@ defmodule Tymeslot.Payments.Webhooks.RefundCascadeTest do
       # Email quotes this refund's amount and says access was revoked
       # The notice goes out from a job.
       Oban.drain_queue(queue: :emails)
-      assert_received {:refund_email, ^user_id, 10_000, "eur", true}
+      assert_received {:refund_email, ^user_id, 10_000, "eur", "revoked"}
     end
 
     test "partial refund below threshold does NOT revoke access but still notifies" do
@@ -172,7 +199,182 @@ defmodule Tymeslot.Payments.Webhooks.RefundCascadeTest do
       # Email is sent without revocation copy, quoting this refund's amount
       # The notice goes out from a job.
       Oban.drain_queue(queue: :emails)
-      assert_received {:refund_email, ^user_id, 5_000, "eur", false}
+      assert_received {:refund_email, ^user_id, 5_000, "eur", "partial"}
+    end
+
+    test "a refund already announced is not announced again when the charge lacks its refunds" do
+      {user, customer_id} = linked_subscription()
+      # As Stripe sends it at current API versions: no refunds on the charge.
+      charge = refunded_charge(customer_id, 10_000, 10_000)
+
+      StripeStub.expect(
+        :list_refunds,
+        1,
+        StripeFixtures.list([
+          StripeFixtures.object("refund", %{
+            "amount" => 500,
+            "metadata" => %{"customer_notified" => "true"}
+          })
+        ])
+      )
+
+      assert {:ok, :refund_processed} =
+               RefundHandler.handle(with_object(refunded_event(), charge))
+
+      assert_received %{event: :charge_refunded, data: %{should_revoke: true}}
+
+      assert [%{query: %{"charge" => charge_id, "limit" => "100"}}] =
+               StripeStub.requests(:list_refunds)
+
+      assert charge_id == charge["id"]
+
+      Oban.drain_queue(queue: :emails)
+      user_id = user.id
+      refute_received {:refund_email, ^user_id, _amount, _currency, _revoked}
+    end
+
+    test "a refund read from Stripe without the flag is emailed with its own amount" do
+      {user, customer_id} = linked_subscription()
+      charge = refunded_charge(customer_id, 10_000, 10_000)
+
+      StripeStub.expect(
+        :list_refunds,
+        StripeFixtures.list([refund("re_2", 6_000, 1, %{})])
+      )
+
+      assert {:ok, :refund_processed} =
+               RefundHandler.handle(with_object(refunded_event(), charge))
+
+      Oban.drain_queue(queue: :emails)
+      user_id = user.id
+      assert_received {:refund_email, ^user_id, 6_000, "eur", _revoked}
+    end
+
+    # Whether the refund was announced already cannot be known, so sending
+    # the email now could repeat the app's own notice; the redelivery reads
+    # the list again.
+    test "an unreadable refund list on a transient error sends no email and retries" do
+      {_user, customer_id} = linked_subscription()
+      charge = refunded_charge(customer_id, 5_000, 10_000)
+
+      StripeStub.stub(:list_refunds, {:transport_error, :closed})
+
+      assert {:error, :retry_later, {:refunds_unreadable, %Error{type: "api_connection_error"}}} =
+               RefundHandler.handle(with_object(refunded_event(), charge))
+
+      refute_received %{event: :charge_refunded}
+      Oban.drain_queue(queue: :emails)
+      refute_received {:refund_email, _user_id, _amount, _currency, _access}
+    end
+
+    test "a permanent refund list error still sends the email" do
+      {user, customer_id} = linked_subscription()
+      charge = refunded_charge(customer_id, 5_000, 10_000)
+
+      StripeStub.stub(:list_refunds, {:error_fixture, "invalid_request_error"})
+
+      assert {:ok, :refund_processed} =
+               RefundHandler.handle(with_object(refunded_event(), charge))
+
+      Oban.drain_queue(queue: :emails)
+      user_id = user.id
+      assert_received {:refund_email, ^user_id, 5_000, "eur", "partial"}
+      refute_received {:refund_email, _user_id, _amount, _currency, _access}
+    end
+
+    test "an earlier announced refund on the payload does not silence a later one" do
+      {user, customer_id} = linked_subscription()
+
+      charge =
+        customer_id
+        |> refunded_charge(10_000, 10_000)
+        |> Map.put("refunds", %{
+          "data" => [
+            %{"amount" => 4_000, "created" => 1, "metadata" => %{"customer_notified" => "true"}},
+            %{"amount" => 6_000, "created" => 2, "metadata" => %{}}
+          ]
+        })
+
+      assert {:ok, :refund_processed} =
+               RefundHandler.handle(with_object(refunded_event(), charge))
+
+      Oban.drain_queue(queue: :emails)
+      user_id = user.id
+      assert_received {:refund_email, ^user_id, 6_000, "eur", _revoked}
+    end
+
+    # Two refunds on one charge, one the app announced (A, 4,000) and one made
+    # by hand in the Stripe dashboard (B, 6,000), each delivered late, once
+    # both exist at Stripe. The newest refund is the other event's, so each
+    # event is matched to its own refund by the amount it added.
+    test "late events for an announced refund and a later manual one email the manual one once" do
+      {user, customer_id} = linked_subscription()
+      charge_id = "ch_test_#{System.unique_integer([:positive])}"
+
+      StripeStub.stub(:list_refunds, fn %{query: %{"charge" => ^charge_id}} ->
+        StripeFixtures.list([
+          refund("re_b", 6_000, 2, %{}),
+          refund("re_a", 4_000, 1, %{"customer_notified" => "true"})
+        ])
+      end)
+
+      for {refunded, previous} <- [{4_000, 0}, {10_000, 4_000}] do
+        charge = Map.put(refunded_charge(customer_id, refunded, 10_000), "id", charge_id)
+
+        assert {:ok, :refund_processed} =
+                 RefundHandler.handle(for_refund(refunded_event(), charge, previous))
+      end
+
+      Oban.drain_queue(queue: :emails)
+      user_id = user.id
+      assert_received {:refund_email, ^user_id, 6_000, "eur", _revoked}
+      refute_received {:refund_email, ^user_id, _amount, _currency, _revoked}
+    end
+
+    test "late events for a manual refund and a later announced one email the manual one once" do
+      {user, customer_id} = linked_subscription()
+      charge_id = "ch_test_#{System.unique_integer([:positive])}"
+
+      StripeStub.stub(:list_refunds, fn %{query: %{"charge" => ^charge_id}} ->
+        StripeFixtures.list([
+          refund("re_a", 4_000, 2, %{"customer_notified" => "true"}),
+          refund("re_b", 6_000, 1, %{})
+        ])
+      end)
+
+      for {refunded, previous} <- [{6_000, 0}, {10_000, 6_000}] do
+        charge = Map.put(refunded_charge(customer_id, refunded, 10_000), "id", charge_id)
+
+        assert {:ok, :refund_processed} =
+                 RefundHandler.handle(for_refund(refunded_event(), charge, previous))
+      end
+
+      Oban.drain_queue(queue: :emails)
+      user_id = user.id
+      assert_received {:refund_email, ^user_id, 6_000, "eur", _revoked}
+      refute_received {:refund_email, ^user_id, _amount, _currency, _revoked}
+    end
+
+    # Two refunds of the same amount, one announced and one not: the event
+    # could be about either, so the customer is told rather than risk silence.
+    test "an event matching an announced and an unannounced refund alike is emailed" do
+      {user, customer_id} = linked_subscription()
+      charge = refunded_charge(customer_id, 10_000, 10_000)
+
+      StripeStub.stub(
+        :list_refunds,
+        StripeFixtures.list([
+          refund("re_2", 5_000, 2, %{}),
+          refund("re_1", 5_000, 1, %{"customer_notified" => "true"})
+        ])
+      )
+
+      assert {:ok, :refund_processed} =
+               RefundHandler.handle(for_refund(refunded_event(), charge, 5_000))
+
+      Oban.drain_queue(queue: :emails)
+      user_id = user.id
+      assert_received {:refund_email, ^user_id, 5_000, "eur", _revoked}
     end
 
     test "refund without a linked subscription is logged without user-facing side effects" do
@@ -215,6 +417,35 @@ defmodule Tymeslot.Payments.Webhooks.RefundCascadeTest do
     # The hand-off above only queues the revocation; the email must not
     # promise access ends when the refund is not for the subscription the
     # customer holds now.
+    test "a full refund of an ended subscription's charge tells the user nothing live changed" do
+      user = insert(:user)
+      customer_id = "cus_#{System.unique_integer([:positive])}"
+
+      insert(:payment_transaction,
+        user: user,
+        status: :completed,
+        metadata: %{"subscription_status" => "canceled"},
+        stripe_customer_id: customer_id,
+        subscription_id: "sub_ended"
+      )
+
+      {:ok, _invoice} =
+        SubscriptionInvoiceQueries.upsert(%{
+          stripe_invoice_id: "in_ended",
+          subscription_id: "sub_ended"
+        })
+
+      charge = refunded_charge(customer_id, 10_000, 10_000, "in_ended")
+
+      assert {:ok, :refund_processed} =
+               RefundHandler.handle(with_object(refunded_event(), charge))
+
+      user_id = user.id
+      # The notice goes out from a job.
+      Oban.drain_queue(queue: :emails)
+      assert_received {:refund_email, ^user_id, 10_000, "eur", "unaffected"}
+    end
+
     test "a full refund of a charge with no invoice does not tell the user access ended" do
       {user, customer_id} = linked_subscription()
 
@@ -226,7 +457,7 @@ defmodule Tymeslot.Payments.Webhooks.RefundCascadeTest do
       user_id = user.id
       # The notice goes out from a job.
       Oban.drain_queue(queue: :emails)
-      assert_received {:refund_email, ^user_id, 10_000, "eur", false}
+      assert_received {:refund_email, ^user_id, 10_000, "eur", "unaffected"}
     end
 
     test "a full refund of an earlier subscription's charge does not tell the user access ended" do
@@ -246,7 +477,7 @@ defmodule Tymeslot.Payments.Webhooks.RefundCascadeTest do
       user_id = user.id
       # The notice goes out from a job.
       Oban.drain_queue(queue: :emails)
-      assert_received {:refund_email, ^user_id, 10_000, "eur", false}
+      assert_received {:refund_email, ^user_id, 10_000, "eur", "unaffected"}
     end
 
     # Invoices are recorded only from when recording began. A customer who
@@ -256,9 +487,13 @@ defmodule Tymeslot.Payments.Webhooks.RefundCascadeTest do
     test "a refund of an invoice paid before invoices were recorded names its own subscription" do
       {user, customer_id} = linked_subscription()
 
-      expect(StripeMock, :get_invoice, fn "in_before_recording" ->
-        {:ok, %{id: "in_before_recording", subscription: "sub_before_resubscribing"}}
-      end)
+      StripeStub.expect(
+        :retrieve_invoice,
+        StripeFixtures.object("invoice", %{
+          "id" => "in_before_recording",
+          "subscription" => "sub_before_resubscribing"
+        })
+      )
 
       charge = refunded_charge(customer_id, 10_000, 10_000, "in_before_recording")
 
@@ -277,7 +512,7 @@ defmodule Tymeslot.Payments.Webhooks.RefundCascadeTest do
       user_id = user.id
       # The notice goes out from a job; the current subscription carries on.
       Oban.drain_queue(queue: :emails)
-      assert_received {:refund_email, ^user_id, 10_000, "eur", false}
+      assert_received {:refund_email, ^user_id, 10_000, "eur", "unaffected"}
     end
 
     # From API version 2025-03-31.basil a charge no longer names its
@@ -285,19 +520,26 @@ defmodule Tymeslot.Payments.Webhooks.RefundCascadeTest do
     test "a charge that does not name its invoice is traced through its payment intent" do
       {user, customer_id} = linked_subscription()
 
-      expect(StripeMock, :list_invoice_payments, fn %{
-                                                      payment: %{
-                                                        type: "payment_intent",
-                                                        payment_intent: "pi_current"
-                                                      }
-                                                    } ->
-        {:ok, %{data: [%{invoice: "in_current"}], has_more: false}}
+      StripeStub.expect(:list_invoice_payments, fn %{
+                                                     query: %{
+                                                       "payment" => %{
+                                                         "type" => "payment_intent",
+                                                         "payment_intent" => "pi_current"
+                                                       }
+                                                     }
+                                                   } ->
+        StripeFixtures.list([
+          StripeFixtures.object("invoice_payment", %{"invoice" => "in_current"})
+        ])
       end)
 
-      expect(StripeMock, :get_invoice, fn "in_current" ->
-        {:ok,
-         %{id: "in_current", parent: %{subscription_details: %{subscription: "sub_current"}}}}
-      end)
+      StripeStub.expect(
+        :retrieve_invoice,
+        StripeFixtures.object("invoice", %{
+          "id" => "in_current",
+          "parent" => %{"subscription_details" => %{"subscription" => "sub_current"}}
+        })
+      )
 
       charge =
         customer_id
@@ -316,17 +558,17 @@ defmodule Tymeslot.Payments.Webhooks.RefundCascadeTest do
       user_id = user.id
       # The notice goes out from a job.
       Oban.drain_queue(queue: :emails)
-      assert_received {:refund_email, ^user_id, 10_000, "eur", true}
+      assert_received {:refund_email, ^user_id, 10_000, "eur", "revoked"}
     end
 
     test "a failed Stripe lookup retries the delivery instead of guessing the subscription" do
       {_user, customer_id} = linked_subscription()
 
-      expect(StripeMock, :get_invoice, fn "in_before_recording" -> {:error, :timeout} end)
+      StripeStub.stub(:retrieve_invoice, {:error_fixture, "api_error"})
 
       charge = refunded_charge(customer_id, 10_000, 10_000, "in_before_recording")
 
-      assert {:error, :retry_later, {:stripe_lookup_failed, :timeout}} =
+      assert {:error, :retry_later, {:stripe_lookup_failed, %Error{type: "api_error"}}} =
                RefundHandler.handle(with_object(refunded_event(), charge))
 
       refute_received %{event: :charge_refunded}

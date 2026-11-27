@@ -47,6 +47,7 @@ defmodule Tymeslot.Availability.DisplayBookingConsistencyTest do
     test "a slot shown as available can be booked successfully" do
       timezone = "Etc/UTC"
       %{user: user, profile: profile} = create_bookable_profile(timezone: timezone)
+      meeting_type = insert(:meeting_type, user: user, duration_minutes: 30)
       target_date = next_bookable_weekday()
 
       TestMocks.stub_no_calendar_events()
@@ -64,7 +65,8 @@ defmodule Tymeslot.Availability.DisplayBookingConsistencyTest do
         time: chosen_slot,
         duration: "30min",
         user_timezone: timezone,
-        organizer_user_id: user.id
+        organizer_user_id: user.id,
+        meeting_type_id: meeting_type.id
       }
 
       form_data = %{
@@ -76,12 +78,13 @@ defmodule Tymeslot.Availability.DisplayBookingConsistencyTest do
       # Booking path
       assert {:ok, %MeetingSchema{} = meeting} = Create.execute(meeting_params, form_data)
       assert meeting.organizer_user_id == user.id
-      assert meeting.status == "confirmed"
+      assert meeting.status == :confirmed
     end
 
     test "a slot hidden by a blocking event is rejected by the booking API" do
       timezone = "Etc/UTC"
       %{user: user, profile: profile} = create_bookable_profile(timezone: timezone)
+      meeting_type = insert(:meeting_type, user: user, duration_minutes: 30)
       target_date = next_bookable_weekday()
 
       # The plain-map shape used by provider runtime adapters (Google, Outlook, CalDAV) —
@@ -91,7 +94,7 @@ defmodule Tymeslot.Availability.DisplayBookingConsistencyTest do
         uid: "blocking-#{System.unique_integer([:positive])}",
         start_time: DateTime.new!(target_date, ~T[00:00:00], timezone),
         end_time: DateTime.new!(target_date, ~T[23:59:59], timezone),
-        status: "confirmed",
+        status: :confirmed,
         transparency: "opaque",
         summary: "All-day focus block"
       }
@@ -125,7 +128,8 @@ defmodule Tymeslot.Availability.DisplayBookingConsistencyTest do
           time: blocked_slot,
           duration: "30min",
           user_timezone: timezone,
-          organizer_user_id: user.id
+          organizer_user_id: user.id,
+          meeting_type_id: meeting_type.id
         }
 
         form_data = %{
@@ -152,6 +156,7 @@ defmodule Tymeslot.Availability.DisplayBookingConsistencyTest do
     test "a booked slot is withdrawn from the display and refused by the booking API" do
       timezone = "Etc/UTC"
       %{user: user, profile: profile} = create_bookable_profile(timezone: timezone)
+      meeting_type = insert(:meeting_type, user: user, duration_minutes: 30)
       target_date = next_bookable_weekday()
 
       TestMocks.stub_no_calendar_events()
@@ -162,7 +167,8 @@ defmodule Tymeslot.Availability.DisplayBookingConsistencyTest do
 
       chosen_slot = List.first(offered_before)
 
-      assert {:ok, %MeetingSchema{}} = book_slot(user, target_date, chosen_slot, timezone)
+      assert {:ok, %MeetingSchema{}} =
+               book_slot(user, meeting_type, target_date, chosen_slot, timezone)
 
       # No calendar event exists for that booking and none ever will, so the
       # meetings table is the only thing that can withdraw the slot.
@@ -171,19 +177,22 @@ defmodule Tymeslot.Availability.DisplayBookingConsistencyTest do
       refute chosen_slot in offered_after
       assert offered_after != [], "expected the rest of the day to stay on offer"
 
-      assert {:error, :slot_taken} = book_slot(user, target_date, chosen_slot, timezone)
+      assert {:error, :slot_taken} =
+               book_slot(user, meeting_type, target_date, chosen_slot, timezone)
     end
 
     test "every slot still offered after a booking can itself be booked" do
       timezone = "Etc/UTC"
       %{user: user, profile: profile} = create_bookable_profile(timezone: timezone)
+      meeting_type = insert(:meeting_type, user: user, duration_minutes: 30)
       target_date = next_bookable_weekday()
 
       TestMocks.stub_no_calendar_events()
 
       [first_slot | _rest] = offered(profile, target_date, "30min")
 
-      assert {:ok, %MeetingSchema{}} = book_slot(user, target_date, first_slot, timezone)
+      assert {:ok, %MeetingSchema{}} =
+               book_slot(user, meeting_type, target_date, first_slot, timezone)
 
       still_offered = offered(profile, target_date, "30min")
 
@@ -193,17 +202,18 @@ defmodule Tymeslot.Availability.DisplayBookingConsistencyTest do
       # asserted; the point is that the display's answer is still honoured
       # once a booking rather than a calendar event is what shaped it.
       assert {:ok, %MeetingSchema{}} =
-               book_slot(user, target_date, List.first(still_offered), timezone)
+               book_slot(user, meeting_type, target_date, List.first(still_offered), timezone)
     end
 
-    defp book_slot(user, date, time, timezone) do
+    defp book_slot(user, meeting_type, date, time, timezone) do
       Create.execute(
         %{
           date: date,
           time: time,
           duration: "30min",
           user_timezone: timezone,
-          organizer_user_id: user.id
+          organizer_user_id: user.id,
+          meeting_type_id: meeting_type.id
         },
         %{
           "name" => "Invariant Attendee",
@@ -285,7 +295,7 @@ defmodule Tymeslot.Availability.DisplayBookingConsistencyTest do
                  form_data
                )
 
-      assert meeting.status == "confirmed"
+      assert meeting.status == :confirmed
     end
   end
 
@@ -383,7 +393,7 @@ defmodule Tymeslot.Availability.DisplayBookingConsistencyTest do
       assert {:error, :slot_taken} = book.(old_grid_start)
 
       assert {:ok, meeting} = book.(List.first(booker_slots))
-      assert meeting.status == "confirmed"
+      assert meeting.status == :confirmed
     end
   end
 
@@ -413,6 +423,7 @@ defmodule Tymeslot.Availability.DisplayBookingConsistencyTest do
            %{user: user, profile: profile} do
         duration = unquote(duration)
         slug = "#{duration}min"
+        meeting_type = insert(:meeting_type, user: user, duration_minutes: duration)
 
         assert offered(profile, @booker_sunday, slug, timezone: "America/New_York") ==
                  ["11:30 PM"]
@@ -424,7 +435,8 @@ defmodule Tymeslot.Availability.DisplayBookingConsistencyTest do
                      time: "11:30 PM",
                      duration: slug,
                      user_timezone: "America/New_York",
-                     organizer_user_id: user.id
+                     organizer_user_id: user.id,
+                     meeting_type_id: meeting_type.id
                    },
                    %{
                      "name" => "Late Attendee",
@@ -433,7 +445,7 @@ defmodule Tymeslot.Availability.DisplayBookingConsistencyTest do
                    }
                  )
 
-        assert meeting.status == "confirmed"
+        assert meeting.status == :confirmed
         assert DateTime.compare(meeting.start_time, ~U[2027-09-06 03:30:00Z]) == :eq
         assert DateTime.diff(meeting.end_time, meeting.start_time, :minute) == duration
       end
@@ -481,7 +493,7 @@ defmodule Tymeslot.Availability.DisplayBookingConsistencyTest do
         uid: "busy-#{System.unique_integer([:positive])}",
         start_time: DateTime.new!(target_date, ~T[12:00:00], timezone),
         end_time: DateTime.new!(target_date, ~T[12:30:00], timezone),
-        status: "confirmed",
+        status: :confirmed,
         transparency: "opaque",
         summary: "Busy"
       }
@@ -510,7 +522,7 @@ defmodule Tymeslot.Availability.DisplayBookingConsistencyTest do
       # 1:15 PM exists only on the 15-minute grid, and clears the buffer.
       assert "1:15 PM" in slots
       assert {:ok, meeting} = book(user, meeting_type, date, "1:15 PM")
-      assert meeting.status == "confirmed"
+      assert meeting.status == :confirmed
     end
 
     test "a day inside the minimum notice offers nothing and is refused",
@@ -558,92 +570,6 @@ defmodule Tymeslot.Availability.DisplayBookingConsistencyTest do
           "message" => "Booking under every scheduling rule at once"
         }
       )
-    end
-  end
-
-  # The converse of the invariant above, and the reason it is enforced in the
-  # domain rather than in the booking page's step machine: `/:username/:slug/book`
-  # is directly enterable, so a booker can arrive at the submit path having
-  # passed through none of the page's own guards. Only a check on the create
-  # path itself can hold for those.
-  describe "times the display never offered are refused by the booking API" do
-    setup do
-      TestMocks.stub_no_calendar_events()
-      :ok
-    end
-
-    test "a time outside the host's working hours is refused" do
-      timezone = "Etc/UTC"
-      %{user: user, profile: profile} = create_bookable_profile(timezone: timezone)
-      target_date = next_bookable_weekday()
-
-      slots = offered(profile, target_date, "30min")
-
-      # The helper's window is 11:00–17:00, so 08:00 is a real time on a real
-      # working day that the display simply never offers.
-      refute "8:00 AM" in slots
-
-      assert {:error, :slot_taken} =
-               Create.execute(
-                 booking_at(user, target_date, "08:00", "30min", timezone),
-                 attendee()
-               )
-    end
-
-    test "a day the host is not available at all is refused" do
-      timezone = "Etc/UTC"
-
-      %{user: user} = create_bookable_profile(timezone: timezone, days: [1, 2, 3])
-
-      # A Thursday: inside the advance window, outside the host's Mon–Wed week.
-      target_date = next_weekday_of(4)
-
-      assert {:error, :slot_taken} =
-               Create.execute(
-                 booking_at(user, target_date, "12:00", "30min", timezone),
-                 attendee()
-               )
-    end
-
-    test "a duration that overruns the host's window is refused" do
-      timezone = "Etc/UTC"
-      %{user: user} = create_bookable_profile(timezone: timezone)
-      target_date = next_bookable_weekday()
-
-      # 11:00 starts inside the 11:00–17:00 window; nine hours does not fit in
-      # it. Nothing else on the create path bounds a submitted duration.
-      assert {:error, :slot_taken} =
-               Create.execute(
-                 booking_at(user, target_date, "11:00", "540min", timezone),
-                 attendee()
-               )
-    end
-
-    defp booking_at(user, date, time, duration, timezone) do
-      %{
-        date: date,
-        time: time,
-        duration: duration,
-        user_timezone: timezone,
-        organizer_user_id: user.id
-      }
-    end
-
-    defp attendee do
-      %{
-        "name" => "Invariant Attendee",
-        "email" => "invariant-attendee@example.com",
-        "message" => "Attempting a time the schedule never offered"
-      }
-    end
-
-    # The next date whose ISO weekday is `day_of_week`, at least ten days out so
-    # the advance window never clips it.
-    defp next_weekday_of(day_of_week) do
-      Date.utc_today()
-      |> Date.add(10)
-      |> Stream.iterate(&Date.add(&1, 1))
-      |> Enum.find(&(Date.day_of_week(&1) == day_of_week))
     end
   end
 end

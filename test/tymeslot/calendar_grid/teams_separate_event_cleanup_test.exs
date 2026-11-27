@@ -11,7 +11,7 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
   grid event itself must never be deleted as a room, since its id is the grid
   event's own.
 
-  Every scenario is set up through `CalendarGrid.change_event_video/3`, so
+  Every scenario is set up through `Changes.change_event_video/3`, so
   whatever that path records about the room is what the later action sees.
   The calendar is stubbed at `Tymeslot.CalendarMock`; the Teams provider runs
   for real against Microsoft Graph stubbed at `Tymeslot.HTTPClientMock`. Room
@@ -31,15 +31,24 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
   @moduletag :integration
 
   import Mox
+  import Tymeslot.Test.CalendarGridHelpers
 
   alias Ecto.Changeset
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.CalendarGrid.EventVideoRoomSchema
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
+  alias Tymeslot.Integrations.Calendar.Runtime.Operations
   alias Tymeslot.Security.Encryption
   alias Tymeslot.Workers.ExpiredVideoRoomCleanupWorker
 
   setup :verify_on_exit!
+
+  # The provider read runs for real, behind the `:calendar_module` seam the
+  # domain reaches it through.
+  setup do
+    stub(Tymeslot.CalendarMock, :fetch_event, &Operations.fetch_event/2)
+    :ok
+  end
 
   @calendar_account "entra-oid-organiser"
   @graph "https://graph.microsoft.com/v1.0"
@@ -68,15 +77,26 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
     }
   end
 
+  @planning %{
+    uid: "040000008200E00074C5B7101A82E008-existing",
+    provider: "outlook",
+    provider_event_id: @grid_event_id,
+    provider_calendar_id: "outlook-calendar-1",
+    summary: "Planning",
+    description: "Agenda",
+    start_at: ~U[2030-06-01 09:00:00.000000Z],
+    end_at: ~U[2030-06-01 10:00:00.000000Z]
+  }
+
   describe "a grid event whose Teams meeting is a separate event on another account" do
     setup ctx do
-      %{event: with_separate_teams(ctx, insert_event(ctx.calendar), ctx.other_teams)}
+      %{event: with_separate_teams(ctx, insert_event(ctx.calendar, @planning), ctx.other_teams)}
     end
 
     test "deleting the grid event deletes the separate Teams event", ctx do
       expect_calendar_delete()
 
-      assert {:ok, _deleted} = CalendarGrid.delete_event(ctx.user.id, ctx.event)
+      assert {:ok, _deleted} = Changes.delete_event(ctx.user.id, ctx.event)
       drain_room_jobs()
 
       assert {:delete, own_event_url(1)} in graph_calls()
@@ -86,7 +106,7 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
     test "switching to no video deletes the separate Teams event", ctx do
       expect_calendar_update()
 
-      assert {:ok, nil} = CalendarGrid.change_event_video(ctx.user.id, ctx.event, nil)
+      assert {:ok, nil} = Changes.change_event_video(ctx.user.id, ctx.event, nil)
       drain_room_jobs()
 
       assert {:delete, own_event_url(1)} in graph_calls()
@@ -98,7 +118,7 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
       expect_calendar_update()
 
       assert {:ok, @mirotalk_url} =
-               CalendarGrid.change_event_video(ctx.user.id, ctx.event, mirotalk.id)
+               Changes.change_event_video(ctx.user.id, ctx.event, mirotalk.id)
 
       drain_room_jobs()
 
@@ -110,7 +130,7 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
       third = insert_teams(ctx.user, "entra-oid-third")
       expect_calendar_update()
 
-      assert {:ok, url} = CalendarGrid.change_event_video(ctx.user.id, ctx.event, third.id)
+      assert {:ok, url} = Changes.change_event_video(ctx.user.id, ctx.event, third.id)
       assert url == join_url("AAMk-own-event-2")
 
       drain_room_jobs()
@@ -125,7 +145,7 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
       expect_calendar_update()
 
       assert {:ok, url} =
-               CalendarGrid.change_event_video(ctx.user.id, ctx.event, ctx.own_teams.id)
+               Changes.change_event_video(ctx.user.id, ctx.event, ctx.own_teams.id)
 
       assert url == join_url(@grid_event_id)
 
@@ -139,7 +159,7 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
       expect_calendar_update()
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(ctx.user.id, ctx.event, %{
+               Changes.update_event(ctx.user.id, ctx.event, %{
                  start_at: ~U[2030-06-02 14:00:00.000000Z],
                  end_at: ~U[2030-06-02 15:00:00.000000Z]
                })
@@ -162,7 +182,7 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
       expect_calendar_update()
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(ctx.user.id, ctx.event, %{
+               Changes.update_event(ctx.user.id, ctx.event, %{
                  end_at: ~U[2030-06-01 11:30:00.000000Z]
                })
 
@@ -186,7 +206,7 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
         )
 
       event =
-        insert_event(google, %{
+        insert_event(google, @planning, %{
           uid: "google-grid-event",
           provider: "google",
           provider_event_id: "google-grid-event",
@@ -196,7 +216,7 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
       event = with_separate_teams(ctx, event, ctx.own_teams)
       expect_calendar_delete()
 
-      assert {:ok, _deleted} = CalendarGrid.delete_event(ctx.user.id, event)
+      assert {:ok, _deleted} = Changes.delete_event(ctx.user.id, event)
       drain_room_jobs()
 
       assert {:delete, own_event_url(1)} in graph_calls()
@@ -209,7 +229,7 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
   # deletes the Teams event.
   describe "a grid event with a separate Teams event, deleted in Outlook" do
     setup ctx do
-      event = with_separate_teams(ctx, insert_event(ctx.calendar), ctx.other_teams)
+      event = with_separate_teams(ctx, insert_event(ctx.calendar, @planning), ctx.other_teams)
       run_nightly_scan()
 
       Repo.delete!(event)
@@ -281,9 +301,9 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
   # Outlook id, so a clean-up that deletes Teams rooms by id must not reach it.
   describe "a grid event whose Teams meeting is attached to it" do
     setup ctx do
-      event = insert_event(ctx.calendar)
+      event = insert_event(ctx.calendar, @planning)
 
-      assert {:ok, url} = CalendarGrid.change_event_video(ctx.user.id, event, ctx.own_teams.id)
+      assert {:ok, url} = Changes.change_event_video(ctx.user.id, event, ctx.own_teams.id)
       assert url == join_url(@grid_event_id)
       assert [{:patch, _attach_url}] = graph_calls()
       flush_graph()
@@ -294,14 +314,14 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
     test "deleting it deletes the event only through the calendar", ctx do
       expect_calendar_delete()
 
-      assert {:ok, _deleted} = CalendarGrid.delete_event(ctx.user.id, ctx.event)
+      assert {:ok, _deleted} = Changes.delete_event(ctx.user.id, ctx.event)
       drain_room_jobs()
 
       assert graph_calls() == []
     end
 
     test "switching to no video leaves the Outlook event on Graph", ctx do
-      assert {:ok, nil} = CalendarGrid.change_event_video(ctx.user.id, ctx.event, nil)
+      assert {:ok, nil} = Changes.change_event_video(ctx.user.id, ctx.event, nil)
       drain_room_jobs()
 
       assert graph_calls() == []
@@ -313,7 +333,7 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
       expect_calendar_update()
 
       assert {:ok, @mirotalk_url} =
-               CalendarGrid.change_event_video(ctx.user.id, ctx.event, mirotalk.id)
+               Changes.change_event_video(ctx.user.id, ctx.event, mirotalk.id)
 
       drain_room_jobs()
 
@@ -324,7 +344,7 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
       expect_calendar_update()
 
       assert {:ok, url} =
-               CalendarGrid.change_event_video(ctx.user.id, ctx.event, ctx.other_teams.id)
+               Changes.change_event_video(ctx.user.id, ctx.event, ctx.other_teams.id)
 
       assert url == join_url("AAMk-own-event-1")
       drain_room_jobs()
@@ -338,7 +358,7 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
   defp with_separate_teams(ctx, event, teams) do
     expect_calendar_update()
 
-    assert {:ok, url} = CalendarGrid.change_event_video(ctx.user.id, event, teams.id)
+    assert {:ok, url} = Changes.change_event_video(ctx.user.id, event, teams.id)
     assert url == join_url("AAMk-own-event-1")
     assert [{:post, "#{@graph}/me/events"}] = graph_calls()
     flush_graph()
@@ -420,24 +440,6 @@ defmodule Tymeslot.CalendarGrid.TeamsSeparateEventCleanupTest do
   end
 
   defp insert_mirotalk(user), do: insert(:video_integration, user: user, provider: "mirotalk")
-
-  defp insert_event(calendar, attrs \\ %{}) do
-    defaults = %{
-      calendar_integration: calendar,
-      uid: "040000008200E00074C5B7101A82E008-existing",
-      provider: "outlook",
-      provider_event_id: @grid_event_id,
-      provider_calendar_id: "outlook-calendar-1",
-      summary: "Planning",
-      description: "Agenda",
-      start_at: ~U[2030-06-01 09:00:00.000000Z],
-      end_at: ~U[2030-06-01 10:00:00.000000Z],
-      all_day: false,
-      sync_state: "synced"
-    }
-
-    insert(:provider_calendar_event, Map.merge(defaults, attrs))
-  end
 
   defp reload(event) do
     {:ok, row} = ProviderCalendarEventQueries.get_by_uid(event.calendar_integration_id, event.uid)

@@ -328,11 +328,6 @@ msgstr "Prenota una riunione"
 
 #: lib/tymeslot_web/live/dashboard/embed_settings/helpers.ex
 #, elixir-autogen, elixir-format
-msgid "Booking system is currently unavailable."
-msgstr "Il sistema di prenotazione non è al momento disponibile."
-
-#: lib/tymeslot_web/live/dashboard/embed_settings/helpers.ex
-#, elixir-autogen, elixir-format
 msgid "Schedule a meeting"
 msgstr "Pianifica una riunione"
 
@@ -414,12 +409,12 @@ msgstr "Fai clic per provare la finestra di prenotazione"
 #: lib/tymeslot_web/live/dashboard/embed_settings/live_preview.ex
 #, elixir-autogen, elixir-format
 msgid "Preview only: this link opens in test mode and stops working after an hour. Copy the link to share from the Embed Options tab."
-msgstr "Solo anteprima: questo link si apre in modalità di prova e smette di funzionare dopo un’ora. Copia il link da condividere dalla scheda “Opzioni di incorporamento”."
+msgstr "Solo anteprima: questo link si apre in modalità di prova e smette di funzionare dopo un'ora. Copia il link da condividere dalla scheda “Opzioni di incorporamento”."
 
 #: lib/tymeslot_web/live/dashboard/embed_settings/live_preview.ex
 #, elixir-autogen, elixir-format
 msgid "The preview is disabled because your booking link is currently deactivated."
-msgstr "L’anteprima è disattivata perché il tuo link di prenotazione è attualmente disattivato."
+msgstr "L'anteprima è disattivata perché il tuo link di prenotazione è attualmente disattivato."
 
 #: lib/tymeslot_web/live/dashboard/embed_settings_component.ex
 #, elixir-autogen, elixir-format
@@ -430,11 +425,6 @@ msgstr "Impostazioni di incorporamento"
 #, elixir-autogen, elixir-format
 msgid "Remove %{domain}"
 msgstr "Rimuovi %{domain}"
-
-#: lib/tymeslot_web/live/dashboard/embed_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Booking page"
-msgstr "Pagina di prenotazione"
 
 #. The separator between two problems with the domains entered, as in: Invalid domain, Invalid domain format
 #: lib/tymeslot_web/live/dashboard/embed_settings_component.ex
@@ -457,3 +447,8 @@ msgstr "Per sicurezza, %{emphasis} solo a domini specifici di cui ti fidi. Quest
 #, elixir-autogen, elixir-format
 msgid "Need help? See the %{guide} for step-by-step instructions, platform tips, and customisation options."
 msgstr "Hai bisogno di aiuto? Consulta la %{guide} per istruzioni passo passo, consigli sulle piattaforme e opzioni di personalizzazione."
+
+#: lib/tymeslot_web/live/dashboard/embed_settings_component.ex
+#, elixir-autogen, elixir-format
+msgid "Booking page"
+msgstr "Pagina di prenotazione"

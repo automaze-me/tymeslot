@@ -5,6 +5,24 @@ defmodule TymeslotWeb.Dashboard.Automation.WebhookDocumentation do
   use TymeslotWeb, :html
   use Gettext, backend: TymeslotWeb.Gettext
 
+  alias Tymeslot.Notifications.EventOptions
+
+  # Every event the webhook form offers (`EventOptions.options/0`), each
+  # with its own icon; an event added later shows the generic one.
+  @event_icons %{
+    "meeting.created" => "hero-calendar",
+    "meeting.series_created" => "hero-calendar-days",
+    "meeting.requested" => "hero-inbox-arrow-down",
+    "meeting.series_requested" => "hero-inbox-stack",
+    "meeting.declined" => "hero-hand-raised",
+    "meeting.series_declined" => "hero-hand-raised",
+    "meeting.request_expired" => "hero-clock",
+    "meeting.series_request_expired" => "hero-clock",
+    "meeting.cancelled" => "hero-x-mark",
+    "meeting.series_cancelled" => "hero-calendar-date-range",
+    "meeting.rescheduled" => "hero-arrow-path"
+  }
+
   @spec webhook_documentation(map()) :: Phoenix.LiveView.Rendered.t()
   def webhook_documentation(assigns) do
     ~H"""
@@ -80,48 +98,20 @@ defmodule TymeslotWeb.Dashboard.Automation.WebhookDocumentation do
             </h3>
           </div>
           <div class="grid grid-cols-1 md:grid-cols-3 gap-3 ml-5">
-            <%= for {event, icon_path} <- [
-              {"meeting.created", "M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"},
-              {"meeting.cancelled", "M6 18L18 6M6 6l12 12"},
-              {"meeting.rescheduled", "M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"}
-            ] do %>
-              <div class="p-4 bg-white rounded-token-xl border-2 border-tymeslot-100 hover:border-turquoise-200 hover:shadow-md transition-all">
-                <div class="flex items-center gap-2 mb-2">
-                  <div class="p-1.5 bg-turquoise-50 rounded-token-lg">
-                    <svg
-                      class="w-4 h-4 text-turquoise-600"
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                    >
-                      <path
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        d={icon_path}
-                      />
-                    </svg>
-                  </div>
-                  <code class="text-token-sm font-black text-tymeslot-900">{event}</code>
+            <div
+              :for={event <- EventOptions.options()}
+              class="p-4 bg-white rounded-token-xl border-2 border-tymeslot-100 hover:border-turquoise-200 hover:shadow-md transition-all"
+            >
+              <div class="flex items-center gap-2 mb-2">
+                <div class="p-1.5 bg-turquoise-50 rounded-token-lg">
+                  <.icon name={event_icon(event.value)} class="w-4 h-4 text-turquoise-600" />
                 </div>
-                <p class="text-token-xs text-tymeslot-600 font-medium">
-                  <%= case event do %>
-                    <% "meeting.created" -> %>
-                      {dgettext(
-                        "dashboard_automation",
-                        "Triggers when a new booking is successfully created"
-                      )}
-                    <% "meeting.cancelled" -> %>
-                      {dgettext(
-                        "dashboard_automation",
-                        "Triggers when an existing booking is cancelled"
-                      )}
-                    <% "meeting.rescheduled" -> %>
-                      {dgettext("dashboard_automation", "Triggers when a booking time is changed")}
-                  <% end %>
-                </p>
+                <code class="min-w-0 break-all text-token-sm font-black text-tymeslot-900">
+                  {event.value}
+                </code>
               </div>
-            <% end %>
+              <p class="text-token-xs text-tymeslot-600 font-medium">{event.description}</p>
+            </div>
           </div>
         </div>
 
@@ -207,4 +197,6 @@ defmodule TymeslotWeb.Dashboard.Automation.WebhookDocumentation do
     </.card>
     """
   end
+
+  defp event_icon(value), do: Map.get(@event_icons, value, "hero-bolt")
 end

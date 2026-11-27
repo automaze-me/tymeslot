@@ -68,7 +68,12 @@ defmodule TymeslotWeb.Live.Dashboard.Availability.TravelForm do
     <.modal id={@id} show={@show} on_cancel={@on_cancel} size={:large}>
       <:header>{header_title(@period)}</:header>
 
-      <form phx-submit="save_travel_period" phx-target={@myself} class="space-y-5">
+      <form
+        phx-submit="save_travel_period"
+        phx-target={@myself}
+        class="space-y-5"
+        novalidate
+      >
         <input type="hidden" name="timezone" value={@timezone} />
 
         <.input
@@ -83,20 +88,18 @@ defmodule TymeslotWeb.Live.Dashboard.Availability.TravelForm do
         />
 
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <.input
+          <.date_picker
             id="travel-start-date"
             name="start_date"
-            type="date"
             label={dgettext("dashboard_availability", "Start date")}
             value={@values.start_date}
             required
             errors={FormValidationHelpers.field_errors(@form_errors, :start_date)}
           />
 
-          <.input
+          <.date_picker
             id="travel-end-date"
             name="end_date"
-            type="date"
             label={dgettext("dashboard_availability", "End date")}
             value={@values.end_date}
             required
@@ -123,17 +126,11 @@ defmodule TymeslotWeb.Live.Dashboard.Availability.TravelForm do
 
           <div :for={day_of_week <- @weekdays} class="flex flex-wrap items-center gap-3">
             <label class="flex w-32 shrink-0 items-center gap-2 text-token-sm text-tymeslot-700">
-              <input
-                type="hidden"
-                name={"days[#{day_of_week}][is_available]"}
-                value="false"
-              />
-              <input
+              <.input
                 type="checkbox"
+                id={"travel-day-#{day_of_week}-available"}
                 name={"days[#{day_of_week}][is_available]"}
-                value="true"
-                checked={day_checked?(@values, day_of_week)}
-                class="checkbox w-5 h-5 rounded border-tymeslot-300 text-turquoise-600 focus:ring-turquoise-500"
+                value={day_checked?(@values, day_of_week)}
               />
               {LocaleFormat.format_weekday_name(
                 day_of_week,
@@ -142,18 +139,18 @@ defmodule TymeslotWeb.Live.Dashboard.Availability.TravelForm do
               )}
             </label>
 
-            <input
-              type="time"
+            <.time_picker
+              id={"travel-day-#{day_of_week}-start"}
               name={"days[#{day_of_week}][start_time]"}
               value={day_field(@values, day_of_week, :start_time)}
-              class="input input--time"
+              variant={:compact}
             />
             <span class="text-tymeslot-400">–</span>
-            <input
-              type="time"
+            <.time_picker
+              id={"travel-day-#{day_of_week}-end"}
               name={"days[#{day_of_week}][end_time]"}
               value={day_field(@values, day_of_week, :end_time)}
-              class="input input--time"
+              variant={:compact}
             />
           </div>
         </fieldset>

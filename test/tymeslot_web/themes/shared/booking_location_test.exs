@@ -21,19 +21,19 @@ defmodule TymeslotWeb.Themes.Shared.BookingLocationTest do
   defp offices,
     do: %LocationOption{
       id: "loc-offices",
-      kind: "in_person",
+      kind: :in_person,
       label: "Our offices",
       venue_ids: [1, 2],
       position: 0
     }
 
   defp arranged,
-    do: %LocationOption{id: "loc-arranged", kind: "in_person", label: "In person", position: 1}
+    do: %LocationOption{id: "loc-arranged", kind: :in_person, label: "In person", position: 1}
 
   defp call_me,
     do: %LocationOption{
       id: "loc-call",
-      kind: "phone",
+      kind: :phone,
       label: "Phone call",
       collect_from_guest: true,
       position: 2
@@ -79,13 +79,13 @@ defmodule TymeslotWeb.Themes.Shared.BookingLocationTest do
     # load for it: the one provider or the one venue it names.
     defp admitted_group_locations do
       [
-        {%LocationOption{id: "v", kind: "video", label: "Video", video_integration_ids: [7]},
+        {%LocationOption{id: "v", kind: :video, label: "Video", video_integration_ids: [7]},
          %{"v" => [%{id: 7}]}, %{}},
-        {%LocationOption{id: "o", kind: "in_person", label: "Office", venue_ids: [1]}, %{},
+        {%LocationOption{id: "o", kind: :in_person, label: "Office", venue_ids: [1]}, %{},
          %{"o" => [@berlin]}},
-        {%LocationOption{id: "p", kind: "phone", label: "Phone", details: "+44 20 7946 0000"},
-         %{}, %{}},
-        {%LocationOption{id: "c", kind: "custom", label: "Main hall"}, %{}, %{}}
+        {%LocationOption{id: "p", kind: :phone, label: "Phone", details: "+44 20 7946 0000"}, %{},
+         %{}},
+        {%LocationOption{id: "c", kind: :custom, label: "Main hall"}, %{}, %{}}
       ]
     end
 
@@ -110,6 +110,16 @@ defmodule TymeslotWeb.Themes.Shared.BookingLocationTest do
 
       assert BookingLocation.choice_required?(assigns(%{location_options: [offices()]}))
       assert {:error, :venue_choice} = GroupLocationRule.check([offices()])
+
+      single_phone =
+        assigns(%{
+          location_options: [call_me()],
+          location_venue_choices: %{},
+          selected_location_id: "loc-call"
+        })
+
+      assert BookingLocation.choice_required?(single_phone)
+      assert {:error, :booker_phone} = GroupLocationRule.check([call_me()])
     end
   end
 
@@ -187,7 +197,7 @@ defmodule TymeslotWeb.Themes.Shared.BookingLocationTest do
     defp hq,
       do: %LocationOption{
         id: "loc-hq",
-        kind: "in_person",
+        kind: :in_person,
         label: "Headquarters",
         venue_ids: [2],
         position: 3
@@ -312,6 +322,24 @@ defmodule TymeslotWeb.Themes.Shared.BookingLocationTest do
       assert BookingLocation.kept_location(assigns(to_arrange)).address_to_arrange
       assert BookingLocation.arranged_after_booking?(assigns(to_arrange))
       assert BookingLocation.chosen_display(assigns(to_arrange)) == "Headquarters"
+    end
+
+    test "reads a kept default label in the visitor's language" do
+      kept =
+        rescheduling(%{
+          reschedule_location: %{
+            option_id: "loc-hq",
+            venue_id: nil,
+            location: "In person",
+            address_to_arrange: true
+          },
+          selected_location_id: "loc-hq"
+        })
+
+      Gettext.with_locale(TymeslotWeb.Gettext, "de", fn ->
+        assert BookingLocation.kept_location(assigns(kept)).location == "Vor Ort"
+        assert BookingLocation.chosen_display(assigns(kept)) == "Vor Ort"
+      end)
     end
 
     test "shows no venue chosen on the meeting's location, and yields once the booker picks one" do

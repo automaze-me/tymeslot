@@ -6,24 +6,33 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
   use Gettext, backend: TymeslotWeb.Gettext
   import Ecto.Changeset
   import Tymeslot.ChangesetValidators.BookingLimits, only: [validate_booking_limits: 2]
+  import Tymeslot.ChangesetValidators.SchedulingPolicy, only: [validate_scheduling_policy: 2]
 
   alias Tymeslot.CustomFields.FieldDefinition
-  alias Tymeslot.MeetingPayments.Money
-  alias Tymeslot.MeetingTypes.GroupLocationRule
+  alias Tymeslot.MeetingTypes.EmailVerificationRule
+  alias Tymeslot.MeetingTypes.GroupValidation
+  alias Tymeslot.MeetingTypes.Lengths
   alias Tymeslot.MeetingTypes.LocationOption
+  alias Tymeslot.MeetingTypes.LocationSelection
   alias Tymeslot.MeetingTypes.MeetingTypeAttachment
+  alias Tymeslot.MeetingTypes.PaymentValidation
   alias Tymeslot.MeetingTypes.ReminderValidation
+  alias Tymeslot.MeetingTypes.SeriesSettings
+  alias Tymeslot.MeetingTypes.Slugs
   alias Tymeslot.Validation.Constraints
 
   @type t :: %__MODULE__{
           id: integer() | nil,
           name: String.t() | nil,
           description: String.t() | nil,
+          translations: map(),
           duration_minutes: integer() | nil,
+          extra_lengths_minutes: [integer()] | nil,
           slot_interval_minutes: integer() | nil,
           icon: String.t() | nil,
           is_active: boolean(),
           is_private: boolean(),
+          invitation_only: boolean(),
           slug: String.t() | nil,
           show_as_free: boolean(),
           allow_video: boolean(),
@@ -33,14 +42,28 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
           payment_required: boolean(),
           price_cents: integer() | nil,
           max_participants: integer(),
+          fixed_dates: boolean(),
+          one_off: boolean(),
+          series_mode: :recurring | :flexible | nil,
+          series_frequency: :daily | :weekly | :monthly | nil,
+          series_interval: pos_integer(),
+          series_min_occurrences: pos_integer() | nil,
+          series_max_occurrences: pos_integer() | nil,
+          series_required: boolean(),
           show_seat_availability: boolean(),
           last_spots_threshold: pos_integer() | nil,
+          max_guests_per_booking: pos_integer() | nil,
           requires_approval: boolean(),
+          requires_email_verification: boolean(),
           approval_window_hours: pos_integer() | nil,
           is_archived: boolean(),
           max_bookings_per_day: pos_integer() | nil,
           max_bookings_per_week: pos_integer() | nil,
           max_bookings_per_month: pos_integer() | nil,
+          buffer_before_minutes: non_neg_integer() | nil,
+          buffer_after_minutes: non_neg_integer() | nil,
+          min_advance_hours: non_neg_integer() | nil,
+          advance_booking_days: pos_integer() | nil,
           custom_fields: [FieldDefinition.t()],
           locations: [LocationOption.t()],
           attachments: [MeetingTypeAttachment.t()],
@@ -56,10 +79,16 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
     field(:name, :string)
     field(:description, :string)
     field(:duration_minutes, :integer)
+    # Further lengths the booker may pick instead of `duration_minutes`.
+    # Empty (or NULL, for rows predating the column) means the type offers
+    # its one duration only. See `Tymeslot.MeetingTypes.Lengths`.
+    field(:extra_lengths_minutes, {:array, :integer}, default: [])
     field(:slot_interval_minutes, :integer)
     field(:icon, :string)
     field(:is_active, :boolean, default: true)
     field(:is_private, :boolean, default: false)
+    # Bookable only through a single-use invitation link (`Tymeslot.Invitations`).
+    field(:invitation_only, :boolean, default: false)
     field(:slug, :string)
     field(:show_as_free, :boolean, default: false)
     field(:allow_video, :boolean, default: false)
@@ -70,19 +99,40 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
     field(:payment_required, :boolean, default: false)
     field(:price_cents, :integer)
     field(:max_participants, :integer, default: 1)
+    # See `Tymeslot.MeetingTypes.FixedDates` and `Tymeslot.MeetingTypes.OneOffEvents`.
+    field(:fixed_dates, :boolean, default: false)
+    field(:one_off, :boolean, default: false)
+    # See `Tymeslot.MeetingTypes.SeriesSettings`; nil mode is no series.
+    field(:series_mode, Ecto.Enum, values: [:recurring, :flexible])
+    field(:series_frequency, Ecto.Enum, values: [:daily, :weekly, :monthly])
+    field(:series_interval, :integer, default: 1)
+    field(:series_min_occurrences, :integer)
+    field(:series_max_occurrences, :integer)
+    field(:series_required, :boolean, default: true)
     field(:show_seat_availability, :boolean, default: true)
     field(:last_spots_threshold, :integer)
+    # Guests one booking may bring; nil is the public page's default (`Guests.limit_for/1`).
+    field(:max_guests_per_booking, :integer)
 
     # Bookings on this meeting type are held until the host approves them,
     # rather than confirmed on submission. `approval_window_hours` nil means
     # "use `Constraints.default_approval_window_hours/0`", the same way a nil
     # `availability_schedule_id` means "use the profile default".
     field(:requires_approval, :boolean, default: false)
+    field(:requires_email_verification, :boolean, default: false)
     field(:approval_window_hours, :integer)
     field(:is_archived, :boolean, default: false)
     field(:max_bookings_per_day, :integer)
     field(:max_bookings_per_week, :integer)
     field(:max_bookings_per_month, :integer)
+
+    # Overrides of the scheduling rules the availability schedule sets. Nil
+    # means "use the schedule's value" (`Schedules.config/2` resolves them), so
+    # one schedule can serve meeting types with different buffers or notice.
+    field(:buffer_before_minutes, :integer)
+    field(:buffer_after_minutes, :integer)
+    field(:min_advance_hours, :integer)
+    field(:advance_booking_days, :integer)
 
     belongs_to(:user, Tymeslot.Auth.UserSchema)
     belongs_to(:video_integration, Tymeslot.Integrations.Video.VideoIntegrationSchema)
@@ -102,6 +152,12 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
     # (see `project_video_fields/1`), so the many readers that only ask
     # "does this type do video, and on which integration" keep working.
     embeds_many(:locations, LocationOption, on_replace: :delete)
+
+    # Translations of the name, description, questions and locations, keyed
+    # by path (`Tymeslot.ContentTranslations`): the embeds carry none of their
+    # own. No changeset here casts it, so the form, its autosave and the
+    # question and location editors can never wipe it.
+    field(:translations, :map, default: %{})
 
     timestamps(type: :utc_datetime)
   end
@@ -131,9 +187,15 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
   # Reserved because the URL layer rewrites "<n>min" into "<n>-minutes" for
   # legacy duration links, which would break round-tripping of such a slug.
   @reserved_slug_format ~r/^\d+min$/
-  # Reserved because `/:username/poll/:token` (the public poll voting page) would
-  # otherwise shadow `/:username/poll/book` for a meeting type slugged "poll".
-  @reserved_slugs ~w(poll)
+  # Reserved because a fixed route would shadow the type's address:
+  # `/:username/poll/:token` (the public poll voting page) shadows
+  # `/:username/poll/book`, `/:username/series/:series_uid` (a booking
+  # series' page) `/:username/series/book`, and `/:username/thank-you` (and a page's
+  # `/:username/:page/thank-you`) the type's own page. "book" is free: a
+  # name-derived slug can be "book" anyway, and
+  # `TymeslotWeb.Live.Scheduling.PageAddress` reads a page's
+  # `/:username/:page/book` as its type slugged "book".
+  @reserved_slugs ~w(poll series thank-you)
   @slug_max_length 80
 
   @doc """
@@ -162,10 +224,12 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
       :name,
       :description,
       :duration_minutes,
+      :extra_lengths_minutes,
       :slot_interval_minutes,
       :icon,
       :is_active,
       :is_private,
+      :invitation_only,
       :slug,
       :show_as_free,
       :allow_video,
@@ -180,18 +244,32 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
       :payment_required,
       :price_cents,
       :max_participants,
+      :fixed_dates,
+      :one_off,
+      :series_mode,
+      :series_frequency,
+      :series_interval,
+      :series_min_occurrences,
+      :series_max_occurrences,
+      :series_required,
       :show_seat_availability,
       :last_spots_threshold,
+      :max_guests_per_booking,
       :requires_approval,
+      :requires_email_verification,
       :approval_window_hours,
       :is_archived,
       :max_bookings_per_day,
       :max_bookings_per_week,
-      :max_bookings_per_month
+      :max_bookings_per_month,
+      :buffer_before_minutes,
+      :buffer_after_minutes,
+      :min_advance_hours,
+      :advance_booking_days
     ])
     |> cast_embed(:custom_fields, with: &FieldDefinition.changeset/2)
     |> cast_embed(:attachments, with: &MeetingTypeAttachment.changeset/2)
-    |> cast_embed(:locations, with: &LocationOption.changeset/2)
+    |> cast_embed(:locations, with: &location_changeset/2)
     |> validate_locations()
     |> project_video_fields()
     |> validate_required([:name, :duration_minutes, :user_id])
@@ -199,16 +277,21 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
     |> validate_length(:description, max: Constraints.description_max_length())
     |> validate_numbers()
     |> validate_booking_limits(:meeting_types)
+    |> validate_scheduling_policy(:meeting_types)
     |> validate_inclusion(:icon, @valid_icons,
       message: dgettext_noop("errors", "must be one of the available icons")
     )
     |> normalize_slug()
     |> validate_slug()
+    |> validate_derived_slug()
     |> validate_video_integration()
     |> validate_calendar_destination()
     |> ReminderValidation.validate_changeset()
-    |> validate_payment_fields(opts)
-    |> validate_group_rules()
+    |> PaymentValidation.validate_changeset(opts)
+    |> EmailVerificationRule.validate_changeset()
+    |> GroupValidation.validate_changeset()
+    |> SeriesSettings.validate_changeset()
+    |> check_constraint(:series_mode, name: :meeting_types_series_check)
     |> unique_constraint([:user_id, :name],
       error_key: :name,
       message: dgettext_noop("errors", "You already have a meeting type with this name")
@@ -227,10 +310,12 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
     changeset
     |> validate_number(:duration_minutes, Constraints.duration_minutes_opts())
     |> validate_duration_step()
+    |> Lengths.validate_changeset()
     |> validate_number(:slot_interval_minutes, Constraints.slot_interval_minutes_opts())
     |> validate_number(:sort_order, greater_than_or_equal_to: 0)
     |> validate_number(:max_participants, Constraints.max_participants_opts())
     |> validate_number(:last_spots_threshold, Constraints.last_spots_threshold_opts())
+    |> validate_number(:max_guests_per_booking, Constraints.guests_per_booking_opts())
     |> validate_number(:approval_window_hours, Constraints.approval_window_hours_opts())
   end
 
@@ -254,7 +339,7 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
       when is_integer(venue_id) do
     locations =
       Enum.map(locations, fn
-        %LocationOption{kind: "in_person", venue_ids: ids} = location ->
+        %LocationOption{kind: :in_person, venue_ids: ids} = location ->
           %{location | venue_ids: Enum.reject(ids, &(&1 == venue_id))}
 
         location ->
@@ -264,7 +349,7 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
     changeset = meeting_type |> change() |> put_embed(:locations, locations)
 
     if group?(meeting_type) and left_without_venue?(meeting_type, venue_id),
-      do: add_error(changeset, :locations, group_location_message(:address_after_booking)),
+      do: add_error(changeset, :locations, GroupValidation.venue_required_message()),
       else: changeset
   end
 
@@ -275,7 +360,7 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
   @spec left_without_venue?(t(), integer()) :: boolean()
   def left_without_venue?(%__MODULE__{locations: locations}, venue_id) do
     Enum.any?(locations, fn
-      %LocationOption{kind: "in_person", venue_ids: [^venue_id]} -> true
+      %LocationOption{kind: :in_person, venue_ids: [^venue_id]} -> true
       _location -> false
     end)
   end
@@ -290,12 +375,17 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
   end
 
   @doc """
-  Focused changeset for toggling private visibility, without re-validating
-  unrelated fields (e.g. video integration).
+  Focused changeset for changing a meeting type's visibility (`is_private`
+  and `invitation_only`), without re-validating unrelated fields (e.g. video
+  integration). An invitation-only type must stay one-to-one and cannot be a
+  series; those are the rules checked here.
   """
   @spec visibility_changeset(Ecto.Schema.t(), map()) :: Ecto.Changeset.t()
   def visibility_changeset(meeting_type, attrs) do
-    cast(meeting_type, attrs, [:is_private])
+    meeting_type
+    |> cast(attrs, [:is_private, :invitation_only])
+    |> GroupValidation.validate_invitation_only_not_group()
+    |> SeriesSettings.validate_conflicts()
   end
 
   @doc """
@@ -309,6 +399,7 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
     |> cast(attrs, [:slug])
     |> normalize_slug()
     |> validate_slug()
+    |> validate_derived_slug()
     |> unique_constraint([:user_id, :slug],
       name: :meeting_types_user_id_slug_index,
       message: dgettext_noop("errors", "is already taken")
@@ -354,7 +445,7 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
           String.length(slug) > @slug_max_length ->
             add_error(changeset, :slug, dgettext_noop("errors", "is too long"))
 
-          Regex.match?(@reserved_slug_format, slug) or slug in @reserved_slugs ->
+          reserved_slug?(slug) ->
             add_error(changeset, :slug, "is reserved")
 
           not Regex.match?(@slug_format, slug) ->
@@ -367,6 +458,49 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
           true ->
             changeset
         end
+    end
+  end
+
+  # Without a custom slug, a type's address comes from its name
+  # (`Slugs.effective_slug/1`), so a name such as "Thank you" would give it an
+  # address a fixed route shadows. Checked only when the name or the slug
+  # changes, so a type saved before the rule keeps saving its other settings.
+  # The error goes on the field the organiser changed: the name, or else the
+  # slug they cleared.
+  defp validate_derived_slug(changeset) do
+    name = get_field(changeset, :name)
+    name_changed? = changed?(changeset, :name)
+
+    if get_field(changeset, :slug) == nil and is_binary(name) and
+         (name_changed? or changed?(changeset, :slug)) and
+         reserved_slug?(Slugs.to_slug(%{name: name})) do
+      add_error(
+        changeset,
+        if(name_changed?, do: :name, else: :slug),
+        dgettext_noop(
+          "errors",
+          "would give a reserved booking link; choose another name or set a custom link"
+        ),
+        validation: :reserved
+      )
+    else
+      changeset
+    end
+  end
+
+  defp reserved_slug?(slug),
+    do: Regex.match?(@reserved_slug_format, slug) or slug in @reserved_slugs
+
+  # A location's label is stored with any localised default put back into
+  # English (`LocationSelection.stored_label/2`), so a label the editor showed
+  # in the host's language and posted back untouched is not saved as theirs.
+  defp location_changeset(option, attrs) do
+    changeset = LocationOption.changeset(option, attrs)
+    label = get_field(changeset, :label)
+
+    case LocationSelection.stored_label(get_field(changeset, :kind), label) do
+      ^label -> changeset
+      stored -> put_change(changeset, :label, stored)
     end
   end
 
@@ -404,7 +538,7 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
   defp project_video_fields(%{changes: %{locations: _locations}} = changeset) do
     changeset
     |> get_field(:locations)
-    |> Enum.find(&(&1.kind == "video"))
+    |> Enum.find(&(&1.kind == :video))
     |> apply_video_projection(changeset)
   end
 
@@ -462,147 +596,6 @@ defmodule Tymeslot.MeetingTypes.MeetingTypeSchema do
         changeset
     end
   end
-
-  defp validate_payment_fields(changeset, opts) do
-    changeset = validate_price_settable(changeset, opts)
-
-    if get_field(changeset, :payment_required) do
-      changeset
-      |> validate_required([:price_cents])
-      |> validate_currency_minimum(opts)
-    else
-      changeset
-    end
-  end
-
-  # Asked when the host asks for payment or sets a price, not every time they
-  # touch a meeting type that already has one. A paid type keeps its price
-  # while it cannot be edited (Stripe disconnected, or an account in a legacy
-  # currency that checkout still charges), so that it resumes as it was (see
-  # `Tymeslot.MeetingTypes.FormMapper.build_attrs/3`); reading the stored
-  # `true` with `get_field` would then fail every unrelated save, on a field
-  # the form cannot render in that state. Turning payment off, which clears
-  # the price, stays open.
-  defp validate_price_settable(changeset, opts) do
-    cond do
-      Keyword.get(opts, :price_settable, false) ->
-        changeset
-
-      not price_edit?(changeset) ->
-        changeset
-
-      Keyword.get(opts, :host_charges_enabled, false) ->
-        add_error(
-          changeset,
-          :payment_required,
-          dgettext_noop("errors", "Prices cannot be set in your Stripe account's currency")
-        )
-
-      true ->
-        add_error(
-          changeset,
-          :payment_required,
-          dgettext_noop("errors", "Stripe must be connected")
-        )
-    end
-  end
-
-  defp price_edit?(changeset) do
-    get_change(changeset, :payment_required) == true or
-      (changed?(changeset, :price_cents) and not is_nil(get_field(changeset, :price_cents)))
-  end
-
-  defp validate_currency_minimum(changeset, opts) do
-    minimum = Keyword.get(opts, :currency_minimum_cents, 50)
-    currency = Keyword.get(opts, :currency, "usd")
-
-    validate_number(changeset, :price_cents,
-      greater_than_or_equal_to: minimum,
-      message:
-        dgettext("errors", "must be at least %{minimum}",
-          minimum: Money.format(minimum, currency)
-        )
-    )
-  end
-
-  # What a group type (more than one participant per slot) cannot also be.
-  # Everyone in a group slot shares one meeting row, so nothing about that
-  # row may be decided per booker:
-  #
-  #   * payment: per-seat payment is out of scope;
-  #   * approval: the approval flow answers one booker's request for a whole
-  #     meeting, and a shared slot has no single booker to answer;
-  #   * the location: see `GroupLocationRule`.
-  #
-  # Read with `get_field/2` so a change to either side (the limit, or the
-  # other setting) is caught.
-  #
-  # The messages are msgids of the `errors` domain, registered here with
-  # `dgettext_noop/2` and translated where the form shows them, like Ecto's
-  # own validator messages (`TymeslotWeb.Gettext.EctoErrorMsgids`).
-  defp validate_group_rules(changeset) do
-    if group_limit?(get_field(changeset, :max_participants)) do
-      changeset
-      |> refuse_for_group(
-        :payment_required,
-        dgettext_noop("errors", "group bookings cannot require payment")
-      )
-      |> refuse_for_group(
-        :requires_approval,
-        dgettext_noop("errors", "group bookings cannot require approval")
-      )
-      |> validate_group_location()
-    else
-      changeset
-    end
-  end
-
-  defp group_limit?(max), do: is_integer(max) and max > 1
-
-  defp refuse_for_group(changeset, field, message) do
-    if get_field(changeset, field) == true,
-      do: add_error(changeset, :max_participants, message),
-      else: changeset
-  end
-
-  # The effective options, including the single fallback option a type with
-  # no stored list offers, so a group type cannot slip through on the
-  # "address arranged after booking" fallback.
-  defp validate_group_location(changeset) do
-    offered = %{
-      locations: get_field(changeset, :locations),
-      allow_video: get_field(changeset, :allow_video),
-      video_integration_id: get_field(changeset, :video_integration_id)
-    }
-
-    case GroupLocationRule.check_meeting_type(offered) do
-      :ok -> changeset
-      {:error, reason} -> add_error(changeset, :locations, group_location_message(reason))
-    end
-  end
-
-  defp group_location_message(:not_single_location),
-    do: dgettext_noop("errors", "a group meeting type must offer exactly one location")
-
-  defp group_location_message(:provider_choice),
-    do: dgettext_noop("errors", "a group meeting type's video call must use exactly one provider")
-
-  defp group_location_message(:venue_choice),
-    do:
-      dgettext_noop(
-        "errors",
-        "a group meeting type's in-person location must name exactly one venue"
-      )
-
-  defp group_location_message(:address_after_booking),
-    do: dgettext_noop("errors", "a group meeting type's in-person location must name a venue")
-
-  defp group_location_message(:booker_phone),
-    do:
-      dgettext_noop(
-        "errors",
-        "a group meeting type cannot ask each booker for their phone number"
-      )
 
   @doc """
   True when the meeting type accepts more than one participant per slot.

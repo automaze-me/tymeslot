@@ -6,13 +6,13 @@ defmodule Tymeslot.CalendarGrid.QueuedWrite do
   process drives the queue.
 
   A write is a map with a `:ref` and a `:kind`: `:update` carries `:changes`
-  and `:opts` for `Tymeslot.CalendarGrid.update_event/4`, `:video` a
-  `:video_integration_id` for `Tymeslot.CalendarGrid.change_event_video/3`.
+  and `:opts` for `Tymeslot.CalendarGrid.Changes.update_event/4`, `:video` a
+  `:video_integration_id` for `Tymeslot.CalendarGrid.Changes.change_event_video/3`.
   """
 
   require Logger
 
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.CalendarGrid.WriteQueue
   alias Tymeslot.Infrastructure.Logging.LogFormat
 
@@ -77,14 +77,14 @@ defmodule Tymeslot.CalendarGrid.QueuedWrite do
   def crash_result(%{kind: :video, ref: ref}, event), do: video_failure(ref, event, :crashed)
 
   defp do_perform(user_id, %{kind: :update, ref: ref} = write, event) do
-    case CalendarGrid.update_event(user_id, event, write.changes, write.opts) do
+    case Changes.update_event(user_id, event, write.changes, write.opts) do
       {:ok, updated} -> {:ok, write: ref, updated_event: updated}
       {:error, %{reason: reason, retry: retry}} -> update_failure(ref, event, reason, retry)
     end
   end
 
   defp do_perform(user_id, %{kind: :video, ref: ref, video_integration_id: video_id}, event) do
-    case CalendarGrid.change_event_video(user_id, event, video_id) do
+    case Changes.change_event_video(user_id, event, video_id) do
       {:ok, :unchanged} ->
         {:unchanged, write: ref}
 
@@ -95,7 +95,7 @@ defmodule Tymeslot.CalendarGrid.QueuedWrite do
         {:ok,
          write: ref,
          original_event: event,
-         updated_event: CalendarGrid.changed_event(user_id, event, video_id, url)}
+         updated_event: Changes.changed_event(user_id, event, video_id, url)}
 
       {:error, reason} ->
         video_failure(ref, event, reason)
@@ -124,6 +124,25 @@ defmodule Tymeslot.CalendarGrid.QueuedWrite do
     do: Keyword.get(opts, :recurrence_scope) in [:following, :all]
 
   def series_wide_success?(_write, _outcome), do: false
+
+  @doc """
+  What the driver must do about the event's attendees once `write`, made
+  onto `before`, has answered `outcome`: `{:membership_changed, ...}` (see
+  `WriteQueue`), or nil for nothing.
+
+  An edit saved to sync later is told about as an accepted one is, from the
+  event as the replay will leave it; `AttendeeNotifications` holds the
+  emails until the replay has reached the calendar.
+  """
+  @spec attendee_effect(WriteQueue.write(), map(), WriteQueue.outcome()) ::
+          WriteQueue.effect() | nil
+  def attendee_effect(%{kind: :update, notify: :membership}, before, {:ok, updated}),
+    do: {:membership_changed, before, updated}
+
+  def attendee_effect(%{kind: :update, notify: :membership} = write, before, :queued),
+    do: {:membership_changed, before, applied(before, write)}
+
+  def attendee_effect(_write, _before, _outcome), do: nil
 
   @doc "`event` with the change `write` makes to it."
   @spec applied(map(), WriteQueue.write()) :: map()

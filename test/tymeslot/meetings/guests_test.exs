@@ -7,20 +7,23 @@ defmodule Tymeslot.Meetings.GuestsTest do
   alias Tymeslot.Meetings.GuestQueries
   alias Tymeslot.Meetings.Guests
   alias Tymeslot.Meetings.ParticipantQueries
+  alias Tymeslot.MeetingTypes.MeetingTypeSchema
   alias Tymeslot.Workers.EmailWorker
 
-  describe "sanitize_emails/2" do
+  describe "sanitize_emails/3" do
     test "trims, downcases and de-duplicates" do
       assert Guests.sanitize_emails(
                ["  Alice@Example.com ", "alice@example.com", "bob@example.com"],
-               "host@example.com"
+               "host@example.com",
+               10
              ) == ["alice@example.com", "bob@example.com"]
     end
 
     test "drops blanks and invalid addresses" do
       assert Guests.sanitize_emails(
                ["", "  ", "not-an-email", "ok@example.com"],
-               "host@example.com"
+               "host@example.com",
+               10
              ) ==
                ["ok@example.com"]
     end
@@ -28,20 +31,49 @@ defmodule Tymeslot.Meetings.GuestsTest do
     test "excludes the primary attendee's own email (case-insensitively)" do
       assert Guests.sanitize_emails(
                ["Primary@Example.com", "guest@example.com"],
-               "primary@example.com"
+               "primary@example.com",
+               10
              ) ==
                ["guest@example.com"]
     end
 
-    test "caps the list at max_guests" do
-      emails = for n <- 1..(Guests.max_guests() + 5), do: "guest#{n}@example.com"
-      result = Guests.sanitize_emails(emails, "host@example.com")
+    test "caps the list at the limit it is given, keeping the earliest" do
+      emails = for n <- 1..5, do: "guest#{n}@example.com"
 
-      assert length(result) == Guests.max_guests()
+      assert Guests.sanitize_emails(emails, "host@example.com", 2) ==
+               ["guest1@example.com", "guest2@example.com"]
     end
 
     test "tolerates non-list input" do
-      assert Guests.sanitize_emails(nil, "host@example.com") == []
+      assert Guests.sanitize_emails(nil, "host@example.com", 10) == []
+    end
+  end
+
+  describe "limit_for/1" do
+    test "is the meeting type's own limit, or the public page's default without it" do
+      assert Guests.limit_for(%{max_guests_per_booking: 2}) == 2
+      assert Guests.limit_for(%{max_guests_per_booking: nil}) == Guests.default_booking_limit()
+      assert Guests.limit_for(nil) == Guests.default_booking_limit()
+      assert Guests.limit_for(%{max_guests_per_booking: 50}) == Guests.max_guests()
+    end
+
+    test "keeps the public default below the overall limit, which a type may raise it to" do
+      assert Guests.default_booking_limit() < Guests.max_guests()
+
+      assert Guests.limit_for(%{max_guests_per_booking: Guests.max_guests()}) ==
+               Guests.max_guests()
+    end
+
+    test "is refused outside its range by the meeting type" do
+      for limit <- [0, Guests.max_guests() + 1] do
+        changeset =
+          MeetingTypeSchema.changeset(
+            %MeetingTypeSchema{},
+            %{name: "Talk", duration_minutes: 30, user_id: 1, max_guests_per_booking: limit}
+          )
+
+        assert changeset.errors[:max_guests_per_booking]
+      end
     end
   end
 
@@ -52,7 +84,7 @@ defmodule Tymeslot.Meetings.GuestsTest do
       {:ok, guests} = Guests.create_for_meeting(meeting.id, ["a@example.com", "b@example.com"])
 
       assert length(guests) == 2
-      assert Enum.all?(guests, &(&1.status == "pending"))
+      assert Enum.all?(guests, &(&1.status == :pending))
       assert Enum.all?(guests, &(byte_size(&1.rsvp_token) > 0))
 
       stored = GuestQueries.list_for_meeting(meeting.id)
@@ -82,9 +114,9 @@ defmodule Tymeslot.Meetings.GuestsTest do
 
   describe "valid_email?/1" do
     # The forms that collect guest addresses ask this, so it has to agree with
-    # what `sanitize_emails/2` keeps: an address the form accepted and the
+    # what `sanitize_emails/3` keeps: an address the form accepted and the
     # booking then dropped would vanish without a word.
-    test "agrees with sanitize_emails/2 on every address" do
+    test "agrees with sanitize_emails/3 on every address" do
       candidates = [
         "ok@example.com",
         "not-an-email",
@@ -95,7 +127,7 @@ defmodule Tymeslot.Meetings.GuestsTest do
         "someone@example.con"
       ]
 
-      kept = Guests.sanitize_emails(candidates, nil)
+      kept = Guests.sanitize_emails(candidates, nil, length(candidates))
 
       assert Enum.filter(candidates, &Guests.valid_email?/1) == kept
       assert "ok@example.com" in kept
@@ -170,7 +202,7 @@ defmodule Tymeslot.Meetings.GuestsTest do
                %{
                  id: guest_id,
                  email: "colleague@example.com",
-                 status: "pending",
+                 status: :pending,
                  invited_by: :organizer
                }
              ] = added
@@ -203,9 +235,9 @@ defmodule Tymeslot.Meetings.GuestsTest do
     end
 
     for {label, attrs} <- [
-          {"cancelled", %{status: "cancelled"}},
-          {"awaiting approval", %{status: "awaiting_approval"}},
-          {"being rescheduled", %{status: "reschedule_requested"}}
+          {"cancelled", %{status: :cancelled}},
+          {"awaiting approval", %{status: :awaiting_approval}},
+          {"being rescheduled", %{status: :reschedule_requested}}
         ] do
       test "refuses a meeting that is #{label}", %{host: host} do
         # A different slot from the setup's meeting, which would otherwise
@@ -350,18 +382,18 @@ defmodule Tymeslot.Meetings.GuestsTest do
     end
 
     test "accepts via token and stamps responded_at", %{guest: guest} do
-      assert {:ok, updated} = Guests.record_rsvp(guest.rsvp_token, "accepted")
-      assert updated.status == "accepted"
+      assert {:ok, updated} = Guests.record_rsvp(guest.rsvp_token, :accepted)
+      assert updated.status == :accepted
       assert %DateTime{} = updated.responded_at
     end
 
     test "declines via token", %{guest: guest} do
-      assert {:ok, updated} = Guests.record_rsvp(guest.rsvp_token, "declined")
-      assert updated.status == "declined"
+      assert {:ok, updated} = Guests.record_rsvp(guest.rsvp_token, :declined)
+      assert updated.status == :declined
     end
 
     test "rejects an unknown token" do
-      assert {:error, :not_found} = Guests.record_rsvp("nope", "accepted")
+      assert {:error, :not_found} = Guests.record_rsvp("nope", :accepted)
     end
 
     test "rejects an invalid response", %{guest: guest} do
@@ -369,12 +401,12 @@ defmodule Tymeslot.Meetings.GuestsTest do
     end
 
     for status <-
-          ~w(cancelled expired completed awaiting_payment awaiting_approval reschedule_requested) do
+          ~w(cancelled expired completed awaiting_payment awaiting_approval reschedule_requested)a do
       test "refuses a #{status} meeting and leaves the guest pending" do
         guest = guest_for(status: unquote(status))
 
-        assert {:error, :meeting_closed} = Guests.record_rsvp(guest.rsvp_token, "accepted")
-        assert {:ok, %{status: "pending"}} = GuestQueries.get_by_token(guest.rsvp_token)
+        assert {:error, :meeting_closed} = Guests.record_rsvp(guest.rsvp_token, :accepted)
+        assert {:ok, %{status: :pending}} = GuestQueries.get_by_token(guest.rsvp_token)
       end
     end
 
@@ -382,15 +414,15 @@ defmodule Tymeslot.Meetings.GuestsTest do
       # The time the guest would be answering for no longer holds.
       guest = guest_for(reschedule_requested_at: DateTime.utc_now(:second))
 
-      assert {:error, :meeting_closed} = Guests.record_rsvp(guest.rsvp_token, "accepted")
-      assert {:ok, %{status: "pending"}} = GuestQueries.get_by_token(guest.rsvp_token)
+      assert {:error, :meeting_closed} = Guests.record_rsvp(guest.rsvp_token, :accepted)
+      assert {:ok, %{status: :pending}} = GuestQueries.get_by_token(guest.rsvp_token)
     end
 
     test "refuses a meeting that has already started" do
       guest = guest_for(started_meeting_attrs())
 
-      assert {:error, :meeting_closed} = Guests.record_rsvp(guest.rsvp_token, "declined")
-      assert {:ok, %{status: "pending"}} = GuestQueries.get_by_token(guest.rsvp_token)
+      assert {:error, :meeting_closed} = Guests.record_rsvp(guest.rsvp_token, :declined)
+      assert {:ok, %{status: :pending}} = GuestQueries.get_by_token(guest.rsvp_token)
     end
 
     test "notifies the organiser's subscribers" do
@@ -399,7 +431,7 @@ defmodule Tymeslot.Meetings.GuestsTest do
       {:ok, [guest]} = Guests.create_for_meeting(meeting.id, ["guest@example.com"])
       :ok = Guests.subscribe_to_rsvp_updates(user.id)
 
-      {:ok, _guest} = Guests.record_rsvp(guest.rsvp_token, "accepted")
+      {:ok, _guest} = Guests.record_rsvp(guest.rsvp_token, :accepted)
 
       meeting_id = meeting.id
       assert_receive {:guest_rsvp_updated, ^meeting_id}
@@ -407,10 +439,10 @@ defmodule Tymeslot.Meetings.GuestsTest do
 
     test "does not notify on a refused response" do
       user = insert(:user)
-      guest = guest_for(organizer_user: user, status: "cancelled")
+      guest = guest_for(organizer_user: user, status: :cancelled)
       :ok = Guests.subscribe_to_rsvp_updates(user.id)
 
-      {:error, :meeting_closed} = Guests.record_rsvp(guest.rsvp_token, "accepted")
+      {:error, :meeting_closed} = Guests.record_rsvp(guest.rsvp_token, :accepted)
 
       refute_receive {:guest_rsvp_updated, _meeting_id}
     end
@@ -431,7 +463,7 @@ defmodule Tymeslot.Meetings.GuestsTest do
     end
 
     test "rejects a cancelled meeting" do
-      guest = guest_for(status: "cancelled")
+      guest = guest_for(status: :cancelled)
 
       assert {:error, :meeting_closed} = Guests.get_open_invitation(guest.rsvp_token)
     end
@@ -459,7 +491,7 @@ defmodule Tymeslot.Meetings.GuestsTest do
       meeting = insert(:cancelled_meeting)
       {:ok, [guest]} = Guests.create_for_meeting(meeting.id, ["guest@example.com"])
 
-      assert {:error, :meeting_closed} = Guests.record_rsvp(guest.rsvp_token, "accepted")
+      assert {:error, :meeting_closed} = Guests.record_rsvp(guest.rsvp_token, :accepted)
     end
 
     test "rejects an RSVP for a guest whose owning participant has cancelled their seat" do
@@ -479,7 +511,7 @@ defmodule Tymeslot.Meetings.GuestsTest do
 
       {:ok, _cancelled} = ParticipantQueries.cancel(participant)
 
-      assert {:error, :not_found} = Guests.record_rsvp(guest.rsvp_token, "accepted")
+      assert {:error, :not_found} = Guests.record_rsvp(guest.rsvp_token, :accepted)
     end
 
     test "accepts an RSVP for a guest whose owning participant is still live" do
@@ -497,8 +529,8 @@ defmodule Tymeslot.Meetings.GuestsTest do
       {:ok, [guest]} =
         Guests.create_for_participant(meeting.id, participant.id, ["guest@example.com"])
 
-      assert {:ok, updated} = Guests.record_rsvp(guest.rsvp_token, "accepted")
-      assert updated.status == "accepted"
+      assert {:ok, updated} = Guests.record_rsvp(guest.rsvp_token, :accepted)
+      assert updated.status == :accepted
     end
   end
 
@@ -506,8 +538,8 @@ defmodule Tymeslot.Meetings.GuestsTest do
     test "aggregates RSVP counts" do
       meeting = insert(:meeting)
       {:ok, [g1, g2, _g3]} = Guests.create_for_meeting(meeting.id, ~w(a@x.com b@x.com c@x.com))
-      {:ok, _accepted} = Guests.record_rsvp(g1.rsvp_token, "accepted")
-      {:ok, _declined} = Guests.record_rsvp(g2.rsvp_token, "declined")
+      {:ok, _accepted} = Guests.record_rsvp(g1.rsvp_token, :accepted)
+      {:ok, _declined} = Guests.record_rsvp(g2.rsvp_token, :declined)
 
       summary = Guests.summarize(GuestQueries.list_for_meeting(meeting.id))
 

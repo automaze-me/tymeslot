@@ -2,11 +2,16 @@ defmodule Tymeslot.Integrations.Calendar.Google.ApiStatus do
   @moduledoc """
   The statuses Google Calendar answers differently from the shared response
   envelope (`Shared.ApiResponse`): a 403 carrying its classification in
-  `error.errors[].reason`, and a 410 marking a sync token the caller must
-  discard. `Google.CalendarAPI` hands every response through `classify/1`.
+  `error.errors[].reason`, a 400 refusing an event's conference, and a 410
+  marking a sync token the caller must discard. `Google.CalendarAPI` hands
+  every response through `classify/1`.
+
+  A 403 that is neither throttling nor an authorisation failure, such as a
+  write to a calendar the account may only read, is `:refused`, as any other
+  4xx refusal is in the shared envelope.
   """
 
-  alias Tymeslot.Integrations.Calendar.Shared.ApiResponse
+  alias Tymeslot.Integrations.Shared.ApiResponse
 
   @doc """
   The error a Google response stands for, or `:default` when the shared
@@ -19,11 +24,33 @@ defmodule Tymeslot.Integrations.Calendar.Google.ApiStatus do
     end)
   end
 
+  # Google decides per calendar which conferences an event may carry, and
+  # refuses a write asking for one it does not allow with a plain 400 ("Invalid
+  # conference type value."), worded only in its message. It is told apart
+  # from any other 400 because the event itself can still be written, without
+  # the conference; every other 400 is left to the shared envelope.
+  def classify({:ok, %Req.Response{status: 400, body: body}}) when is_binary(body) do
+    with {:ok, %{"error" => %{} = error}} <- Jason.decode(body),
+         message when is_binary(message) <- conference_refusal(error) do
+      {:error, :conference_refused, message}
+    else
+      _other -> :default
+    end
+  end
+
   def classify({:ok, %Req.Response{status: 410}}) do
     {:error, :gone, "Resource no longer available"}
   end
 
   def classify(_response), do: :default
+
+  defp conference_refusal(error) do
+    details = for %{"message" => message} <- List.wrap(error["errors"]), do: message
+
+    Enum.find([error["message"] | details], fn message ->
+      is_binary(message) and String.contains?(String.downcase(message), "conference")
+    end)
+  end
 
   defp classify_403(error_msg, reasons) do
     reason_strings =
@@ -35,16 +62,22 @@ defmodule Tymeslot.Integrations.Calendar.Google.ApiStatus do
       "notacalendaruser" in reason_strings -> {:error, :not_a_calendar_user, error_msg}
       rate_limited?(error_msg, reason_strings) -> {:error, :rate_limited, error_msg}
       unauthorized_forbidden?(error_msg, reason_strings) -> {:error, :unauthorized, error_msg}
-      true -> {:error, :network_error, error_msg}
+      true -> {:error, :refused, error_msg}
     end
   end
+
+  # Google's throttling and quota reasons (`rateLimitExceeded`,
+  # `userRateLimitExceeded`, `quotaExceeded`, `dailyLimitExceeded`) and the
+  # messages it sends with them ("Calendar usage limits exceeded.", "Daily
+  # Limit Exceeded") all clear once the window passes, so they are retried.
+  @rate_limit_reason_fragments ["ratelimit", "quotaexceeded", "limitexceeded", "usagelimits"]
+  @rate_limit_message_fragments ["quota", "rate limit", "usage limits", "limit exceeded"]
 
   defp rate_limited?(error_msg, reason_strings) do
     msg = String.downcase(error_msg)
 
-    Enum.any?(reason_strings, &String.contains?(&1, "ratelimit")) or
-      String.contains?(msg, "quota") or
-      String.contains?(msg, "rate")
+    Enum.any?(reason_strings, &String.contains?(&1, @rate_limit_reason_fragments)) or
+      String.contains?(msg, @rate_limit_message_fragments)
   end
 
   defp unauthorized_forbidden?(error_msg, reason_strings) do

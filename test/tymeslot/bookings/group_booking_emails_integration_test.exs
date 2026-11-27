@@ -205,6 +205,7 @@ defmodule Tymeslot.Bookings.GroupBookingEmailsIntegrationTest do
     assert :ok =
              perform_job(EmailWorker, %{
                "action" => "send_reminder_emails",
+               "relevant_until" => nil,
                "meeting_id" => meeting.id,
                "reminder_value" => 30,
                "reminder_unit" => "minutes"
@@ -242,6 +243,7 @@ defmodule Tymeslot.Bookings.GroupBookingEmailsIntegrationTest do
     assert :ok =
              perform_job(EmailWorker, %{
                "action" => "send_seat_reminder",
+               "relevant_until" => nil,
                "meeting_id" => meeting.id,
                "participant_id" => first_id,
                "reminder_value" => 30,
@@ -258,6 +260,7 @@ defmodule Tymeslot.Bookings.GroupBookingEmailsIntegrationTest do
     assert :ok =
              perform_job(EmailWorker, %{
                "action" => "send_seat_reminder",
+               "relevant_until" => nil,
                "meeting_id" => meeting.id,
                "participant_id" => second_id,
                "reminder_value" => 30,
@@ -370,7 +373,7 @@ defmodule Tymeslot.Bookings.GroupBookingEmailsIntegrationTest do
     first = Enum.find(ParticipantQueries.list_live_for_meeting(meeting.id), & &1)
 
     assert {:ok, _cancelled} =
-             MeetingQueries.update_meeting_status(meeting, %{status: "cancelled"})
+             MeetingQueries.update_meeting_status(meeting, %{status: :cancelled})
 
     assert {:discard, _reason} =
              GroupMeetingEmails.handle_seat_reminder_emails(%{
@@ -434,7 +437,7 @@ defmodule Tymeslot.Bookings.GroupBookingEmailsIntegrationTest do
     first_id = participant_id!(meeting.id, "first@example.com")
 
     assert {:ok, _cancelled} =
-             MeetingQueries.update_meeting_status(meeting, %{status: "cancelled"})
+             MeetingQueries.update_meeting_status(meeting, %{status: :cancelled})
 
     expect(EmailServiceMock, :send_cancellation_email_to_attendee, fn _email, _details ->
       {:error, :circuit_open}

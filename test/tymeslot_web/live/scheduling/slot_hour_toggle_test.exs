@@ -241,10 +241,13 @@ defmodule TymeslotWeb.Live.Scheduling.SlotHourToggleTest do
     {:ok, view, _html} = live(conn, "/#{profile.username}?timezone=#{timezone}")
 
     view |> element("button[data-testid='duration-option']") |> render_click()
-    view |> element("button[data-testid='next-step']") |> render_click()
 
     today = timezone |> DateTime.now!() |> DateTime.to_date()
     target = Date.add(today, 1)
+
+    # The grid moves itself to the first bookable day once availability
+    # arrives, so the month is only read after the page has landed.
+    wait_until(fn -> has_element?(view, "button.calendar-day--selected") end)
 
     BookingTestHelpers.show_month(view, target)
 

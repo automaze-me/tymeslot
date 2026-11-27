@@ -1,6 +1,6 @@
 defmodule Tymeslot.CalendarGrid.EventEditRecurringTest do
   @moduledoc """
-  `CalendarGrid.update_event/4` against an event that belongs to a repeating
+  `Changes.update_event/4` against an event that belongs to a repeating
   series on the CalDAV family.
 
   The sync never stores such a series' master: it expands it into one cached
@@ -26,8 +26,9 @@ defmodule Tymeslot.CalendarGrid.EventEditRecurringTest do
   @moduletag :integration
 
   import Mox
+  import Tymeslot.Test.CalendarGridHelpers
 
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
 
   setup :verify_on_exit!
@@ -44,6 +45,18 @@ defmodule Tymeslot.CalendarGrid.EventEditRecurringTest do
     %{user: user, caldav: caldav}
   end
 
+  @weekly_sync %{
+    summary: "Weekly sync",
+    provider: "caldav",
+    provider_calendar_id: "team-calendar",
+    provider_event_id: "/cal/weekly-sync.ics",
+    start_at: ~U[2026-06-01 09:00:00.000000Z],
+    end_at: ~U[2026-06-01 10:00:00.000000Z],
+    colour: "tomato",
+    etag: "\"etag-1\"",
+    raw_ical: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"
+  }
+
   describe "an occurrence of a CalDAV series" do
     test "a rename is addressed to the occurrence, with only the change", %{
       user: user,
@@ -52,7 +65,7 @@ defmodule Tymeslot.CalendarGrid.EventEditRecurringTest do
       event = insert_occurrence(caldav, %{})
       expect_provider_update({:ok, %{document: "NEW DOCUMENT"}})
 
-      assert {:ok, _updated} = CalendarGrid.update_event(user.id, event, %{summary: "Renamed"})
+      assert {:ok, _updated} = Changes.update_event(user.id, event, %{summary: "Renamed"})
 
       assert_received {:provider_update, uid, payload}
       assert uid == event.uid
@@ -81,7 +94,7 @@ defmodule Tymeslot.CalendarGrid.EventEditRecurringTest do
       expect_provider_update({:ok, %{document: "NEW DOCUMENT"}})
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, event, %{
+               Changes.update_event(user.id, event, %{
                  start_at: ~U[2026-06-01 11:00:00Z],
                  end_at: ~U[2026-06-01 12:00:00Z]
                })
@@ -107,7 +120,7 @@ defmodule Tymeslot.CalendarGrid.EventEditRecurringTest do
 
       expect_provider_update({:ok, %{document: "NEW DOCUMENT"}})
 
-      assert {:ok, _updated} = CalendarGrid.update_event(user.id, event, %{colour: "grape"})
+      assert {:ok, _updated} = Changes.update_event(user.id, event, %{colour: "grape"})
 
       assert_received {:provider_update, _uid, %{occurrence: occurrence}}
       assert occurrence.key == "20260615T110000"
@@ -124,7 +137,7 @@ defmodule Tymeslot.CalendarGrid.EventEditRecurringTest do
       # What a LiveView holds mid-drag, or what a caller outside the grid
       # could construct: the repeat rule edited away.
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, %{event | recurrence_rule: nil}, %{
+               Changes.update_event(user.id, %{event | recurrence_rule: nil}, %{
                  summary: "Renamed"
                })
 
@@ -151,7 +164,7 @@ defmodule Tymeslot.CalendarGrid.EventEditRecurringTest do
         event = insert_occurrence(caldav, %{})
 
         assert {:error, %{reason: unquote(reason), retry: :not_queued}} =
-                 CalendarGrid.update_event(user.id, event, unquote(changes))
+                 Changes.update_event(user.id, event, unquote(changes))
 
         {:ok, row} = ProviderCalendarEventQueries.get_by_uid(caldav.id, event.uid)
         assert {row.all_day, row.recurrence_rule} == {false, @rrule}
@@ -163,7 +176,7 @@ defmodule Tymeslot.CalendarGrid.EventEditRecurringTest do
       event = insert_occurrence(caldav, %{provider_metadata: %{}})
 
       assert {:error, %{reason: :unaddressable_occurrence, retry: :not_queued}} =
-               CalendarGrid.update_event(user.id, event, %{summary: "Renamed"})
+               Changes.update_event(user.id, event, %{summary: "Renamed"})
     end
 
     test "a failed write is not queued and leaves the row as it was", %{
@@ -174,7 +187,7 @@ defmodule Tymeslot.CalendarGrid.EventEditRecurringTest do
       expect_provider_update({:error, :network_error})
 
       assert {:error, %{reason: :network_error, retry: :not_queued}} =
-               CalendarGrid.update_event(user.id, event, %{summary: "Renamed"})
+               Changes.update_event(user.id, event, %{summary: "Renamed"})
 
       {:ok, row} = ProviderCalendarEventQueries.get_by_uid(caldav.id, event.uid)
       assert {row.summary, row.sync_state} == {"Weekly sync", "synced"}
@@ -186,10 +199,10 @@ defmodule Tymeslot.CalendarGrid.EventEditRecurringTest do
       user: user,
       caldav: caldav
     } do
-      event = insert_event(caldav, %{})
+      event = insert_event(caldav, @weekly_sync, %{})
       expect_provider_update()
 
-      assert {:ok, _updated} = CalendarGrid.update_event(user.id, event, %{summary: "Renamed"})
+      assert {:ok, _updated} = Changes.update_event(user.id, event, %{summary: "Renamed"})
 
       {:ok, row} = ProviderCalendarEventQueries.get_by_uid(caldav.id, event.uid)
       assert row.summary == "Renamed"
@@ -199,7 +212,7 @@ defmodule Tymeslot.CalendarGrid.EventEditRecurringTest do
       google = insert(:calendar_integration, user: user, provider: "google")
 
       event =
-        insert_event(google, %{
+        insert_event(google, @weekly_sync, %{
           provider: "google",
           provider_calendar_id: "primary",
           recurrence_rule: @rrule,
@@ -209,7 +222,7 @@ defmodule Tymeslot.CalendarGrid.EventEditRecurringTest do
       expect_provider_update()
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, event, %{
+               Changes.update_event(user.id, event, %{
                  start_at: ~U[2026-06-01 11:00:00Z],
                  end_at: ~U[2026-06-01 12:00:00Z]
                })
@@ -219,30 +232,11 @@ defmodule Tymeslot.CalendarGrid.EventEditRecurringTest do
     end
   end
 
-  defp insert_event(integration, attrs) do
-    defaults = %{
-      calendar_integration: integration,
-      uid: "event-#{System.unique_integer([:positive])}",
-      summary: "Weekly sync",
-      provider: "caldav",
-      provider_calendar_id: "team-calendar",
-      provider_event_id: "/cal/weekly-sync.ics",
-      start_at: ~U[2026-06-01 09:00:00.000000Z],
-      end_at: ~U[2026-06-01 10:00:00.000000Z],
-      all_day: false,
-      colour: "tomato",
-      etag: "\"etag-1\"",
-      raw_ical: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
-      sync_state: "synced"
-    }
-
-    insert(:provider_calendar_event, Map.merge(defaults, attrs))
-  end
-
   # An expanded occurrence of a Berlin series: 11:00 local on 1 June.
   defp insert_occurrence(integration, attrs) do
     insert_event(
       integration,
+      @weekly_sync,
       Map.merge(
         %{
           uid: "weekly-sync_20260601T110000",

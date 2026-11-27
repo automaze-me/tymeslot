@@ -93,7 +93,8 @@ defmodule TymeslotWeb.Dashboard.MeetingSettingsTest do
   # ===========================================================================
 
   describe "Edit form tabs" do
-    setup %{conn: conn, user: user} do
+    setup %{conn: conn, user: user, profile: profile} do
+      Repo.update!(Changeset.change(profile, username: "tabhost"))
       meeting_type = insert(:meeting_type, user: user, name: "Tabbed Type", duration_minutes: 30)
 
       {:ok, view, _html} = live(conn, ~p"/dashboard/meeting-settings")
@@ -284,7 +285,7 @@ defmodule TymeslotWeb.Dashboard.MeetingSettingsTest do
       |> render_change(%{"reminder" => %{"value" => "400"}})
 
       view
-      |> element(~s|select[name="reminder[unit]"]|)
+      |> element(~s|input[type=hidden][name="reminder[unit]"]|)
       |> render_change(%{"reminder" => %{"unit" => "days"}})
 
       html = view |> element("button[phx-click='add_reminder']") |> render_click()
@@ -351,21 +352,16 @@ defmodule TymeslotWeb.Dashboard.MeetingSettingsTest do
       view |> element("#meeting-type-form-tabs-tab-reminders") |> render_click()
       view |> element("button[phx-click='toggle_custom_reminder']") |> render_click()
 
-      assert has_element?(
-               view,
-               ~s|select[name="reminder[unit]"] option[value="minutes"][selected]|
-             )
+      unit = ~s|select[data-name="reminder[unit]"]|
+
+      assert has_element?(view, unit <> ~s| option[value="minutes"][selected]|)
 
       view
-      |> element(~s|select[name="reminder[unit]"]|)
+      |> element(~s|input[type=hidden][name="reminder[unit]"]|)
       |> render_change(%{"reminder" => %{"unit" => "hours"}})
 
-      assert has_element?(view, ~s|select[name="reminder[unit]"] option[value="hours"][selected]|)
-
-      refute has_element?(
-               view,
-               ~s|select[name="reminder[unit]"] option[value="minutes"][selected]|
-             )
+      assert has_element?(view, unit <> ~s| option[value="hours"][selected]|)
+      refute has_element?(view, unit <> ~s| option[value="minutes"][selected]|)
     end
   end
 
@@ -593,6 +589,34 @@ defmodule TymeslotWeb.Dashboard.MeetingSettingsTest do
       reloaded = Repo.reload!(meeting_type)
       assert reloaded.slug
       assert reloaded.slug != "strategy-session"
+    end
+
+    test "cancelling the booking link modal discards the draft for the next open", %{
+      conn: conn,
+      user: user
+    } do
+      meeting_type = insert(:meeting_type, user: user, name: "Strategy Session")
+
+      {:ok, view, _html} = live(conn, ~p"/dashboard/meeting-settings")
+
+      view
+      |> element("[phx-click='edit_type'][phx-value-id='#{meeting_type.id}']")
+      |> render_click()
+
+      view |> element("[phx-click='open_slug_modal']") |> render_click()
+
+      view
+      |> form("#booking-link-modal form", %{"slug" => "abandoned-draft"})
+      |> render_change()
+
+      view |> element("#booking-link-modal button", "Cancel") |> render_click()
+      view |> element("[phx-click='open_slug_modal']") |> render_click()
+
+      assert has_element?(view, "#booking-link-modal input[name=slug][value='strategy-session']")
+
+      view |> element("#booking-link-modal button", "Save link") |> render_click()
+
+      refute Repo.reload!(meeting_type).slug == "abandoned-draft"
     end
 
     test "a booking link already taken by another type is rejected", %{conn: conn, user: user} do

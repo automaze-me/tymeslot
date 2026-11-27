@@ -50,7 +50,6 @@ end
 # system starts, so it is typically used to load production configuration
 # and secrets from environment variables or elsewhere. Do not define
 # any compile-time configuration in here, as it won't be applied.
-# The block below contains prod specific runtime configuration.
 
 # =============================================================================
 # HTTP PROXY CONFIGURATION
@@ -79,6 +78,36 @@ end
 if System.get_env("E2E") == "true" do
   config :tymeslot, TymeslotWeb.Endpoint, server: true
 end
+
+# Default legal links for booking pages, for single-organiser instances. An
+# organiser's own links override them, per link. Unset or blank leaves the
+# config.exs default (nil). Anything else must be an http(s) URL with a host, or
+# the boot fails: a typo would otherwise ship pages with a broken legal link.
+# This is only the shape check; the stricter https rule applies to values
+# organisers type, and the full URL validator is not available this early.
+booking_legal_link = fn var, key ->
+  case System.get_env(var) |> to_string() |> String.trim() do
+    "" ->
+      :ok
+
+    value ->
+      valid? =
+        match?(
+          {:ok, %URI{scheme: scheme, host: host}}
+          when scheme in ["http", "https"] and is_binary(host) and host != "",
+          URI.new(value)
+        )
+
+      unless valid? do
+        raise "#{var} must be an http(s) URL, got: #{inspect(value)}"
+      end
+
+      config :tymeslot, [{key, value}]
+  end
+end
+
+booking_legal_link.("BOOKING_LEGAL_NOTICE_URL", :booking_legal_notice_url)
+booking_legal_link.("BOOKING_PRIVACY_POLICY_URL", :booking_privacy_policy_url)
 
 if config_env() == :prod do
   # Set environment for runtime detection
@@ -256,6 +285,15 @@ if config_env() == :prod do
          TymeslotWeb.Helpers.ClientIP.trust_private_clients_from_env(
            System.get_env("TRUST_PRIVATE_CLIENT_IPS")
          )
+
+  # Public proxy ranges (a CDN's edges, a cloud load balancer) whose addresses
+  # are proxy hops rather than visitors. Like the flag above, this one key drives
+  # the LiveView socket path and, through `ClientIP.remote_ip_proxies/0`, the
+  # `RemoteIp` plug. An entry that does not parse stops the release here rather
+  # than raising inside `RemoteIp` on every request.
+  config :tymeslot,
+         :trusted_proxies,
+         Tymeslot.Security.TrustedProxies.from_env(System.get_env("TRUSTED_PROXIES"))
 
   # Configure Oban for production
   # Queue definitions in config.exs are loaded at runtime by application.ex
@@ -438,8 +476,7 @@ if config_env() == :prod do
   stripe_secret_key = System.get_env("STRIPE_SECRET_KEY")
 
   if stripe_secret_key do
-    config :stripity_stripe,
-      api_key: stripe_secret_key
+    config :tymeslot, :stripe_secret_key, stripe_secret_key
 
     # Stripe webhook secret (optional)
     stripe_webhook_secret = System.get_env("STRIPE_WEBHOOK_SECRET")
@@ -458,13 +495,25 @@ if config_env() == :prod do
     if stripe_connect_webhook_secret do
       config :tymeslot, :stripe_connect_webhook_secret, stripe_connect_webhook_secret
     end
+
+    # Stripe Connect client ID (`ca_...`): needed to start a new OAuth
+    # connection; hosts already connected keep working without it.
+    stripe_connect_client_id = String.trim(System.get_env("STRIPE_CONNECT_CLIENT_ID", ""))
+
+    if stripe_connect_client_id != "" do
+      config :tymeslot, :stripe_connect_client_id, stripe_connect_client_id
+    else
+      Logger.warning(
+        "STRIPE_CONNECT_CLIENT_ID not set: hosts cannot connect a Stripe account by OAuth"
+      )
+    end
   end
 end
 
 # Self-host opt-in for the meeting-payments feature. Off by default — flipping
 # MEETING_PAYMENTS_ENABLED=true requires the instance owner to register their
-# instance as a Stripe platform and supply STRIPE_SECRET_KEY plus
-# STRIPE_CONNECT_WEBHOOK_SECRET above. The optional application fee is taken
+# instance as a Stripe platform and supply STRIPE_SECRET_KEY,
+# STRIPE_CONNECT_WEBHOOK_SECRET and STRIPE_CONNECT_CLIENT_ID above. The optional application fee is taken
 # from each charge in basis points (0–10000); defaults to 0 so no platform cut
 # is taken unless the operator explicitly sets one.
 case String.downcase(System.get_env("MEETING_PAYMENTS_ENABLED", "false")) do
@@ -473,12 +522,6 @@ case String.downcase(System.get_env("MEETING_PAYMENTS_ENABLED", "false")) do
 
   _ ->
     :ok
-end
-
-case System.get_env("MEETING_PAYMENTS_DEFAULT_COUNTRY") do
-  nil -> :ok
-  "" -> :ok
-  code -> config :tymeslot, :meeting_payments_default_country, String.downcase(code)
 end
 
 case System.get_env("MEETING_PAYMENTS_APPLICATION_FEE_BP") do
@@ -523,14 +566,21 @@ end
 
 # Development/test environment Stripe configuration
 if config_env() in [:dev, :test] do
-  config :stripity_stripe,
-    api_key: System.get_env("STRIPE_SECRET_KEY", "sk_test_fake")
+  config :tymeslot, :stripe_secret_key, System.get_env("STRIPE_SECRET_KEY", "sk_test_fake")
 
   config :tymeslot, :stripe_webhook_secret, System.get_env("STRIPE_WEBHOOK_SECRET")
 
   config :tymeslot,
          :stripe_connect_webhook_secret,
          System.get_env("STRIPE_CONNECT_WEBHOOK_SECRET")
+
+  # Dev only: config/test.exs pins a fake value, which an exported real
+  # client ID must not override.
+  with :dev <- config_env(),
+       client_id when client_id != "" <-
+         String.trim(System.get_env("STRIPE_CONNECT_CLIENT_ID", "")) do
+    config :tymeslot, :stripe_connect_client_id, client_id
+  end
 end
 
 # Telegram integration feature flags (Core defaults)
@@ -581,18 +631,27 @@ cloudron_oidc_available? =
 # 1. Explicit ENABLE_OAUTH_AUTH env var always wins
 # 2. Cloudron OIDC addon auto-enables if present
 # 3. Default: false
+# Always false in test, so the shell's ENABLE_OAUTH_AUTH and OAUTH_* vars can
+# neither turn the provider on nor fail the suite at boot in the checks below.
 oauth_enabled =
-  case System.get_env("ENABLE_OAUTH_AUTH") do
-    "true" -> true
-    "false" -> false
-    nil -> cloudron_oidc_available?
-    other -> raise ~s(ENABLE_OAUTH_AUTH must be "true" or "false", got: #{inspect(other)})
-  end
+  config_env() != :test and
+    case System.get_env("ENABLE_OAUTH_AUTH") do
+      "true" -> true
+      "false" -> false
+      nil -> cloudron_oidc_available?
+      other -> raise ~s(ENABLE_OAUTH_AUTH must be "true" or "false", got: #{inspect(other)})
+    end
 
-config :tymeslot, :social_auth,
-  google_enabled: System.get_env("ENABLE_GOOGLE_AUTH", "false") == "true",
-  github_enabled: System.get_env("ENABLE_GITHUB_AUTH", "false") == "true",
-  oauth_enabled: oauth_enabled
+# Not seeded in test, for the same reason as the reCAPTCHA flags below:
+# config/test.exs switches every provider off, so a developer shell that
+# exports ENABLE_GOOGLE_AUTH (as env.sh does) cannot give the sign-in lockout
+# tests a working path they did not set up.
+if config_env() != :test do
+  config :tymeslot, :social_auth,
+    google_enabled: System.get_env("ENABLE_GOOGLE_AUTH", "false") == "true",
+    github_enabled: System.get_env("ENABLE_GITHUB_AUTH", "false") == "true",
+    oauth_enabled: oauth_enabled
+end
 
 # Generic OAuth / OIDC Provider Configuration
 # For SSO authentication with any OAuth2/OIDC-compliant identity provider
@@ -808,9 +867,8 @@ end
 # Operators who intentionally run those integrations on a private network — the
 # common self-hosting case — opt out by setting ALLOW_PRIVATE_IPS_FOR_CALENDAR=true.
 #
-# For backwards compatibility this also satisfies video, which it was originally
-# documented as covering, unless ALLOW_PRIVATE_IPS_FOR_VIDEO below is set;
-# that is the switch to reach for now.
+# This also satisfies video unless ALLOW_PRIVATE_IPS_FOR_VIDEO below is set;
+# that is the dedicated video switch.
 #
 # This does NOT relax webhook SSRF protection (Tymeslot.Webhooks.SsrfValidator);
 # webhooks have their own switch (ALLOW_PRIVATE_IPS_FOR_WEBHOOKS below).

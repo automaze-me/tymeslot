@@ -1,24 +1,24 @@
 defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.BookingComponent do
   @moduledoc """
   Rhythm theme component for the booking/contact form step.
-  Updated to use form struct and shared patterns.
   """
   use TymeslotWeb, :live_component
   use Gettext, backend: TymeslotWeb.Gettext
 
   alias Tymeslot.Meetings.Approval
-  alias Tymeslot.Timezones
-  alias TymeslotWeb.Live.Scheduling.OrganizerHelpers
   alias TymeslotWeb.Themes.Rhythm.Shared.OrganizerHeader
   alias TymeslotWeb.Themes.Shared.BookingLabels
   alias TymeslotWeb.Themes.Shared.BookingLocation
   alias TymeslotWeb.Themes.Shared.BookingText
+  alias TymeslotWeb.Themes.Shared.ChosenLength
   alias TymeslotWeb.Themes.Shared.Components.ApprovalNotice
   alias TymeslotWeb.Themes.Shared.Components.BookingForm
   alias TymeslotWeb.Themes.Shared.Components.GuestField
   alias TymeslotWeb.Themes.Shared.Components.LocationField
+  alias TymeslotWeb.Themes.Shared.Components.VerificationNotice
   alias TymeslotWeb.Themes.Shared.GuestBooking
   alias TymeslotWeb.Themes.Shared.LocalizationHelpers
+  alias TymeslotWeb.Themes.Shared.SeriesSummary
   alias TymeslotWeb.Themes.Shared.StepEvents
 
   @impl Phoenix.LiveComponent
@@ -29,18 +29,36 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.BookingComponent do
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
-    assigns = assign(assigns, :next_day_end, LocalizationHelpers.booking_next_day_end(assigns))
+    assigns =
+      assign(assigns,
+        next_day_end: LocalizationHelpers.booking_next_day_end(assigns),
+        series_count: SeriesSummary.pending_count(assigns)
+      )
 
     ~H"""
-    <div class="scheduling-box booker-card" data-locale={@locale}>
+    <div
+      class="scheduling-box booker-card"
+      data-locale={@locale}
+      data-testid="booker-card"
+      id={assigns[:moment] && "#{assigns[:moment]}-step"}
+      data-moment={assigns[:moment]}
+      data-moment-state={assigns[:moment_state]}
+    >
       <div class="slide-container">
-        <div class="slide active">
+        <div class="slide slide--enter active">
           <div class="slide-content booking-slide">
             <div class="schedule-header">
               <OrganizerHeader.organizer_header_small
                 organizer_profile={@organizer_profile}
+                length_minutes={ChosenLength.minutes(assigns)}
                 meeting_type={@meeting_type}
                 selected_duration={@duration}
+                host_currency={@host_currency}
+                show_price={!@is_rescheduling}
+                locale={@locale}
+                moment={assigns[:moment]}
+                moment_state={assigns[:moment_state]}
+                focus={assigns[:journey_focus]}
               />
             </div>
 
@@ -49,31 +67,43 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.BookingComponent do
                 <div class="summary-item">
                   <.icon name="hero-calendar" class="summary-icon hero-icon hero-icon--md" />
                   <div>
-                    <div class="summary-value">{LocalizationHelpers.format_date(@selected_date)}</div>
-                    <div class="summary-label">
+                    <div
+                      :if={@series_count}
+                      class="summary-value"
+                      data-testid="booking-series-summary"
+                    >
+                      {SeriesSummary.summary_line(assigns, @series_count)}
+                    </div>
+                    <div :if={is_nil(@series_count)} class="summary-value">
+                      {LocalizationHelpers.format_date(@selected_date)}
+                    </div>
+                    <div :if={is_nil(@series_count)} class="summary-label">
                       {LocalizationHelpers.format_slot_label(@selected_time) ||
                         dgettext("booking", "No time selected")}
                     </div>
                     <div :if={@next_day_end} class="summary-label" data-testid="booking-next-day-end">
                       {@next_day_end}
                     </div>
+                    <div class="summary-label" data-testid="booking-timezone">
+                      {LocalizationHelpers.format_zone_label(
+                        @selected_date,
+                        @selected_time,
+                        @user_timezone
+                      )}
+                    </div>
                   </div>
                 </div>
                 <div class="summary-item">
-                  <.icon name="hero-globe-alt" class="summary-icon hero-icon hero-icon--md" />
+                  <.icon name="hero-clock" class="summary-icon hero-icon hero-icon--md" />
                   <div>
                     <div class="summary-value">
-                      {Timezones.format(@user_timezone)}
-                    </div>
-                    <div class="summary-label">
                       {BookingText.duration_label(%{
                         meeting_type: @meeting_type,
-                        duration: @selected_duration
-                      })} {dgettext(
-                        "booking",
-                        "meeting"
-                      )}
+                        duration: @selected_duration,
+                        chosen_length_minutes: ChosenLength.minutes(assigns)
+                      })}
                     </div>
+                    <div class="summary-label">{dgettext("booking", "meeting")}</div>
                   </div>
                 </div>
               </div>
@@ -106,7 +136,9 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.BookingComponent do
               target={@myself}
               class="booking-form"
               message_rows={4}
-              labels={form_labels()}
+              labels={BookingForm.short_labels()}
+              organizer_name={organizer_display_name(@organizer_profile, @username_context)}
+              privacy_policy_url={BookingForm.privacy_policy_url(assigns[:legal_links])}
             >
               <GuestField.guest_field
                 :if={guests_allowed?(assigns)}
@@ -127,6 +159,18 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.BookingComponent do
               stage={:before}
             />
 
+            <VerificationNotice.line meeting_type={@meeting_type} />
+
+            <SeriesSummary.price
+              meeting_type={@meeting_type}
+              currency={@host_currency}
+              locale={@locale}
+              rescheduling={@is_rescheduling}
+              count={@series_count}
+              seats={SeriesSummary.seats(assigns)}
+              class="booking-submit-price"
+            />
+
             <div class="slide-actions horizontal">
               <button
                 type="button"
@@ -137,42 +181,23 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.BookingComponent do
                 data-intent="back"
                 disabled={@submitting}
               >
-                ← {dgettext("booking", "Back")}
+                <.icon name="hero-arrow-left" class="inline-icon" />
+                {dgettext("booking", "Back")}
               </button>
               <button
                 type="submit"
                 form="booking-form"
                 class="submit-button"
                 data-testid="submit-booking"
+                aria-describedby={SeriesSummary.price_describedby(assigns, @series_count)}
                 data-intent="submit"
-                disabled={@submitting || !OrganizerHelpers.form_valid?(@form)}
+                disabled={@submitting || SeriesSummary.submit_waits?(assigns)}
               >
                 <%= if @submitting do %>
-                  <svg
-                    class="loading-spinner icon-sm"
-                    xmlns="http://www.w3.org/2000/svg"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                  >
-                    <circle
-                      class="loading-spinner-track"
-                      cx="12"
-                      cy="12"
-                      r="10"
-                      stroke="currentColor"
-                      stroke-width="4"
-                    >
-                    </circle>
-                    <path
-                      class="loading-spinner-path"
-                      fill="currentColor"
-                      d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                    >
-                    </path>
-                  </svg>
+                  <.spinner class="loading-spinner icon-sm" />
                   <span>{dgettext("booking", "Verifying...")}</span>
                 <% else %>
-                  {submit_label(@is_rescheduling, @meeting_type)}
+                  {SeriesSummary.submit_label(assigns, single_label(@is_rescheduling, @meeting_type))}
                 <% end %>
               </button>
             </div>
@@ -185,11 +210,9 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.BookingComponent do
 
   defp guests_allowed?(assigns), do: GuestBooking.guests_allowed?(assigns)
 
-  # "Submit" is vague enough to survive a gated meeting type, but naming the
-  # action makes the difference visible at the moment of committing —
-  # including on a reschedule, which re-enters the approval gate on a gated
-  # type just as a fresh submission does.
-  defp submit_label(is_rescheduling, meeting_type) do
+  # Naming the action makes a gated meeting type's request visible at the
+  # moment of committing; a reschedule re-enters the approval gate too.
+  defp single_label(is_rescheduling, meeting_type) do
     BookingLabels.submit_label(
       is_rescheduling,
       meeting_type,
@@ -200,17 +223,5 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.BookingComponent do
 
   defp organizer_display_name(organizer_profile, username_context) do
     BookingLabels.organizer_display_name(organizer_profile, username_context)
-  end
-
-  # Rhythm's shorter field labels.
-  defp form_labels do
-    %{
-      name: dgettext("booking", "Name"),
-      name_placeholder: dgettext("booking", "Enter your full name"),
-      email: dgettext("booking", "Email"),
-      email_placeholder: dgettext("booking", "your.email@example.com"),
-      message: dgettext("booking", "Message (optional)"),
-      message_placeholder: dgettext("booking", "Add any details...")
-    }
   end
 end

@@ -6,26 +6,41 @@ defmodule Tymeslot.Webhooks.PayloadBuilder do
   making it easy for users to parse in their automation tools (n8n, Zapier, etc.).
   """
 
+  alias Tymeslot.BookingPages.BookingPageSchema
   alias Tymeslot.Bookings.MeetingLinks
+  alias Tymeslot.CustomFields.AnswerRenderer
   alias Tymeslot.Meetings.Approval
+  alias Tymeslot.Meetings.HostManaged
   alias Tymeslot.Meetings.MeetingSchema
+  alias Tymeslot.Profiles.ProfileSchema
+  alias Tymeslot.Utils.UrlBuilder
 
   @doc """
   Builds a webhook payload for a meeting event.
+
+  `series` is the event's `series` object
+  (`Tymeslot.BookingSeries.Automation`), shipped as `data.series`: the whole
+  series on the series events (`meeting.series_created`,
+  `meeting.series_cancelled`, `meeting.series_requested`,
+  `meeting.series_declined`, `meeting.series_request_expired`, whose
+  `data.meeting` is the first session they concern), the session's place in its
+  series (`id`, `position`, `count`) on any other event about a session of
+  one, and `null` for a booking outside any series.
   """
-  @spec build_payload(String.t(), MeetingSchema.t(), String.t()) :: %{
+  @spec build_payload(String.t(), MeetingSchema.t(), String.t(), map() | nil) :: %{
           required(:event) => String.t(),
           required(:timestamp) => String.t(),
           required(:webhook_id) => String.t(),
-          required(:data) => %{required(:meeting) => term()}
+          required(:data) => %{required(:meeting) => term(), required(:series) => map() | nil}
         }
-  def build_payload(event_type, meeting, webhook_id) do
+  def build_payload(event_type, meeting, webhook_id, series \\ nil) do
     %{
       event: event_type,
       timestamp: DateTime.to_iso8601(DateTime.utc_now()),
       webhook_id: webhook_id,
       data: %{
-        meeting: build_meeting_data(meeting)
+        meeting: build_meeting_data(meeting),
+        series: series
       }
     }
   end
@@ -64,13 +79,19 @@ defmodule Tymeslot.Webhooks.PayloadBuilder do
       start_time: format_datetime(meeting.start_time),
       end_time: format_datetime(meeting.end_time),
       duration: meeting.duration,
-      status: meeting.status,
+      status: Atom.to_string(meeting.status),
       meeting_type: meeting.meeting_type,
       location: meeting.location,
+      # What `location` names: "video", "in_person", "phone" or "custom".
+      location_kind: meeting.location_kind && Atom.to_string(meeting.location_kind),
+      # Only the host moves or cancels such a meeting, and its `attendee` is
+      # the first of its guests rather than someone who booked it.
+      managed_by_host: HostManaged.managed?(meeting),
       organizer: build_organizer_data(meeting),
       attendee: build_attendee_data(meeting),
       guests: build_guests_data(meeting),
       urls: build_urls(meeting),
+      booking_page: build_booking_page_data(meeting),
       video: build_video_data(meeting),
       created_at: format_datetime(meeting.inserted_at),
       updated_at: format_datetime(meeting.updated_at)
@@ -85,7 +106,8 @@ defmodule Tymeslot.Webhooks.PayloadBuilder do
       name: meeting.organizer_name,
       email: meeting.organizer_email,
       title: meeting.organizer_title,
-      user_id: meeting.organizer_user_id
+      user_id: meeting.organizer_user_id,
+      note: meeting.organizer_note
     }
   end
 
@@ -96,8 +118,28 @@ defmodule Tymeslot.Webhooks.PayloadBuilder do
       phone: meeting.attendee_phone,
       company: meeting.attendee_company,
       timezone: meeting.attendee_timezone,
-      message: meeting.attendee_message
+      message: meeting.attendee_message,
+      custom_field_answers: build_custom_field_answers(meeting)
     }
+  end
+
+  # Every question the meeting type asked, from the booking's snapshot, with
+  # the raw answer (`nil` where the booker left it blank) for routing on, and
+  # its rendered form for display.
+  defp build_custom_field_answers(meeting) do
+    answers = meeting.custom_field_answers || %{}
+
+    Enum.map(meeting.custom_fields_snapshot || [], fn field ->
+      value = answers[field["id"]]
+
+      %{
+        id: field["id"],
+        label: field["label"],
+        type: field["type"],
+        value: value,
+        display: AnswerRenderer.render(field, value)
+      }
+    end)
   end
 
   # Guests are read from the loaded association rather than fetched here, so
@@ -110,13 +152,30 @@ defmodule Tymeslot.Webhooks.PayloadBuilder do
       %{
         email: guest.email,
         name: guest.name,
-        status: guest.status,
+        status: Atom.to_string(guest.status),
         responded_at: format_datetime(guest.responded_at)
       }
     end)
   end
 
   defp build_guests_data(_meeting), do: []
+
+  # The booking page the booking came through, read from the loaded
+  # association as guests are (`WebhookWorker` loads it with the page's
+  # profile, whose username the page's address sits under). `nil` for the
+  # host's own page, for a page deleted since, and for a meeting arriving
+  # without the association.
+  defp build_booking_page_data(%MeetingSchema{
+         booking_page: %BookingPageSchema{profile: %ProfileSchema{username: username}} = page
+       }) do
+    %{
+      name: page.name,
+      slug: page.slug,
+      url: UrlBuilder.booking_url(username && username <> "/" <> page.slug)
+    }
+  end
+
+  defp build_booking_page_data(_meeting), do: nil
 
   defp build_urls(meeting) do
     links = MeetingLinks.for_meeting(meeting)
@@ -163,7 +222,7 @@ defmodule Tymeslot.Webhooks.PayloadBuilder do
 
   defp maybe_add_approval_data(data, _meeting), do: data
 
-  # A decline and an ordinary cancellation share `status: "cancelled"` (see
+  # A decline and an ordinary cancellation share `status: :cancelled` (see
   # the comment on `MeetingSchema.approval_declined_at`), but they mean
   # different things to a consumer: a decline is the host refusing a request
   # that was never accepted, not the withdrawal of one that was. Only
@@ -173,7 +232,7 @@ defmodule Tymeslot.Webhooks.PayloadBuilder do
   # subscribers already parse. The reason comes from `decline_reason` — the
   # field the host actually filled in — rather than the unrelated
   # `cancellation_reason`.
-  defp maybe_add_cancellation_data(data, %MeetingSchema{status: "cancelled"} = meeting) do
+  defp maybe_add_cancellation_data(data, %MeetingSchema{status: :cancelled} = meeting) do
     if Approval.declined?(meeting) do
       Map.put(data, :decline, %{
         declined_at: format_datetime(meeting.approval_declined_at),

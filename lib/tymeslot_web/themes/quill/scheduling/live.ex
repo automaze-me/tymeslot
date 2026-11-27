@@ -8,8 +8,10 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Live do
     BookingComponent,
     ConfirmationComponent,
     CustomQuestionsComponent,
+    LengthComponent,
     OverviewComponent,
-    ScheduleComponent
+    ScheduleComponent,
+    SeriesComponent
   }
 
   alias TymeslotWeb.Themes.Quill.Scheduling.Wrapper
@@ -18,7 +20,9 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Live do
     wrapper: &Wrapper.quill_wrapper/1,
     steps: %{
       overview: OverviewComponent,
+      length: LengthComponent,
       schedule: ScheduleComponent,
+      series: SeriesComponent,
       questions: CustomQuestionsComponent,
       booking: BookingComponent,
       confirmation: ConfirmationComponent

@@ -21,7 +21,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
   import Mox
 
   alias Ecto.Changeset
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.CalendarGrid.EventVideoRoomQueries
   alias Tymeslot.CalendarGrid.EventVideoRooms
   alias Tymeslot.Integrations.Calendar.Google.CalendarAPI, as: GoogleAPI
@@ -177,7 +177,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
       serve(google())
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(
+               Changes.update_event(
                  user.id,
                  occurrence,
                  Map.put(an_hour_later(), :summary, "Standup"),
@@ -249,7 +249,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
       serve(google())
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 
@@ -296,13 +296,13 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
       serve(google(500))
 
       assert {:error, %{retry: :not_queued}} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 
       sent = requests()
       assert methods(sent) == [:get, :get, :post, :patch, :delete]
-      assert {:delete, @events_url <> "/tail1", _body} = List.last(sent)
+      assert {:delete, @events_url <> "/tail1?sendUpdates=none", _body} = List.last(sent)
 
       assert {:ok, %{summary: "Weekly sync", sync_state: "synced"}} =
                ProviderCalendarEventQueries.get_by_uid(integration.id, occurrence.uid)
@@ -318,13 +318,43 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
       serve(google(200, 500))
 
       assert {:error, %{retry: :not_queued}} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 
       assert methods(requests()) == [:get, :get, :post]
       assert {:ok, _row} = ProviderCalendarEventQueries.get_by_uid(integration.id, occurrence.uid)
       refute_enqueued(worker: SyncGoogleCalendarWorker)
+    end
+
+    test "leaves the tail of somebody else's series theirs, with their properties", %{
+      user: user,
+      occurrence: occurrence
+    } do
+      refute occurrence.created_by_tymeslot
+
+      # Another app's mark on the master, and nothing of Tymeslot's.
+      foreign = %{"private" => %{"crmId" => "deal-42"}, "shared" => %{"room" => "4.12"}}
+      master = Map.put(@google_master, "extendedProperties", foreign)
+
+      serve(fn
+        :get, _url -> {200, master}
+        method, url -> google().(method, url)
+      end)
+
+      assert {:ok, _updated} =
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
+                 recurrence_scope: :following
+               )
+
+      sent = requests()
+      assert methods(sent) == [:get, :get, :post, :patch]
+
+      tail = body_of(sent, :post)
+      assert tail["summary"] == "Standup"
+      assert tail["extendedProperties"] == foreign
+      refute Map.has_key?(tail, "source")
+      refute Map.has_key?(body_of(sent, :patch), "extendedProperties")
     end
 
     test "an edit from the first occurrence on is written to the master alone", %{
@@ -334,7 +364,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
       serve(google())
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, first, %{summary: "Standup"},
+               Changes.update_event(user.id, first, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 
@@ -415,7 +445,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
       serve(outlook(200))
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 
@@ -474,7 +504,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
       end)
 
       assert {:ok, _updated} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 
@@ -495,7 +525,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
       serve(outlook(500))
 
       assert {:error, %{retry: :not_queued}} =
-               CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+               Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                  recurrence_scope: :following
                )
 
@@ -518,7 +548,7 @@ defmodule Tymeslot.CalendarGrid.EventEditProviderSplitTest do
         serve(outlook(200, calendar))
 
         assert {:error, %{retry: :not_queued}} =
-                 CalendarGrid.update_event(user.id, occurrence, %{summary: "Standup"},
+                 Changes.update_event(user.id, occurrence, %{summary: "Standup"},
                    recurrence_scope: :following
                  )
 

@@ -13,10 +13,12 @@ defmodule Tymeslot.Meetings.GuestSchema do
   import Ecto.Changeset
 
   alias Tymeslot.ChangesetValidators.Email, as: EmailChangeset
+  alias Tymeslot.Locales
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Meetings.ParticipantSchema
   alias Tymeslot.Security.EncryptedString
   alias Tymeslot.Security.Token
+  alias Tymeslot.Timezones
 
   @type t :: %__MODULE__{
           id: binary() | nil,
@@ -24,7 +26,9 @@ defmodule Tymeslot.Meetings.GuestSchema do
           participant_id: binary() | nil,
           email: String.t() | nil,
           name: String.t() | nil,
-          status: String.t(),
+          locale: String.t() | nil,
+          timezone: String.t() | nil,
+          status: status(),
           rsvp_token: String.t() | nil,
           rsvp_token_hash: String.t() | nil,
           responded_at: DateTime.t() | nil,
@@ -43,7 +47,13 @@ defmodule Tymeslot.Meetings.GuestSchema do
   schema "meeting_guests" do
     field(:email, :string)
     field(:name, :string)
-    field(:status, :string, default: "pending")
+    # The guest's own language and timezone, which their emails are written
+    # in. Set only where the guest came with them (a poll participant the
+    # host confirmed a meeting for); nil reads as the meeting's attendee
+    # values (`Tymeslot.Meetings.Recipient.as_seen_by_guest/2`).
+    field(:locale, :string)
+    field(:timezone, :string)
+    field(:status, Ecto.Enum, values: [:pending, :accepted, :declined], default: :pending)
     # Every email a guest is sent (confirmation, reminders, reschedules)
     # rebuilds their RSVP links from this token, so it is encrypted rather
     # than only hashed, and looked up by `rsvp_token_hash`.
@@ -55,9 +65,8 @@ defmodule Tymeslot.Meetings.GuestSchema do
     # Who put this guest on the meeting. Nil on rows from before the column,
     # which read as the booker (see `inviter/1`).
     field(:invited_by, Ecto.Enum, values: [:booker, :organizer])
-    # The end this guest was last told by an end change notice, or held before
-    # a change not yet announced; nil when it knows the meeting as booked or
-    # last rescheduled. Written only by the end change and reschedule paths.
+    # The end this guest was last told, as `MeetingSchema`'s `notified_end_time`
+    # records it for the booker.
     field(:notified_end_time, :utc_datetime)
 
     belongs_to(:meeting, MeetingSchema, type: :binary_id)
@@ -72,32 +81,46 @@ defmodule Tymeslot.Meetings.GuestSchema do
   """
   @type inviter :: :booker | :organizer
 
-  @valid_statuses ~w(pending accepted declined)
+  @typedoc "How a guest has answered their invitation."
+  @type status :: :pending | :accepted | :declined
   @token_bytes 24
 
   @doc """
   Changeset for adding a guest to a meeting.
 
   Normalises the email, validates its format, defaults the status to
-  `"pending"`, and generates an unguessable `rsvp_token` when one is not
-  already present.
+  `:pending`, and generates an unguessable `rsvp_token` when one is not
+  already present. A `locale` must be a supported one and a `timezone` a
+  known IANA zone, as for the meeting's attendee; both are optional.
   """
   @spec creation_changeset(t(), map()) :: Ecto.Changeset.t()
   def creation_changeset(guest, attrs) do
     guest
-    |> cast(attrs, [:email, :name, :meeting_id, :participant_id, :status, :invited_by])
+    |> cast(attrs, [
+      :email,
+      :name,
+      :locale,
+      :timezone,
+      :meeting_id,
+      :participant_id,
+      :status,
+      :invited_by
+    ])
     |> update_change(:email, &normalize_email/1)
     |> validate_required([:email, :meeting_id])
     |> EmailChangeset.validate_email(:email)
+    |> validate_inclusion(:locale, Locales.supported_codes(),
+      message: dgettext_noop("errors", "is not a supported locale")
+    )
+    |> validate_change(:timezone, &validate_timezone/2)
     |> ensure_status()
-    |> validate_inclusion(:status, @valid_statuses)
     |> ensure_rsvp_token()
     |> Token.put_hash(:rsvp_token, :rsvp_token_hash)
     |> unique_constraint(:rsvp_token_hash)
     # Two indexes, one rule per booking shape: a solo booking cannot invite an
     # address twice (its guests carry no participant), and on a group slot each
     # booker cannot invite an address twice, but two bookers inviting the same
-    # colleague is fine, and used to fail the second booking outright.
+    # colleague is fine.
     |> unique_constraint([:meeting_id, :email],
       name: :meeting_guests_meeting_id_email_solo_index,
       message: dgettext_noop("errors", "has already been added")
@@ -120,7 +143,6 @@ defmodule Tymeslot.Meetings.GuestSchema do
     guest
     |> cast(attrs, [:status, :responded_at])
     |> validate_required([:status])
-    |> validate_inclusion(:status, @valid_statuses)
   end
 
   @doc "Changeset for stamping the confirmation email as sent."
@@ -159,20 +181,9 @@ defmodule Tymeslot.Meetings.GuestSchema do
   @spec empty_summary() :: summary()
   def empty_summary, do: %{total: 0, accepted: 0, declined: 0, pending: 0}
 
-  @doc """
-  Maps an RSVP status string to its summary bucket key.
-
-  Anything other than `"accepted"`/`"declined"` (i.e. `"pending"` or an
-  unexpected value) buckets as `:pending`.
-  """
-  @spec status_key(String.t()) :: :accepted | :declined | :pending
-  def status_key("accepted"), do: :accepted
-  def status_key("declined"), do: :declined
-  def status_key(_pending), do: :pending
-
   defp ensure_status(changeset) do
     case get_field(changeset, :status) do
-      nil -> put_change(changeset, :status, "pending")
+      nil -> put_change(changeset, :status, :pending)
       _present -> changeset
     end
   end
@@ -182,6 +193,12 @@ defmodule Tymeslot.Meetings.GuestSchema do
       nil -> put_change(changeset, :rsvp_token, Token.generate(@token_bytes))
       _present -> changeset
     end
+  end
+
+  defp validate_timezone(field, timezone) do
+    if Timezones.valid?(timezone),
+      do: [],
+      else: [{field, dgettext_noop("errors", "is not a valid timezone")}]
   end
 
   defp normalize_email(nil), do: nil

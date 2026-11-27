@@ -9,12 +9,13 @@ defmodule Tymeslot.Payments.Webhooks.RefundHandler do
   when not recorded here), to the configured payment-event handler, which is
   the one place access is revoked (cancelling the subscription at Stripe as
   well as locally). A handler failure, or a Stripe lookup failure, fails the
-  delivery, so Stripe redelivers the refund. The handler itself then tells
-  the user.
+  delivery, so Stripe redelivers the refund. Every Stripe read is made
+  before the hand-off, so a failed one leaves nothing done. The handler
+  itself then tells the user.
 
   ## Partial Refund Handling
 
-  The handler now supports proper partial refund handling:
+  The handler treats partial refunds by their total:
   - Calculates total refunded amount across all refunds for a charge
   - Only revokes access when total refunds exceed a configurable threshold
   - Default threshold: 90% of the original charge amount
@@ -23,6 +24,24 @@ defmodule Tymeslot.Payments.Webhooks.RefundHandler do
   ## Configuration
 
       config :tymeslot, :refund_revocation_threshold_percent, 90
+
+  ## Visibility
+
+  The `@doc false` functions below are public only so tests can reach them;
+  treat them as internal API.
+
+  ## Refunds the app has already announced
+
+  A refund the app issued itself, and told the customer about as it did,
+  carries `"customer_notified" => "true"` in its Stripe metadata. The
+  handler still revokes and alerts as for any refund, but sends no refund
+  email of its own, which would repeat the app's message and could
+  contradict it.
+
+  The refund an event is about is told apart from the charge's other
+  refunds by its amount: the rise in `amount_refunded` over the previous
+  value the event records. When that leaves more than one refund, the email
+  is skipped only if every one of them was announced.
 
   Events handled:
   - charge.refunded: Refund has been issued
@@ -34,6 +53,9 @@ defmodule Tymeslot.Payments.Webhooks.RefundHandler do
   require Logger
 
   alias Tymeslot.Infrastructure.AdminAlerts
+  alias Tymeslot.Infrastructure.Logging.LogFormat
+  alias Tymeslot.Integrations.Stripe.Error, as: StripeError
+  alias Tymeslot.Integrations.Stripe.Refunds
   alias Tymeslot.Payments.Behaviours.WebhookHandler
   alias Tymeslot.Payments.ChargeInvoice
   alias Tymeslot.Payments.Config
@@ -41,12 +63,14 @@ defmodule Tymeslot.Payments.Webhooks.RefundHandler do
   alias Tymeslot.Payments.PubSub
   alias Tymeslot.Payments.SubscriptionInvoices
   alias Tymeslot.Payments.Webhooks.WebhookUtils
-  alias Tymeslot.Utils.MapKeys
 
   # Stripe statuses of a subscription that still exists and bills, or can
   # resume billing. A refund only revokes one of these: an incomplete or
   # paused subscription has nothing to revoke.
   @live_subscription_statuses ~w(active trialing past_due unpaid)
+
+  # Stripe's largest page. A charge is refunded a handful of times at most.
+  @refunds_read_per_charge 100
 
   @impl WebhookHandler
   def handle(
@@ -72,7 +96,7 @@ defmodule Tymeslot.Payments.Webhooks.RefundHandler do
     # Check if refund exceeds threshold before revoking access. Computed up
     # front (it depends only on the charge, not on a local subscription
     # lookup) so the broadcast below can carry the decision instead of
-    # leaving the SaaS consumer to re-derive — or skip — it.
+    # leaving the configured payment-event handler to re-derive (or skip) it.
     should_revoke = should_revoke_access?(total_refunded, charge_amount)
 
     Logger.info("Refund received",
@@ -84,20 +108,25 @@ defmodule Tymeslot.Payments.Webhooks.RefundHandler do
       stripe_event_id: event["id"]
     )
 
-    case paid_for(charge, should_revoke) do
-      {:ok, %{invoice_id: invoice_id, subscription_id: subscription_id}} ->
-        hand_off_refund(event, charge, %{
-          charge_id: charge_id,
-          customer_id: customer_id,
-          invoice_id: invoice_id,
-          subscription_id: subscription_id,
-          total_refunded: total_refunded,
-          charge_amount: charge_amount,
-          should_revoke: should_revoke
-        })
+    delta = refunded_by_event(event, charge)
 
-      {:error, reason} ->
-        {:error, :retry_later, reason}
+    with {:ok, %{invoice_id: invoice_id, subscription_id: subscription_id}} <-
+           paid_for(charge, should_revoke),
+         {:ok, candidates} <- candidate_refunds(charge, delta) do
+      refund = %{
+        charge_id: charge_id,
+        customer_id: customer_id,
+        invoice_id: invoice_id,
+        subscription_id: subscription_id,
+        total_refunded: total_refunded,
+        charge_amount: charge_amount,
+        should_revoke: should_revoke
+      }
+
+      hand_off_refund(event, charge, refund, delta, candidates)
+    else
+      {:error, :retry_later, _reason} = retry -> retry
+      {:error, reason} -> {:error, :retry_later, reason}
     end
   end
 
@@ -125,7 +154,7 @@ defmodule Tymeslot.Payments.Webhooks.RefundHandler do
      }}
   end
 
-  defp hand_off_refund(event, charge, refund) do
+  defp hand_off_refund(event, charge, refund, delta, candidates) do
     # Hand the refund to the configured payment-event handler first: if it
     # fails, nothing below has run yet and Stripe redelivers the event. The
     # subscription the charge paid for lets the handler revoke that
@@ -139,12 +168,12 @@ defmodule Tymeslot.Payments.Webhooks.RefundHandler do
       )
 
     case PubSub.hand_off_payment_event(:charge_refunded, payment_event) do
-      :ok -> handle_refunded_locally(charge, refund)
+      :ok -> handle_refunded_locally(charge, refund, delta, candidates)
       {:error, reason} -> {:error, :retry_later, {:hand_off_failed, reason}}
     end
   end
 
-  defp handle_refunded_locally(charge, refund) do
+  defp handle_refunded_locally(charge, refund, delta, candidates) do
     %{
       charge_id: charge_id,
       customer_id: customer_id,
@@ -181,6 +210,7 @@ defmodule Tymeslot.Payments.Webhooks.RefundHandler do
         # yet. Here the user is told, and told access ends only when the
         # refund is for the subscription they hold now.
         revoked = should_revoke and refunds_current_subscription?(refund, subscription)
+        access = access_outcome(should_revoke, revoked)
 
         if !should_revoke do
           Logger.info("Refund below threshold - not revoking access",
@@ -207,19 +237,25 @@ defmodule Tymeslot.Payments.Webhooks.RefundHandler do
 
         # Send email notification to user, quoting the amount of THIS
         # refund rather than the cumulative total across the charge.
-        latest_refund_amount = calculate_latest_refund_amount(charge)
-        send_refund_email(subscription, latest_refund_amount, revoked, charge)
+        notify_unless_announced(subscription, charge, access, delta, candidates)
 
         {:ok, :refund_processed}
     end
   end
+
+  # What the refund email tells the customer about their access, as a
+  # string because it travels in the email job's JSON arguments. A refund
+  # past the threshold that revokes nothing (the subscription already ended,
+  # or the charge paid for an earlier one) is neither partial nor revoking.
+  defp access_outcome(false = _should_revoke, _revoked), do: "partial"
+  defp access_outcome(true, true = _revoked), do: "revoked"
+  defp access_outcome(true, false), do: "unaffected"
 
   # Whether the refunded charge paid for the subscription the customer holds
   # now, and that subscription is still live. A charge whose invoice billed
   # no subscription (or that paid no invoice) refunds none; one whose
   # invoice billed a different subscription paid for an earlier one, and
   # the customer keeps the subscription they hold now.
-  # Made public for testing purposes but should be considered internal API.
   @doc false
   @spec refunds_current_subscription?(map(), map()) :: boolean()
   def refunds_current_subscription?(%{subscription_id: nil}, _subscription), do: false
@@ -242,22 +278,26 @@ defmodule Tymeslot.Payments.Webhooks.RefundHandler do
 
   # Calculates the total amount refunded across all refunds for a charge.
   # Handles both Stripe's expanded refunds list and the amount_refunded summary field.
-  # Made public for testing purposes but should be considered internal API.
   @doc false
   @spec calculate_total_refunded(map()) :: non_neg_integer()
   def calculate_total_refunded(charge) do
     # First try to get from amount_refunded (most reliable)
-    case MapKeys.get(charge, :amount_refunded) do
+    case charge["amount_refunded"] do
       amount when is_integer(amount) and amount > 0 ->
         amount
 
       _amount_other ->
         # Fall back to summing individual refunds
-        refunds = get_refunds(charge)
+        charge
+        |> get_refunds()
+        |> Enum.reduce(0, &(refund_amount(&1) + &2))
+    end
+  end
 
-        refunds
-        |> Enum.map(&(MapKeys.get(&1, :amount) || 0))
-        |> Enum.sum()
+  defp refund_amount(refund) do
+    case refund["amount"] do
+      amount when is_integer(amount) and amount > 0 -> amount
+      _amount_other -> 0
     end
   end
 
@@ -267,38 +307,119 @@ defmodule Tymeslot.Payments.Webhooks.RefundHandler do
   # that list is unavailable (e.g. only the summary `amount_refunded` field
   # was sent), the cumulative total is the best available approximation —
   # it equals the delta for a charge's first refund.
-  # Made public for testing purposes but should be considered internal API.
   @doc false
   @spec calculate_latest_refund_amount(map()) :: non_neg_integer()
   def calculate_latest_refund_amount(charge) do
-    latest_refund =
-      Enum.max_by(get_refunds(charge), &(MapKeys.get(&1, :created) || 0), fn -> nil end)
-
-    case latest_refund do
+    case latest_refund(charge) do
       nil -> calculate_total_refunded(charge)
-      refund -> MapKeys.get(refund, :amount) || calculate_total_refunded(charge)
+      refund -> refund["amount"] || calculate_total_refunded(charge)
     end
   end
 
   # Gets the original charge amount.
-  # Made public for testing purposes but should be considered internal API.
   @doc false
   @spec get_charge_amount(map()) :: non_neg_integer()
   def get_charge_amount(charge) do
-    MapKeys.get(charge, :amount) || 0
+    charge["amount"] || 0
   end
 
-  # The list of individual refunds sits one level below the charge, under
-  # "refunds"/"data" (or their atom-keyed equivalents).
-  defp get_refunds(charge) do
-    case MapKeys.get(charge, :refunds) do
-      nil -> []
-      refunds -> MapKeys.get(refunds, :data) || []
+  # Sends the refund email unless the app already announced this refund
+  # (see the moduledoc). The event is about one refund, but a charge can
+  # carry several, and a late delivery can arrive after a later refund was
+  # issued, so the newest refund is not necessarily this event's. The event's
+  # own refund is the one whose amount is the rise in `amount_refunded` the
+  # event records against its previous value; without that value every
+  # refund on the charge is a candidate.
+  #
+  # The email is skipped only when every candidate was announced, so a
+  # notice is never lost to an ambiguous match: a repeated notice is the
+  # lesser harm next to a refund nobody is told about. The same holds when
+  # Stripe refuses the read of the refunds for good.
+  defp notify_unless_announced(subscription, charge, access, delta, candidates) do
+    case candidates do
+      [_first | _rest] ->
+        unless Enum.all?(candidates, &customer_notified?/1) do
+          amount = delta || newest_unannounced_amount(candidates, charge)
+          send_refund_email(subscription, amount, access, charge)
+        end
+
+      [] ->
+        amount = delta || calculate_latest_refund_amount(charge)
+        send_refund_email(subscription, amount, access, charge)
     end
   end
 
+  # The amount this event refunded: the rise in the charge's
+  # `amount_refunded` over the value Stripe reports as previous. `nil` when
+  # the event does not record it.
+  defp refunded_by_event(event, charge) do
+    previous = get_in(event, ["data", "previous_attributes", "amount_refunded"])
+    current = charge["amount_refunded"]
+
+    if is_integer(previous) and is_integer(current) and current > previous,
+      do: current - previous,
+      else: nil
+  end
+
+  defp candidate_refunds(charge, nil), do: charge_refunds(charge)
+
+  defp candidate_refunds(charge, delta) do
+    with {:ok, refunds} <- charge_refunds(charge),
+         do: {:ok, Enum.filter(refunds, &(&1["amount"] == delta))}
+  end
+
+  # A webhook charge carries its refunds only at older API versions, so when
+  # they are missing they are read from Stripe. A read a redelivery may get
+  # past fails the delivery; one Stripe refuses for good is no candidates,
+  # which sends the email.
+  defp charge_refunds(charge) do
+    with [] <- get_refunds(charge),
+         {:ok, %{"data" => refunds}} when is_list(refunds) <-
+           Refunds.list(%{charge: charge["id"], limit: @refunds_read_per_charge}, []) do
+      {:ok, refunds}
+    else
+      [_first | _rest] = refunds ->
+        {:ok, refunds}
+
+      {:error, %StripeError{} = error} ->
+        if StripeError.retryable?(error),
+          do: {:error, :retry_later, {:refunds_unreadable, error}},
+          else: unreadable_refunds(charge, error)
+
+      other ->
+        unreadable_refunds(charge, other)
+    end
+  end
+
+  defp unreadable_refunds(charge, reason) do
+    Logger.info("Refunds not readable; sending the refund email",
+      charge_id: charge["id"],
+      reason: LogFormat.reason(reason)
+    )
+
+    {:ok, []}
+  end
+
+  defp newest_unannounced_amount(candidates, charge) do
+    newest =
+      candidates
+      |> Enum.reject(&customer_notified?/1)
+      |> Enum.max_by(&(&1["created"] || 0), fn -> %{} end)
+
+    newest["amount"] || calculate_latest_refund_amount(charge)
+  end
+
+  defp customer_notified?(refund),
+    do: get_in(refund, ["metadata", "customer_notified"]) == "true"
+
+  defp latest_refund(charge),
+    do: Enum.max_by(get_refunds(charge), &(&1["created"] || 0), fn -> nil end)
+
+  # The list of individual refunds sits one level below the charge, under
+  # "refunds"/"data".
+  defp get_refunds(charge), do: get_in(charge, ["refunds", "data"]) || []
+
   # Calculates the refund percentage.
-  # Made public for testing purposes but should be considered internal API.
   @doc false
   @spec calculate_refund_percentage(non_neg_integer(), non_neg_integer()) :: float()
   def calculate_refund_percentage(_refunded, 0), do: 0.0
@@ -310,7 +431,6 @@ defmodule Tymeslot.Payments.Webhooks.RefundHandler do
   # Determines if access should be revoked based on refund threshold.
   # Access is revoked if total refunded amount exceeds the configured threshold
   # percentage of the original charge amount.
-  # Made public for testing purposes but should be considered internal API.
   @doc false
   @spec should_revoke_access?(non_neg_integer(), non_neg_integer()) :: boolean()
   def should_revoke_access?(_refunded, 0), do: false
@@ -328,23 +448,22 @@ defmodule Tymeslot.Payments.Webhooks.RefundHandler do
     Application.get_env(:tymeslot, :refund_revocation_threshold_percent, 90.0)
   end
 
-  # Extracts the currency from a charge object, supporting both string and atom keys.
-  # Defaults to "eur" when the field is absent.
-  # Made public for testing purposes but should be considered internal API.
+  # Extracts the currency from a charge object, defaulting to "eur" when the
+  # field is absent.
   @doc false
   @spec extract_charge_currency(map()) :: String.t()
   def extract_charge_currency(charge) do
-    MapKeys.get(charge, :currency) || "eur"
+    charge["currency"] || "eur"
   end
 
-  defp send_refund_email(subscription, refund_amount_cents, revoked, charge) do
+  defp send_refund_email(subscription, refund_amount_cents, access, charge) do
     currency = extract_charge_currency(charge)
 
     WebhookUtils.deliver_user_email(
       subscription.user_id,
       :refund_processed_template,
       :refund_processed_email,
-      [refund_amount_cents, currency, revoked],
+      [refund_amount_cents, currency, access],
       success_msg: "Refund notification sent to user #{subscription.user_id}",
       error_msg: "Failed to send refund notification: ",
       standalone_msg: "Refund processed template not configured (Standalone mode)"

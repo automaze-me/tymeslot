@@ -5,9 +5,8 @@ defmodule Tymeslot.Availability.BusinessHours do
 
   Windows are read per owner date, in the owner's own timezone, and resolved
   to instants (`owner_windows/4`); time off is read as instants too
-  (`time_off_intervals/4`). The booker's timezone is no longer this module's
-  concern: which of those instants a booker's date offers is decided by
-  `Tymeslot.Availability.SlotGrid`.
+  (`time_off_intervals/4`). Which of those instants a booker's date offers,
+  in the booker's timezone, is decided by `Tymeslot.Availability.SlotGrid`.
 
   "The owner's zone" is per date: `owner_timezone` is the owner's *home* zone,
   and a travel period covering a date supplies its own zone and hours for it
@@ -18,18 +17,18 @@ defmodule Tymeslot.Availability.BusinessHours do
 
   alias Tymeslot.Availability.AvailabilityOverrideQueries
   alias Tymeslot.Availability.Calculate
+  alias Tymeslot.Availability.ExtraAvailability
   alias Tymeslot.Availability.Intervals
   alias Tymeslot.Availability.OwnerFrame
   alias Tymeslot.Availability.TimeOff
   alias Tymeslot.Availability.TimeOffPeriodQueries
+  alias Tymeslot.Availability.WeeklyAvailabilityQueries
   alias Tymeslot.Availability.WeeklySchedule
   alias Tymeslot.Availability.Window
   alias Tymeslot.Utils.DateTimeUtils
 
-  # Fallback business hours configuration (for backwards compatibility)
-  @fallback_start_time ~T[11:00:00]
-  @fallback_end_time ~T[19:30:00]
-  # Monday to Friday
+  # Fallback business hours (for backwards compatibility): the hours a new
+  # account gets, Monday to Friday
   @fallback_working_days 1..5
 
   @typedoc "Availability for a single day of the week from a weekly schedule entry."
@@ -44,22 +43,29 @@ defmodule Tymeslot.Availability.BusinessHours do
 
   @typedoc """
   One owner date's window as instants in the owner's zone, with its breaks
-  resolved and clipped to it.
+  resolved and clipped to it. `extra` marks an extra available time, which
+  the weekly breaks do not close.
   """
   @type owner_window :: %{
           required(:date) => Date.t(),
           required(:start_dt) => DateTime.t(),
           required(:end_dt) => DateTime.t(),
-          required(:breaks) => [Intervals.t()]
+          required(:breaks) => [Intervals.t()],
+          optional(:extra) => true
         }
 
   @doc """
   The windows in effect on each of `dates` (owner dates), as instants in the
   zone in effect on that date: `owner_timezone`, or a covering travel
-  period's. An override outranks the weekly pattern, as before; a day
-  that is closed, names no hours, or holds hours that are not a valid window
-  contributes nothing. Time off is not applied here; see
-  `time_off_intervals/4`.
+  period's. An override outranks the weekly pattern; a day that is closed,
+  names no hours, or holds hours that are not a valid window contributes
+  nothing. Time off is not applied here; see `time_off_intervals/4`.
+
+  Extra available times (`Tymeslot.Availability.ExtraAvailability`) are
+  windows of their own beside the day's hours, so a date may have several,
+  and they open a date the weekly pattern leaves closed. They carry no breaks.
+  An `unavailable` override closes them too: a date marked closed is closed.
+  Like an override's hours, they are read on the clock in effect on the date.
 
   Each window's weekly breaks are resolved against the weekly row they belong
   to and clipped to the window in effect, so a break left outside its hours
@@ -76,9 +82,31 @@ defmodule Tymeslot.Availability.BusinessHours do
       frame = OwnerFrame.for_date(date, owner_timezone, config)
 
       case opening(date, schedule_id, config, frame.day) do
-        %{} = window -> [resolve_window(date, window, schedule_id, frame, config)]
-        _closed -> []
+        :unavailable ->
+          []
+
+        %{} = window ->
+          [
+            resolve_window(date, window, schedule_id, frame, config)
+            | extra_windows(date, schedule_id, frame.timezone, config)
+          ]
+
+        _closed ->
+          extra_windows(date, schedule_id, frame.timezone, config)
       end
+    end)
+  end
+
+  defp extra_windows(_date, nil, _owner_timezone, _config), do: []
+
+  defp extra_windows(date, schedule_id, owner_timezone, config) do
+    date
+    |> ExtraAvailability.windows_on(schedule_id, config)
+    |> Enum.map(&window_of/1)
+    |> Enum.filter(&Window.valid?(&1.start_time, &1.end_time, &1.ends_next_day))
+    |> Enum.map(fn window ->
+      {start_dt, end_dt} = Window.resolve(window, date, owner_timezone)
+      %{date: date, start_dt: start_dt, end_dt: end_dt, breaks: [], extra: true}
     end)
   end
 
@@ -116,8 +144,8 @@ defmodule Tymeslot.Availability.BusinessHours do
   that between them cover the whole of it leave nothing to book, and a day
   offering nothing must not be drawn as one that does.
 
-  Breaks deliberately do not count, as before: this is the cheap answer the
-  calendar shows before the real slot map arrives.
+  Breaks deliberately do not count: this is the cheap answer the calendar
+  shows before the real slot map arrives.
 
   The day is the one in the zone in effect on `date`, so on a trip it is the
   trip zone's. Without a schedule, a trip's day decides on its own, as it does
@@ -154,16 +182,23 @@ defmodule Tymeslot.Availability.BusinessHours do
 
   @typedoc """
   What the schedule alone says about a date, before time off is taken out of
-  it: the window it opens in the owner's own clock, `:closed`, or `:no_hours`
-  for a day marked available that names no window to offer.
+  it: the window it opens in the owner's own clock, `:closed`, `:no_hours`
+  for a day marked available that names no window to offer, or
+  `:unavailable` for a date an override closes. Unlike `:closed`, which is
+  also what the weekly pattern says of a day off, `:unavailable` closes the
+  date's extra times as well.
   """
-  @type day_opening :: Window.t() | :closed | :no_hours
+  @type day_opening :: Window.t() | :closed | :no_hours | :unavailable
 
   # `trip_day` is the day a covering travel period supplies, or nil outside
   # one. Without a schedule there is no override to outrank it either.
   defp opening(date, nil, _config, nil) do
     if Date.day_of_week(date) in @fallback_working_days,
-      do: %{start_time: @fallback_start_time, end_time: @fallback_end_time, ends_next_day: false},
+      do: %{
+        start_time: WeeklyAvailabilityQueries.default_start_time(),
+        end_time: WeeklyAvailabilityQueries.default_end_time(),
+        ends_next_day: false
+      },
       else: :closed
   end
 
@@ -177,6 +212,7 @@ defmodule Tymeslot.Availability.BusinessHours do
   defp opening(date, schedule_id, config, trip_day) do
     case day_opening(date, schedule_id, config, trip_day) do
       %{} = window -> valid_or_closed(window)
+      :unavailable -> :unavailable
       _closed_or_no_hours -> :closed
     end
   end
@@ -200,14 +236,14 @@ defmodule Tymeslot.Availability.BusinessHours do
         ) :: day_opening()
   defp day_opening(date, schedule_id, config, trip_day) do
     case lookup_override(date, schedule_id, config) do
-      %{override_type: "unavailable"} ->
-        :closed
+      %{override_type: :unavailable} ->
+        :unavailable
 
       %{override_type: type, start_time: %Time{}, end_time: %Time{}} = override
-      when type in ["custom_hours", "available"] ->
+      when type in [:custom_hours, :available] ->
         window_of(override)
 
-      %{override_type: type} when type in ["custom_hours", "available"] ->
+      %{override_type: type} when type in [:custom_hours, :available] ->
         weekly_opening(date, schedule_id, config, :no_hours, trip_day)
 
       _no_override ->
@@ -269,8 +305,13 @@ defmodule Tymeslot.Availability.BusinessHours do
 
   # Data lookup — uses preloaded collections when available, falls back to DB queries
 
+  # Extra times add to a date rather than replace its hours, and a date may
+  # hold several; they are read by `extra_windows/4` instead.
   defp lookup_override(date, schedule_id, %{overrides: overrides}) when is_list(overrides) do
-    Enum.find(overrides, &(&1.date == date and &1.schedule_id == schedule_id))
+    Enum.find(
+      overrides,
+      &(&1.date == date and &1.schedule_id == schedule_id and &1.override_type != :extra_hours)
+    )
   end
 
   defp lookup_override(date, schedule_id, _config) do

@@ -236,12 +236,12 @@ defmodule Tymeslot.CalendarGrid.IcsImportTest do
                plan.events
     end
 
-    test "rejects a file with more events than one import writes" do
+    test "sums up a file with more events than one import writes instead of planning it" do
       events =
         for n <- 0..IcsImport.max_events(),
             do: timed("e#{n}@x", "E#{n}", "20261105T090000Z", "20261105T100000Z")
 
-      assert IcsImport.plan(ics(events)) == {:error, :too_many_events}
+      assert {:error, {:too_many_events, %{events: 1_001}}} = IcsImport.plan(ics(events))
     end
   end
 
@@ -528,7 +528,7 @@ defmodule Tymeslot.CalendarGrid.IcsImportTest do
       assert %{exclusions_dropped: 1} = IcsImport.run(outlook_target, plan)
     end
 
-    test "counts refused month-end series as failed without stopping the import", ctx do
+    test "counts refused month-end series among the refused rules, not the failures", ctx do
       series =
         for n <- 1..6 do
           timed("m#{n}@x", "Close #{n}", "20260131T090000Z", "20260131T100000Z", [
@@ -544,8 +544,15 @@ defmodule Tymeslot.CalendarGrid.IcsImportTest do
         data, _context -> {:ok, CreatedEvent.new(data.uid)}
       end)
 
-      assert %{created: 1, failed: 6, month_end_refused: 6, halted: nil} =
-               IcsImport.run(ctx.target, plan)
+      # Six in a row would halt the import as `:unavailable` were they failures.
+      assert %{
+               created: 1,
+               failed: 0,
+               failed_titles: [],
+               rules_refused: 6,
+               month_end_refused: 6,
+               halted: nil
+             } = IcsImport.run(ctx.target, plan)
     end
   end
 

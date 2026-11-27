@@ -60,9 +60,8 @@ defmodule Tymeslot.Infrastructure.Metrics do
   end
 
   # An operation that returns {:error, _} failed just as surely as one that
-  # raised. Recording it as a success overstated the calendar success rate and
-  # meant the "Calendar operation failed" line never fired for the ordinary
-  # case where a provider call returns an error tuple.
+  # raised, so it is recorded as an error and logged as a failed calendar
+  # operation.
   defp result_status({:error, reason}), do: %{status: :error, error: LogFormat.reason(reason)}
   defp result_status(_result), do: %{status: :success}
 
@@ -237,6 +236,8 @@ defmodule Tymeslot.Infrastructure.Metrics do
         error: metadata[:error]
       )
     end
+
+    :ok
   end
 
   @spec handle_http_event(list(atom()), http_measurements(), http_metadata(), term()) :: :ok
@@ -255,6 +256,8 @@ defmodule Tymeslot.Infrastructure.Metrics do
         duration_ms: measurements[:duration]
       )
     end
+
+    :ok
   end
 
   defp request_target(url) when is_binary(url) do
@@ -382,5 +385,7 @@ defmodule Tymeslot.Infrastructure.Metrics do
         event_count: measurements[:event_count]
       )
     end
+
+    :ok
   end
 end

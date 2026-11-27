@@ -10,7 +10,7 @@ defmodule Tymeslot.Notifications.ChannelFanoutTest do
 
   alias Tymeslot.Notifications.ChannelFanout
   alias Tymeslot.Slack
-  alias Tymeslot.Test.{LogCapture, ProcessAccessChecker}
+  alias Tymeslot.Test.{EnqueuedJobs, LogCapture, ProcessAccessChecker}
   alias Tymeslot.Webhooks
   alias Tymeslot.Webhooks.WebhookSchema
   alias Tymeslot.Workers.{SlackWorker, TelegramWorker, WebhookWorker}
@@ -73,6 +73,59 @@ defmodule Tymeslot.Notifications.ChannelFanoutTest do
     end
   end
 
+  describe "dispatch/2 of an event that no longer matters" do
+    setup %{user: user} do
+      for {factory, _worker, _key} <- @channels do
+        insert(factory, user: user, events: ["meeting.request_expired"])
+      end
+
+      :ok
+    end
+
+    test "still tells webhooks but not Telegram or Slack", %{user: user} do
+      started = meeting_at(user, days_from_now(-30))
+
+      assert :ok = ChannelFanout.dispatch(:meeting_request_expired, started)
+
+      assert [_job] = all_enqueued(worker: WebhookWorker)
+      assert all_enqueued(worker: TelegramWorker) == []
+      assert all_enqueued(worker: SlackWorker) == []
+    end
+
+    test "tells every channel while the meeting is still ahead", %{user: user} do
+      ahead = meeting_at(user, days_from_now(2))
+
+      assert :ok = ChannelFanout.dispatch(:meeting_request_expired, ahead)
+
+      for {_factory, worker, _key} <- @channels do
+        assert [_job] = all_enqueued(worker: worker)
+      end
+    end
+
+    test "tells every channel of a confirmed booking a reschedule sent back into the gate",
+         %{user: user} do
+      regated =
+        meeting_at(user, days_from_now(-30), first_announced_at: days_from_now(-60))
+
+      assert :ok = ChannelFanout.dispatch(:meeting_request_expired, regated)
+
+      for {_factory, worker, _key} <- @channels do
+        assert [_job] = all_enqueued(worker: worker)
+      end
+    end
+  end
+
+  defp meeting_at(user, start, attrs \\ []) do
+    insert(
+      :meeting,
+      [organizer_user_id: user.id, start_time: start, end_time: DateTime.add(start, 1, :hour)] ++
+        attrs
+    )
+  end
+
+  defp days_from_now(days),
+    do: DateTime.utc_now() |> DateTime.add(days, :day) |> DateTime.truncate(:second)
+
   describe "dispatch/2 with every channel subscribed" do
     setup %{user: user} do
       for {factory, _worker, _key} <- @channels do
@@ -91,23 +144,24 @@ defmodule Tymeslot.Notifications.ChannelFanoutTest do
     end
 
     test "schedules nothing on any channel when automations are not on the plan",
-         %{meeting: meeting} do
+         %{user: user, meeting: meeting} do
       with_config(:tymeslot, :feature_access_checker, ProcessAccessChecker)
       ProcessAccessChecker.answer({:error, :insufficient_plan})
 
       assert {:error, :insufficient_plan} = ChannelFanout.dispatch(:meeting_created, meeting)
 
-      assert all_enqueued() == []
+      assert EnqueuedJobs.for_user(user) == []
     end
 
-    test "schedules nothing when the access check itself fails", %{meeting: meeting} do
+    test "schedules nothing when the access check itself fails",
+         %{user: user, meeting: meeting} do
       with_config(:tymeslot, :feature_access_checker, ProcessAccessChecker)
       ProcessAccessChecker.answer({:error, :checker_unavailable})
 
       assert {:error, :feature_access_checker_failed} =
                ChannelFanout.dispatch(:meeting_created, meeting)
 
-      assert all_enqueued() == []
+      assert EnqueuedJobs.for_user(user) == []
     end
 
     test "checks automations access once per event, not once per channel", %{meeting: meeting} do
@@ -148,11 +202,11 @@ defmodule Tymeslot.Notifications.ChannelFanoutTest do
   end
 
   describe "dispatch/2 guards" do
-    test "refuses a meeting without an organiser" do
+    test "refuses a meeting without an organiser", %{user: user} do
       meeting = insert(:meeting, organizer_user_id: nil)
 
       assert {:error, :no_organizer} = ChannelFanout.dispatch(:meeting_created, meeting)
-      assert all_enqueued() == []
+      assert EnqueuedJobs.for_user(user) == []
     end
 
     test "refuses something that is not a meeting row without raising" do
@@ -165,7 +219,7 @@ defmodule Tymeslot.Notifications.ChannelFanoutTest do
       assert {:error, {:dispatch_failed, %ArgumentError{}}} =
                ChannelFanout.dispatch(:meeting_teleported, meeting)
 
-      assert all_enqueued() == []
+      assert EnqueuedJobs.for_user(user) == []
     end
   end
 
@@ -216,7 +270,8 @@ defmodule Tymeslot.Notifications.ChannelFanoutTest do
     @behaviour Tymeslot.Notifications.Channel
 
     @impl Tymeslot.Notifications.Channel
-    def schedule_for_event(_user_id, _event_type, _meeting), do: raise("scheduling failed")
+    def schedule_for_event(_user_id, _event_type, _meeting, _series),
+      do: raise("scheduling failed")
   end
 
   defmodule FailingChannel do
@@ -224,7 +279,8 @@ defmodule Tymeslot.Notifications.ChannelFanoutTest do
     @behaviour Tymeslot.Notifications.Channel
 
     @impl Tymeslot.Notifications.Channel
-    def schedule_for_event(_user_id, _event_type, _meeting), do: [{4242, {:error, :boom}}]
+    def schedule_for_event(_user_id, _event_type, _meeting, _series),
+      do: [{4242, {:error, :boom}}]
   end
 
   defmodule CountsChecks do

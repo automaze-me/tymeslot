@@ -267,11 +267,15 @@ defmodule TymeslotWeb.Themes.Rhythm.ScheduleSlotsTest do
     {:ok, view, _html} = live(conn, "/#{profile.username}?timezone=#{timezone}")
 
     view |> element("button[data-testid='duration-option']") |> render_click()
-    view |> element("button[data-testid='next-step']") |> render_click()
 
     today = timezone |> DateTime.now!() |> DateTime.to_date()
     target = Date.add(today, 1)
     date = Date.to_string(target)
+
+    # The strip opens on today's week and moves itself to the first bookable
+    # day once availability arrives. A step taken before that overshoots, so
+    # it is only decided once the page has landed.
+    wait_until(fn -> has_element?(view, "button.calendar-day.selected") end)
 
     unless has_element?(view, "button.calendar-day[phx-value-date='#{date}']") do
       view |> element("button[phx-click='next_week']") |> render_click()

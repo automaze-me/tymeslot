@@ -23,6 +23,7 @@ defmodule Tymeslot.Meetings.Recipient do
   """
 
   alias Tymeslot.Locales
+  alias Tymeslot.Meetings.GuestSchema
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Meetings.ParticipantQueries
   alias Tymeslot.Meetings.ParticipantSchema
@@ -70,7 +71,9 @@ defmodule Tymeslot.Meetings.Recipient do
   participant, and `[]` once they have all cancelled: its people are its
   participant rows, never its `attendee_*` fields. A solo meeting returns a
   single recipient built from its `attendee_*` fields (or `[]` if it has no
-  attendee email).
+  attendee email). A meeting the host manages (`HostManaged.managed?/1`)
+  returns `[]`: it has no booker, and the person in its attendee fields is a
+  guest, told with the other guests.
   """
   @spec for_meeting(MeetingSchema.t()) :: [t()]
   def for_meeting(%MeetingSchema{} = meeting) do
@@ -149,6 +152,27 @@ defmodule Tymeslot.Meetings.Recipient do
   end
 
   @doc """
+  The meeting as one of its guests reads it: in the guest's own language and
+  timezone where they have one, and in the attendee's otherwise.
+
+  Only a guest who came with a language and timezone carries them (a poll
+  participant the host confirmed the meeting for); a guest added on an
+  ordinary booking has neither and reads the meeting exactly as its attendee
+  does. `meeting` may already be a participant's view (`as_seen_by/2`), for a
+  group-booking guest, whose fallback is then that participant's.
+
+  Every guest email is built from this view, so this is the one place a
+  guest's language and timezone are resolved.
+  """
+  @spec as_seen_by_guest(MeetingSchema.t(), GuestSchema.t()) :: MeetingSchema.t()
+  def as_seen_by_guest(%MeetingSchema{} = meeting, %GuestSchema{} = guest) do
+    struct!(meeting,
+      attendee_locale: guest.locale || meeting.attendee_locale,
+      attendee_timezone: guest.timezone || meeting.attendee_timezone
+    )
+  end
+
+  @doc """
   The public URL of a seat's own calendar file
   (`Tymeslot.Meetings.seat_calendar_export/1`), beside the seat-management
   links its participant's emails carry.
@@ -167,6 +191,7 @@ defmodule Tymeslot.Meetings.Recipient do
   defp seat_url(token, action), do: UrlBuilder.base_url() <> "/seat/#{token}/#{action}"
 
   defp attendee_recipients(%MeetingSchema{attendee_email: email}) when email in [nil, ""], do: []
+  defp attendee_recipients(%MeetingSchema{managed_by_host: true}), do: []
 
   defp attendee_recipients(meeting) do
     [

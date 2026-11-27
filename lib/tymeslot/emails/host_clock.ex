@@ -82,8 +82,8 @@ defmodule Tymeslot.Emails.HostClock do
       start_time |> DateTimeUtils.convert_to_timezone(home_timezone) |> DateTime.to_date()
 
     case Travel.for_window(profile.id, meeting_date, meeting_date) do
-      [%{timezone: trip_timezone} | _rest] -> trip_timezone
-      [] -> home_timezone
+      [%{timezone: trip_timezone} | _rest] when is_binary(trip_timezone) -> trip_timezone
+      _no_trip -> home_timezone
     end
   end
 

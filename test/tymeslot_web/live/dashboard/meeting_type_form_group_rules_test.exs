@@ -106,6 +106,22 @@ defmodule TymeslotWeb.Dashboard.MeetingTypeFormGroupRulesTest do
       refute reload(meeting_type).requires_approval
     end
 
+    test "email verification does not block group bookings", %{conn: conn, user: user} do
+      meeting_type =
+        insert(:meeting_type,
+          user: user,
+          requires_email_verification: true,
+          locations: at_venue(user)
+        )
+
+      view = edit(conn, meeting_type)
+
+      refute has_element?(view, "input[phx-click='toggle_group_bookings'][disabled]")
+      view |> element("input[phx-click='toggle_group_bookings']") |> render_click()
+
+      assert %{requires_email_verification: true, max_participants: 10} = reload(meeting_type)
+    end
+
     test "turning approval off makes group bookings available again",
          %{conn: conn, user: user} do
       meeting_type =
@@ -128,7 +144,7 @@ defmodule TymeslotWeb.Dashboard.MeetingTypeFormGroupRulesTest do
       phone = %{
         office
         | id: UUID.generate(),
-          kind: "phone",
+          kind: :phone,
           label: "Phone",
           venue_ids: [],
           details: "+44 20 7946 0000",

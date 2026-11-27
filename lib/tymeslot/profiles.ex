@@ -9,12 +9,8 @@ defmodule Tymeslot.Profiles do
 
   use Gettext, backend: TymeslotWeb.Gettext
 
-  require Logger
-
   alias Tymeslot.Availability
   alias Tymeslot.Availability.Schedules
-  alias Tymeslot.BookingPages
-  alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.MeetingTypes
   alias Tymeslot.Profiles.Avatars
   alias Tymeslot.Profiles.EmbedDomains
@@ -29,7 +25,6 @@ defmodule Tymeslot.Profiles do
   alias Tymeslot.Security.EncryptedString
   alias Tymeslot.Security.FieldValidators.UsernameValidator
   alias Tymeslot.Themes.Catalog
-  alias Tymeslot.Timezones
 
   @type user_id :: pos_integer()
   @type username :: String.t()
@@ -38,6 +33,10 @@ defmodule Tymeslot.Profiles do
   @type error_reason :: atom() | String.t() | Ecto.Changeset.t()
   @type result(t) :: {:ok, t} | {:error, error_reason}
   @type uploaded_entry :: map()
+  @type legal_links :: %{
+          legal_notice_url: String.t() | nil,
+          privacy_policy_url: String.t() | nil
+        }
   @type profile_settings :: %{
           profile_id: integer() | nil,
           timezone: timezone,
@@ -68,13 +67,21 @@ defmodule Tymeslot.Profiles do
   Gets a profile for a user, returning a tagged result tuple.
   """
   @spec get_profile_by_user_id(user_id) :: result(profile)
-  def get_profile_by_user_id(user_id), do: ProfileQueries.get_by_user_id(user_id)
+  defdelegate get_profile_by_user_id(user_id), to: ProfileQueries, as: :get_by_user_id
 
   @doc """
   Gets a profile by its database ID.
   """
   @spec get_profile_by_id(integer()) :: profile | nil
-  def get_profile_by_id(profile_id), do: ProfileQueries.get_with_user(profile_id)
+  defdelegate get_profile_by_id(profile_id), to: ProfileQueries, as: :get_with_user
+
+  @doc "The currency recorded as the one the user's prices were set in, if any."
+  @spec last_charge_currency(integer()) :: String.t() | nil
+  defdelegate last_charge_currency(user_id), to: ProfileQueries
+
+  @doc "Records the currency the user's prices were set in."
+  @spec record_last_charge_currency(integer(), String.t()) :: :ok
+  defdelegate record_last_charge_currency(user_id, currency), to: ProfileQueries
 
   @doc """
   Gets or creates a profile for a user.
@@ -134,16 +141,25 @@ defmodule Tymeslot.Profiles do
   defp user_id_refusal(_other, _user_id, error), do: error
 
   @doc """
-  Resolves a public address to a profile: a username, or failing that one of
-  its booking pages' addresses, which answers with the owner's profile as that
-  page presents it (`Tymeslot.BookingPages.apply_to_profile/2`). A username
-  always wins, so a page can never take over another host's start page.
+  Gets a profile by username.
   """
   @spec get_profile_by_username(username) :: profile | nil
   def get_profile_by_username(username) do
     case ProfileQueries.get_by_username(username) do
       {:ok, profile} -> profile
-      {:error, :not_found} -> BookingPages.profile_for_address(username)
+      {:error, :not_found} -> nil
+    end
+  end
+
+  @doc """
+  Gets a profile by username with its user preloaded, as the scheduling flow
+  needs its organiser (`organizer_context/1`).
+  """
+  @spec get_organizer_by_username(username) :: profile | nil
+  def get_organizer_by_username(username) do
+    case ProfileQueries.get_by_username_with_user(username) do
+      {:ok, profile} -> profile
+      {:error, :not_found} -> nil
     end
   end
 
@@ -177,6 +193,24 @@ defmodule Tymeslot.Profiles do
     end
   end
 
+  @doc """
+  Remembers when a host first copied or shared their booking link.
+
+  The stamp is a lower bound (copying is a client-side action the server only
+  hears about when the page is connected), so it must never gate behaviour.
+  Returns `{:ok, :shared}` only on the first share and `{:ok, :noop}` after.
+  """
+  @spec mark_booking_link_shared(profile()) :: {:ok, :shared | :noop}
+  def mark_booking_link_shared(%ProfileSchema{booking_link_first_shared_at: %DateTime{}}),
+    do: {:ok, :noop}
+
+  def mark_booking_link_shared(%ProfileSchema{id: profile_id}) do
+    case ProfileQueries.mark_booking_link_shared(profile_id, DateTime.utc_now(:second)) do
+      1 -> {:ok, :shared}
+      0 -> {:ok, :noop}
+    end
+  end
+
   # --- Profile Updates ---
 
   @doc """
@@ -192,8 +226,7 @@ defmodule Tymeslot.Profiles do
   """
   @spec provision_identity(profile, %{full_name: String.t(), avatar: String.t() | nil}) ::
           result(profile)
-  def provision_identity(%ProfileSchema{} = profile, attrs),
-    do: ProfileQueries.update_identity(profile, attrs)
+  defdelegate provision_identity(profile, attrs), to: ProfileQueries, as: :update_identity
 
   @doc """
   Records whether the profile's booking page carries a theme customisation.
@@ -215,8 +248,7 @@ defmodule Tymeslot.Profiles do
   Updates the booking page's introductory text and its on/off switch.
   """
   @spec update_booking_text(profile, map()) :: result(profile)
-  def update_booking_text(%ProfileSchema{} = profile, attrs),
-    do: ProfileQueries.update_booking_text(profile, attrs)
+  defdelegate update_booking_text(profile, attrs), to: ProfileQueries
 
   @doc """
   Updates the organiser's headline and bio, the introduction a theme may show
@@ -225,8 +257,48 @@ defmodule Tymeslot.Profiles do
   the caps and the clean-up.
   """
   @spec update_intro(profile, map()) :: result(profile)
-  def update_intro(%ProfileSchema{} = profile, attrs),
-    do: ProfileQueries.update_intro(profile, attrs)
+  defdelegate update_intro(profile, attrs), to: ProfileQueries
+
+  @doc """
+  Updates the organiser's legal notice and privacy policy links. Callers
+  sanitise the params first
+  (`Tymeslot.Profiles.InputValidation.validate_legal_links/2`); the changeset
+  validates the URLs.
+  """
+  @spec update_legal_links(profile, map()) :: result(profile)
+  defdelegate update_legal_links(profile, attrs), to: ProfileQueries
+
+  @doc """
+  Updates the booking languages: the original language, the translation
+  languages and whether the booking page is offered in every language
+  (`Tymeslot.ContentTranslations.Languages`). Stored translations are never
+  touched, so a removed language's texts come back when it is added again.
+  """
+  @spec update_booking_languages(profile, map()) :: result(profile)
+  defdelegate update_booking_languages(profile, attrs), to: ProfileQueries
+
+  @doc "A changeset for the booking languages form."
+  @spec change_booking_languages(profile, map()) :: Ecto.Changeset.t()
+  def change_booking_languages(%ProfileSchema{} = profile, attrs \\ %{}),
+    do: ProfileSchema.booking_languages_changeset(profile, attrs)
+
+  @doc """
+  The legal links a booking page shows. Each link is the organiser's own, else
+  the instance default (`:booking_legal_notice_url`, `:booking_privacy_policy_url`),
+  else `nil`. Always returns both keys; a `nil` profile yields the defaults.
+
+  The config is read at call time so runtime configuration takes effect.
+  """
+  @spec public_legal_links(profile | nil) :: legal_links()
+  def public_legal_links(profile) do
+    %{
+      legal_notice_url: legal_link(profile, :legal_notice_url, :booking_legal_notice_url),
+      privacy_policy_url: legal_link(profile, :privacy_policy_url, :booking_privacy_policy_url)
+    }
+  end
+
+  defp legal_link(profile, field, config_key),
+    do: (profile && Map.get(profile, field)) || Application.get_env(:tymeslot, config_key)
 
   @doc """
   Updates the full name for a profile.
@@ -238,15 +310,11 @@ defmodule Tymeslot.Profiles do
   # --- Timezone Management ---
 
   @doc """
-  Prefills the timezone for a profile based on a detected timezone.
+  Prefills the timezone for a profile based on a detected timezone; see
+  `Tymeslot.Profiles.Timezone.prefill_profile/2`.
   """
   @spec prefill_timezone(profile() | nil, String.t() | nil) :: profile() | nil
-  def prefill_timezone(nil, _detected_timezone), do: nil
-
-  def prefill_timezone(profile, detected_timezone) do
-    prefilled_tz = Timezone.prefill_timezone(profile.timezone, detected_timezone)
-    %{profile | timezone: prefilled_tz}
-  end
+  defdelegate prefill_timezone(profile, detected_timezone), to: Timezone, as: :prefill_profile
 
   @doc """
   Gives a profile with no timezone one, persisted: the detected (browser)
@@ -257,62 +325,27 @@ defmodule Tymeslot.Profiles do
   loaded, so a caller never holds a timezone that was not saved.
   """
   @spec ensure_timezone(profile(), String.t() | nil) :: {:ok, profile()}
-  def ensure_timezone(%ProfileSchema{} = profile, detected_timezone) do
-    case Timezone.prefill_timezone(profile.timezone, detected_timezone) do
-      unchanged when unchanged == profile.timezone ->
-        {:ok, profile}
-
-      timezone ->
-        case update_timezone(profile, timezone) do
-          {:ok, updated} ->
-            {:ok, updated}
-
-          {:error, reason} ->
-            Logger.warning("Could not persist a prefilled profile timezone",
-              profile_id: profile.id,
-              reason: LogFormat.reason(reason)
-            )
-
-            {:ok, profile}
-        end
-    end
-  end
+  defdelegate ensure_timezone(profile, detected_timezone), to: Timezone
 
   @doc """
   Gets the timezone for a user, returning the default if no profile exists.
   """
   @spec get_user_timezone(user_id) :: timezone
-  def get_user_timezone(user_id) do
-    case ProfileQueries.get_by_user_id(user_id) do
-      {:error, :not_found} -> get_default_timezone()
-      {:ok, profile} -> timezone(profile)
-    end
-  end
+  defdelegate get_user_timezone(user_id), to: Timezone, as: :for_user
 
   @doc """
-  A profile's timezone, or the default for a profile that has none set.
-
-  `profiles.timezone` is nullable, so this is the one rule for reading an
-  owner's clock: the booking page, time off, the free/busy feed and booking
-  limits all go through it, and so agree on where a nil-timezone host's day
-  begins. Takes anything carrying `:timezone`, or `nil` for no profile.
-
-  A blank zone, or one the time-zone database does not know
-  (`Timezones.valid?/1`), counts as none: every caller can shift into
-  whatever this returns.
+  A profile's timezone, or the default for a profile that has none set; see
+  `Tymeslot.Profiles.Timezone.of/1`, the one rule for reading an owner's
+  clock.
   """
   @spec timezone(map() | nil) :: timezone
-  def timezone(%{timezone: timezone}) when is_binary(timezone) do
-    if Timezones.valid?(timezone), do: timezone, else: get_default_timezone()
-  end
-
-  def timezone(_profile), do: get_default_timezone()
+  defdelegate timezone(profile), to: Timezone, as: :of
 
   @doc """
   Gets the default timezone.
   """
   @spec get_default_timezone() :: timezone
-  def get_default_timezone, do: "Europe/Tallinn"
+  defdelegate get_default_timezone, to: Timezone, as: :default
 
   @doc """
   Updates the timezone for a profile.
@@ -327,60 +360,56 @@ defmodule Tymeslot.Profiles do
   Generates a unique default username for a user.
   """
   @spec generate_default_username(user_id) :: username
-  def generate_default_username(user_id), do: Usernames.generate_default_username(user_id)
+  defdelegate generate_default_username(user_id), to: Usernames
+
+  @doc """
+  Suggests a booking link from a host's full name, or failing that their
+  `:email`, without writing anything; see
+  `Tymeslot.Profiles.Usernames.suggest/3`.
+  """
+  @spec suggest_username(String.t() | nil, user_id, keyword()) :: username
+  defdelegate suggest_username(full_name, user_id, opts \\ []), to: Usernames, as: :suggest
+
+  @doc """
+  Whether a username is no choice of the host's (blank, or the generated
+  default); see `Tymeslot.Profiles.Usernames.system_default?/2`.
+  """
+  @spec default_username?(username | nil, user_id) :: boolean()
+  defdelegate default_username?(username, user_id), to: Usernames, as: :system_default?
 
   @doc """
   Checks if a username is available.
   """
   @spec username_available?(username) :: boolean()
-  def username_available?(username), do: ProfileQueries.username_available?(username)
+  defdelegate username_available?(username), to: ProfileQueries
 
   @doc """
-  Whether `username` can become `profile`'s username, and if not, why.
-
-  Surrounding whitespace is ignored. The profile's own current username is
-  `:unchanged` and is never re-checked, so a handle chosen before its word was
-  reserved keeps working. Otherwise the format is checked first, then the
-  reserved list, then whether another profile already holds it. `profile` may
-  be `nil` when there is no profile yet.
-
-  The profile changeset enforces the same rules again on write, which is what
-  settles a username taken between this check and the save.
+  Whether `username` can become `profile`'s username, and if not, why; see
+  `Tymeslot.Profiles.Usernames.status/2`.
   """
   @spec username_status(profile() | map() | nil, term()) ::
           :unchanged | :ok | {:invalid, String.t()} | :reserved | :taken
-  def username_status(profile, username) when is_binary(username) do
-    candidate = String.trim(username)
+  defdelegate username_status(profile, username), to: Usernames, as: :status
 
-    if current_username?(profile, candidate),
-      do: :unchanged,
-      else: new_username_status(candidate)
-  end
+  @doc """
+  Brings typed text towards the accepted username shape (lowercase, spaces
+  to hyphens, disallowed characters dropped); see
+  `Tymeslot.Security.FieldValidators.UsernameValidator.normalise/1`.
+  """
+  @spec normalise_username(String.t()) :: username
+  defdelegate normalise_username(text), to: UsernameValidator, as: :normalise
 
-  def username_status(_profile, username), do: new_username_status(username)
+  @doc """
+  Why a username's shape is refused (`:required`, `{:too_short, min}`,
+  `{:too_long, max}`, `:format`), or `nil`; see
+  `Tymeslot.Security.FieldValidators.UsernameValidator.problem/2`.
+  """
+  @spec username_problem(term()) :: UsernameValidator.problem() | nil
+  defdelegate username_problem(username), to: UsernameValidator, as: :problem
 
-  defp current_username?(%{username: current}, candidate) when is_binary(current),
-    do: current == candidate
-
-  defp current_username?(_profile, _candidate), do: false
-
-  defp new_username_status(username) do
-    with :ok <- username_format_status(username),
-         :ok <- username_reserved_status(username) do
-      if ProfileQueries.username_available?(username), do: :ok, else: :taken
-    end
-  end
-
-  defp username_format_status(username) do
-    case UsernameValidator.validate(username) do
-      :ok -> :ok
-      {:error, message} -> {:invalid, message}
-    end
-  end
-
-  defp username_reserved_status(username) do
-    if ReservedPaths.reserved?(username), do: :reserved, else: :ok
-  end
+  @doc "The shortest and longest username accepted, as `{min, max}`."
+  @spec username_length_range() :: {pos_integer(), pos_integer()}
+  defdelegate username_length_range(), to: UsernameValidator, as: :length_range
 
   @doc """
   Why a profile changeset refused its username: `:taken` when another profile
@@ -388,19 +417,7 @@ defmodule Tymeslot.Profiles do
   else (a malformed username, or an error on another field).
   """
   @spec username_error(Ecto.Changeset.t()) :: :reserved | :taken | nil
-  def username_error(%Ecto.Changeset{errors: errors}) do
-    errors
-    |> Keyword.get_values(:username)
-    |> Enum.find_value(&username_error_kind/1)
-  end
-
-  defp username_error_kind({_message, opts}) do
-    cond do
-      opts[:constraint] == :unique -> :taken
-      opts[:validation] == :reserved -> :reserved
-      true -> nil
-    end
-  end
+  defdelegate username_error(changeset), to: Usernames, as: :error
 
   @doc """
   Changes a profile's username: the one path every username write takes, so
@@ -432,7 +449,7 @@ defmodule Tymeslot.Profiles do
   Returns a list of reserved paths.
   """
   @spec reserved_paths() :: [String.t()]
-  def reserved_paths, do: ReservedPaths.list()
+  defdelegate reserved_paths, to: ReservedPaths, as: :list
 
   # --- Scheduling Preferences ---
 
@@ -465,74 +482,58 @@ defmodule Tymeslot.Profiles do
   end
 
   @spec update_booking_limit(profile, atom(), String.t() | integer() | nil) :: result(profile)
-  def update_booking_limit(profile, field, value),
-    do: Scheduling.update_booking_limit(profile, field, value)
+  defdelegate update_booking_limit(profile, field, value), to: Scheduling
 
   # --- Avatar Management ---
 
   @doc """
-  Consumption callback for avatar upload.
-  Validates the upload using security policies before updating the profile.
+  Consumption callback for avatar upload; see
+  `Tymeslot.Profiles.Avatars.consume_upload/4`.
   """
   @spec consume_avatar_upload(profile(), map(), map(), map()) ::
           {:ok, profile() | {:error, any()}}
-  def consume_avatar_upload(profile, %{path: path}, entry, _metadata) do
-    uploaded_entry = %{
-      "path" => path,
-      "client_name" => entry.client_name,
-      "size" => entry.client_size
-    }
-
-    case Avatars.validate_upload(uploaded_entry) do
-      {:ok, validated_entry} ->
-        atom_entry = %{path: validated_entry["path"], client_name: validated_entry["client_name"]}
-
-        case Avatars.update_avatar(profile, atom_entry) do
-          {:ok, updated_profile} -> {:ok, updated_profile}
-          {:error, reason} -> {:ok, {:error, reason}}
-        end
-
-      {:error, validation_error} ->
-        {:ok, {:error, validation_error}}
-    end
-  end
+  defdelegate consume_avatar_upload(profile, upload, entry, metadata),
+    to: Avatars,
+    as: :consume_upload
 
   @spec delete_avatar(profile) :: result(profile)
-  def delete_avatar(profile), do: Avatars.delete_avatar(profile)
+  defdelegate delete_avatar(profile), to: Avatars
 
   @doc """
   Removes every avatar file stored for a deleted profile. See
   `Avatars.delete_all_files/1`.
   """
   @spec delete_avatar_files(pos_integer()) :: :ok | {:error, File.posix(), Path.t()}
-  def delete_avatar_files(profile_id), do: Avatars.delete_all_files(profile_id)
+  defdelegate delete_avatar_files(profile_id), to: Avatars, as: :delete_all_files
 
   @spec avatar_url(profile | nil, atom()) :: String.t()
-  def avatar_url(profile, version \\ :original), do: Avatars.avatar_url(profile, version)
+  defdelegate avatar_url(profile, version \\ :original), to: Avatars
 
   @doc """
   The generated fallback avatar as a data URI, for a profile or profile-shaped
   map without an uploaded image. See `Avatars.fallback_data_uri/2`.
   """
   @spec fallback_avatar_data_uri(map() | nil, non_neg_integer()) :: String.t()
-  def fallback_avatar_data_uri(profile, size \\ 300), do: Avatars.fallback_data_uri(profile, size)
+  defdelegate fallback_avatar_data_uri(profile, size \\ 300),
+    to: Avatars,
+    as: :fallback_data_uri
 
   @doc """
   Returns the public path to a profile's uploaded avatar image, or `nil` when
   none has been uploaded. Never returns a data URI (see `Avatars.uploaded_avatar_path/1`).
   """
   @spec uploaded_avatar_path(profile | nil) :: String.t() | nil
-  def uploaded_avatar_path(profile), do: Avatars.uploaded_avatar_path(profile)
+  defdelegate uploaded_avatar_path(profile), to: Avatars
 
   @doc """
   Returns the absolute URL of a profile's uploaded avatar image, or `nil` when
   none has been uploaded (see `Avatars.uploaded_avatar_url/1`).
   """
   @spec uploaded_avatar_url(profile | nil) :: String.t() | nil
-  def uploaded_avatar_url(profile), do: Avatars.uploaded_avatar_url(profile)
+  defdelegate uploaded_avatar_url(profile), to: Avatars
 
   @spec avatar_alt_text(profile | nil) :: String.t()
-  def avatar_alt_text(profile), do: Avatars.avatar_alt_text(profile)
+  defdelegate avatar_alt_text(profile), to: Avatars
 
   @doc """
   Gets a display name for greeting text.
@@ -554,9 +555,9 @@ defmodule Tymeslot.Profiles do
   Same precedence as `display_name/1`, for callers that hold a user rather
   than a profile (the email templates, for instance). `:profile` must be
   preloaded: raises `ArgumentError` when it is an
-  `Ecto.Association.NotLoaded` struct, since silently falling back to the
-  user's own name is indistinguishable from an email/password signup that
-  legitimately has none. Callers must fetch the user via a function that
+  `Ecto.Association.NotLoaded` struct, since a profile that is not loaded
+  would silently yield no name, which looks like an email/password signup
+  that legitimately has none. Callers must fetch the user via a function that
   preloads `:profile`, such as `Auth.UserQueries.get_user_with_profile/1`.
   """
   @spec user_display_name(map() | nil) :: String.t() | nil
@@ -601,8 +602,7 @@ defmodule Tymeslot.Profiles do
   """
   @spec add_embed_domains(profile, String.t()) ::
           {:ok, [String.t()]} | {:error, :empty_input | {:duplicates, [String.t()]}}
-  def add_embed_domains(%ProfileSchema{} = profile, domains_str),
-    do: EmbedDomains.add_embed_domains(profile, domains_str)
+  defdelegate add_embed_domains(profile, domains_str), to: EmbedDomains
 
   @doc """
   Updates the allowed embed domains for a profile.
@@ -611,12 +611,28 @@ defmodule Tymeslot.Profiles do
   def update_allowed_embed_domains(%ProfileSchema{} = profile, domains),
     do: ProfileQueries.update_embed_domains(profile, EmbedDomains.normalize(domains))
 
+  @doc """
+  Whether the host has allowed at least one site to embed their booking page.
+  The default, `["none"]`, and an empty list both block embedding everywhere.
+  """
+  @spec embedding_enabled?(%{allowed_embed_domains: [String.t()] | nil}) :: boolean()
+  def embedding_enabled?(%{allowed_embed_domains: domains}) when domains in [nil, [], ["none"]],
+    do: false
+
+  def embedding_enabled?(%{allowed_embed_domains: _domains}), do: true
+
   # --- Organizer Context ---
 
   @doc """
   Resolves organizer context from username, including profile and meeting types.
   """
   @spec resolve_organizer_context(username) :: {:ok, map()} | {:error, :profile_not_found}
-  def resolve_organizer_context(username),
-    do: OrganizerContext.resolve_organizer_context(username)
+  defdelegate resolve_organizer_context(username), to: OrganizerContext
+
+  @doc """
+  The organiser context for a profile already found (`get_organizer_by_username/1`),
+  wearing its booking page when it presents one.
+  """
+  @spec organizer_context(profile) :: map()
+  defdelegate organizer_context(profile), to: OrganizerContext, as: :for_organizer
 end

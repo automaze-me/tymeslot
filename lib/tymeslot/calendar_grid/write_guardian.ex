@@ -20,12 +20,13 @@ defmodule Tymeslot.CalendarGrid.WriteGuardian do
   When the LiveView goes down, or the grid is taken off the page while the
   LiveView lives on (`detach/0`), the guardian drives the queue itself: it
   settles the results it already holds and every later one with the same
-  `WriteQueue` functions, starts the writes they release, and ignores what
+  `WriteQueue` functions, starts the writes they release, sends the emails
+  an accepted change of who attends owes the attendees, and ignores what
   is only for the screen. A waiting write is applied to the event as the
   write before it left it, so it is started only once that write has
   answered, exactly as the grid would have done; an edit the provider could
   not take is saved for offline retry by
-  `Tymeslot.CalendarGrid.update_event/4` as usual.
+  `Tymeslot.CalendarGrid.Changes.update_event/4` as usual.
 
   A grid mounted again in the same LiveView takes the queue back
   (`adopt/2`), so that its new edits wait behind the ones still being
@@ -91,6 +92,7 @@ defmodule Tymeslot.CalendarGrid.WriteGuardian do
   alias Tymeslot.CalendarGrid.WriteResults
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Infrastructure.Tasks
+  alias Tymeslot.Meetings.AttendeeNotifications
 
   @registry Tymeslot.CalendarGrid.WriteGuardianRegistry
   @user_registry Tymeslot.CalendarGrid.WriteGuardianUserRegistry
@@ -149,7 +151,7 @@ defmodule Tymeslot.CalendarGrid.WriteGuardian do
   Hands the writes still queued by the calling LiveView to its guardian to
   drive on its own, because the grid that queued them is gone while the
   LiveView lives on. The guardian stays registered, so a grid mounted again
-  takes them back with `adopt/0`. A no-op when there is no guardian.
+  takes them back with `adopt/2`. A no-op when there is no guardian.
   """
   @spec detach() :: :ok
   def detach do
@@ -448,14 +450,15 @@ defmodule Tymeslot.CalendarGrid.WriteGuardian do
 
   defp apply_result(state, message) do
     {queue, effects} = WriteResults.apply_result(state.queue, message)
-    Enum.each(effects, &start_write(&1, state))
+    Enum.each(effects, &carry_out(&1, state))
     release_drained(%{state | queue: queue}, state.queue, [message])
   end
 
-  # Only a write reaches the provider; what else the queue asks for is for
-  # a screen there no longer is. The result goes to the LiveView as well,
-  # as its own writes' do, for a grid it mounts again.
-  defp start_write({:start, write, event}, %{owner: owner, user_id: user_id}) do
+  # A write reaches the provider, and an accepted change of who attends is
+  # owed its emails whether or not anyone is watching; what else the queue
+  # asks for is for a screen there no longer is. A write's result goes to
+  # the LiveView as well, as its own writes' do, for a grid it mounts again.
+  defp carry_out({:start, write, event}, %{owner: owner, user_id: user_id}) do
     tag = QueuedWrite.result_tag(write)
 
     {:ok, _pid} =
@@ -466,5 +469,16 @@ defmodule Tymeslot.CalendarGrid.WriteGuardian do
     :ok
   end
 
-  defp start_write(_screen_effect, _state), do: :ok
+  # In a task of its own, so that a failure to schedule the emails cannot
+  # take the queue down with the guardian.
+  defp carry_out({:membership_changed, original, updated}, %{user_id: user_id}) do
+    {:ok, _pid} =
+      Tasks.start_child(Tymeslot.TaskSupervisor, fn ->
+        AttendeeNotifications.membership_changed(original, updated, user_id)
+      end)
+
+    :ok
+  end
+
+  defp carry_out(_screen_effect, _state), do: :ok
 end

@@ -1,5 +1,6 @@
 defmodule Tymeslot.Meetings.CalendarEventSyncTest do
   use Tymeslot.DataCase, async: true
+  use Oban.Testing, repo: Tymeslot.Repo
 
   @moduletag :meetings
   @moduletag :integration
@@ -85,9 +86,9 @@ defmodule Tymeslot.Meetings.CalendarEventSyncTest do
         {:error, "Fatal server error"}
       end)
 
-      expect(Tymeslot.EmailServiceMock, :send_calendar_sync_error, fn _meeting, _reason -> :ok end)
-
       assert {:error, "Fatal server error"} = CalendarEventSync.create(meeting.id, 5)
+
+      assert_sync_error_enqueued(meeting.id, "Fatal server error")
     end
 
     test "updates from a fresh read when the event already exists at the meeting's UID" do
@@ -149,16 +150,17 @@ defmodule Tymeslot.Meetings.CalendarEventSyncTest do
     end
 
     test "recreates the event when the provider reports it as not found (404 recovery)" do
-      %{user: user, integration: integration, meeting: meeting} = setup_calendar_scenario()
+      %{integration: integration, meeting: meeting} = setup_calendar_scenario()
       uid = meeting.calendar_uid
 
       expect(Tymeslot.CalendarMock, :update_event, fn ^uid, _data, _ctx ->
         {:error, :not_found}
       end)
 
-      # Recovery path creates against the organizer's user id.
-      expect(Tymeslot.CalendarMock, :create_event, fn _data, id ->
-        assert id == user.id
+      # Recovery creates in the booking's own calendar, as a first create does.
+      meeting_id = meeting.id
+
+      expect(Tymeslot.CalendarMock, :create_event, fn _data, %MeetingSchema{id: ^meeting_id} ->
         {:ok, CreatedEvent.from_provider_event(%{"uid" => "new-google-event-id"})}
       end)
 
@@ -206,12 +208,9 @@ defmodule Tymeslot.Meetings.CalendarEventSyncTest do
         {:error, :precondition_failed}
       end)
 
-      expect(Tymeslot.EmailServiceMock, :send_calendar_sync_error, fn meeting, reason ->
-        assert {meeting.id, reason} == {meeting_id, :calendar_event_not_updatable}
-        :ok
-      end)
-
       assert {:error, :calendar_event_not_updatable} = CalendarEventSync.update(meeting_id, 5)
+
+      assert_sync_error_enqueued(meeting_id, "calendar_event_not_updatable")
     end
 
     test "returns {:error, :meeting_not_found} for a non-existent meeting" do
@@ -314,7 +313,7 @@ defmodule Tymeslot.Meetings.CalendarEventSyncTest do
       meeting: meeting
     } do
       expect(Tymeslot.CalendarMock, :create_event, fn _data, _ctx ->
-        {:ok, _meeting} = MeetingQueries.update_meeting(meeting, %{status: "cancelled"})
+        {:ok, _meeting} = MeetingQueries.update_meeting(meeting, %{status: :cancelled})
         {:ok, CreatedEvent.provider_minted("replacement-event")}
       end)
 
@@ -359,7 +358,7 @@ defmodule Tymeslot.Meetings.CalendarEventSyncTest do
     test "leaves the event of a meeting cancelled in the meantime to its delete job", %{
       meeting: meeting
     } do
-      {:ok, meeting} = MeetingQueries.update_meeting(meeting, %{status: "cancelled"})
+      {:ok, meeting} = MeetingQueries.update_meeting(meeting, %{status: :cancelled})
 
       # Any calendar call would fail the test: none is expected.
       assert :ok = CalendarEventSync.replace(meeting.id, "teams-event", 1)
@@ -374,7 +373,7 @@ defmodule Tymeslot.Meetings.CalendarEventSyncTest do
     # doesn't skip these as stale.
     test "deletes the event" do
       %{meeting: meeting} = setup_calendar_scenario()
-      {:ok, meeting} = MeetingQueries.update_meeting(meeting, %{status: "cancelled"})
+      {:ok, meeting} = MeetingQueries.update_meeting(meeting, %{status: :cancelled})
       uid = meeting.calendar_uid
 
       expect(Tymeslot.CalendarMock, :delete_event, fn ^uid, _ctx, _opts -> :ok end)
@@ -390,7 +389,7 @@ defmodule Tymeslot.Meetings.CalendarEventSyncTest do
       {:ok, meeting} =
         MeetingQueries.update_meeting(meeting, %{
           provider_event_id: provider_event_id,
-          status: "cancelled"
+          status: :cancelled
         })
 
       expect(Tymeslot.CalendarMock, :delete_event, fn ^provider_event_id, _ctx, _opts -> :ok end)
@@ -400,7 +399,7 @@ defmodule Tymeslot.Meetings.CalendarEventSyncTest do
 
     test "treats a not_found event as success (idempotent)" do
       %{meeting: meeting} = setup_calendar_scenario()
-      {:ok, meeting} = MeetingQueries.update_meeting(meeting, %{status: "cancelled"})
+      {:ok, meeting} = MeetingQueries.update_meeting(meeting, %{status: :cancelled})
       uid = meeting.calendar_uid
 
       expect(Tymeslot.CalendarMock, :delete_event, fn ^uid, _ctx, _opts ->
@@ -640,5 +639,11 @@ defmodule Tymeslot.Meetings.CalendarEventSyncTest do
       assert {:error, :calendar_mapping_persistence_failed} =
                CalendarEventSync.create(meeting.id, 1)
     end
+  end
+
+  defp assert_sync_error_enqueued(meeting_id, reason) do
+    action = "send_calendar_sync_error"
+    args = %{"action" => action, "meeting_id" => meeting_id, "error_reason" => reason}
+    assert_enqueued(worker: Tymeslot.Workers.EmailWorker, args: args)
   end
 end

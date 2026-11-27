@@ -14,32 +14,45 @@ defmodule TymeslotWeb.Themes.Shared.LiveHelpers.StepEntry do
     router: TymeslotWeb.Router,
     statics: TymeslotWeb.static_paths()
 
-  use Gettext, backend: TymeslotWeb.Gettext
-
   import Phoenix.Component, only: [assign: 3]
-  import Phoenix.LiveView, only: [connected?: 1, put_flash: 3, redirect: 2]
+  import Phoenix.LiveView, only: [connected?: 1, redirect: 2]
 
+  alias Phoenix.HTML.Form
+  alias Tymeslot.BookingPages
+  alias Tymeslot.BookingPages.BookingPageSchema
   alias Tymeslot.Bookings.SubmissionToken
+  alias Tymeslot.ContentTranslations
   alias Tymeslot.CustomFields
   alias Tymeslot.Meetings.SeatBroadcast
   alias Tymeslot.MeetingTypes
+  alias Tymeslot.MeetingTypes.FixedDates
+  alias Tymeslot.Profiles.ProfileSchema
   alias Tymeslot.Scheduling.ThemeFlow
   alias TymeslotWeb.Helpers.ClientIP
 
   alias TymeslotWeb.Live.Scheduling.{
     AvailabilityHelpers,
+    BookingConfig,
     CalendarHelpers,
+    EntryRefusal,
     NextAvailable,
     OrganizerHelpers
   }
 
   alias TymeslotWeb.Themes.Shared.BookingLocation
+  alias TymeslotWeb.Themes.Shared.ChosenLength
   alias TymeslotWeb.Themes.Shared.CustomQuestions.Engine, as: QEngine
   alias TymeslotWeb.Themes.Shared.GuestBooking
   alias TymeslotWeb.Themes.Shared.Journey.Facts.Answers
+  alias TymeslotWeb.Themes.Shared.Journey.Facts.Series
   alias TymeslotWeb.Themes.Shared.Journey.Progress
   alias TymeslotWeb.Themes.Shared.Journey.Runtime
+  alias TymeslotWeb.Themes.Shared.LiveHelpers.InvitationGate
+  alias TymeslotWeb.Themes.Shared.PathHandlers
   alias TymeslotWeb.Themes.Shared.ReschedulePin
+
+  # The fields the visitor types into the booking form.
+  @booking_fields Enum.map(BookingConfig.booking_field_spec(), &elem(&1, 0))
 
   @doc """
   Assigns a meeting type based on duration if organizer context is present.
@@ -51,7 +64,7 @@ defmodule TymeslotWeb.Themes.Shared.LiveHelpers.StepEntry do
   def maybe_assign_meeting_type(socket, duration) do
     duration_str = if is_integer(duration), do: "#{duration}min", else: duration
 
-    if socket.assigns[:username_context] && socket.assigns[:organizer_user_id] do
+    if resolves_meeting_type?(socket.assigns) do
       case resolve_meeting_type(socket, duration_str) do
         nil -> socket
         meeting_type -> assign_meeting_type(socket, meeting_type)
@@ -61,16 +74,76 @@ defmodule TymeslotWeb.Themes.Shared.LiveHelpers.StepEntry do
     end
   end
 
+  @doc """
+  Resolves the type a `?duration=` link names, as `maybe_assign_meeting_type/2`
+  does, and sends a link naming a type this address does not offer on to the
+  type's own address, with the rest of the page's query (the day, an embed's
+  parameters), the way a type's own link at the wrong address is
+  (`resolve_slug_meeting_type/4`). `?duration=` resolves by slug, so the
+  redirect tells the visitor nothing their link did not already name. An
+  invitation-only type is not sent on: its address admits no one without an
+  invitation, which a `?duration=` link never carries.
+  """
+  @spec resolve_duration_link(Phoenix.LiveView.Socket.t(), String.t() | nil) ::
+          Phoenix.LiveView.Socket.t()
+  def resolve_duration_link(socket, nil), do: socket
+
+  def resolve_duration_link(socket, slug) do
+    socket = maybe_assign_meeting_type(socket, slug)
+
+    with nil <- socket.assigns[:meeting_type],
+         true <- resolves_meeting_type?(socket.assigns),
+         %ProfileSchema{} = profile <- socket.assigns[:organizer_profile],
+         %{invitation_only: false} = meeting_type <-
+           ThemeFlow.resolve_meeting_type_for_slug(socket.assigns.organizer_user_id, slug) do
+      query = Map.drop(socket.assigns[:page_query_params] || %{}, ["duration", "step"])
+
+      redirect(socket,
+        to:
+          profile
+          |> BookingPages.meeting_type_path(meeting_type)
+          |> PathHandlers.with_query(query)
+      )
+    else
+      _resolved_or_unknown -> socket
+    end
+  end
+
+  @doc """
+  Whether this page can resolve a meeting type at all: only an organiser's
+  page can (a theme preview has no organiser). `maybe_assign_meeting_type/2`
+  resolves nothing elsewhere, so a caller waiting for a resolved type must
+  ask this first, or it waits for one that never comes.
+  """
+  @spec resolves_meeting_type?(map()) :: boolean()
+  def resolves_meeting_type?(assigns),
+    do: is_binary(assigns[:username_context]) and is_integer(assigns[:organizer_user_id])
+
   # A reschedule stays on the meeting's own type, because that is the one whose
   # rules the submit will be validated against. Everything else picks by
   # duration, which is what the visitor actually chose.
   defp resolve_meeting_type(socket, duration_str) do
     ReschedulePin.meeting_type(socket) ||
-      ThemeFlow.resolve_meeting_type_for_duration(
-        socket.assigns[:organizer_user_id],
-        duration_str
-      )
+      socket.assigns[:organizer_user_id]
+      |> ThemeFlow.resolve_meeting_type_for_duration(duration_str)
+      |> offered_here(socket.assigns)
   end
+
+  # The lookup by duration spans every type the organiser has, so a
+  # `?duration=` or a crafted `select_duration` could otherwise book, under
+  # this address and recorded against its page, a type it does not offer, a
+  # private one included. Only a type the address lists, or the one already
+  # held (entered by its own address, which `at_own_address?/2` checked), is
+  # taken; any other is treated as an unknown duration.
+  defp offered_here(%{id: id} = meeting_type, assigns) do
+    held = assigns[:meeting_type]
+    listed = assigns[:meeting_types] || []
+
+    if (is_map(held) and held.id == id) or Enum.any?(listed, &(&1.id == id)),
+      do: meeting_type
+  end
+
+  defp offered_here(nil, _assigns), do: nil
 
   @doc """
   Assigns `value` under `key` when it is a string, and leaves the socket alone
@@ -115,9 +188,31 @@ defmodule TymeslotWeb.Themes.Shared.LiveHelpers.StepEntry do
   """
   @spec handle_schedule_entry(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
   def handle_schedule_entry(socket, params) do
-    case resolve_entry_meeting_type(socket, params) do
-      {:unresolvable, socket} -> socket
-      {:ok, socket} -> do_handle_schedule_entry(socket, params)
+    case resolve_entry_meeting_type(socket, params, :schedule) do
+      {:unresolvable, socket} ->
+        socket
+
+      {:ok, socket} ->
+        if closed?(socket),
+          do: leave(socket, :no_times_open),
+          else: do_handle_schedule_entry(socket, params)
+    end
+  end
+
+  # A one-to-one type offering fixed dates with no time left to book would
+  # open on a calendar with no day to pick and nothing saying why, so its
+  # link leads to the booking page instead, as an invalid one does, saying so.
+  # A group type's page says why itself (the event has ended, a session is
+  # full), and a reschedule is let through: the booking being moved holds a
+  # time the calendar offers it.
+  defp closed?(socket) do
+    case socket.assigns[:meeting_type] do
+      %{} = meeting_type ->
+        FixedDates.offered_times?(meeting_type) and not ReschedulePin.pinned?(socket) and
+          not FixedDates.open_for_booking?(meeting_type)
+
+      _none ->
+        false
     end
   end
 
@@ -127,12 +222,15 @@ defmodule TymeslotWeb.Themes.Shared.LiveHelpers.StepEntry do
   # link can name a different type outright. Only when the pin comes back empty
   # (not a reschedule, a whole booking whose type has since been deleted, or a
   # seat on another organiser's meeting) does the slug decide, which is what
-  # a fresh booking uses.
-  defp resolve_entry_meeting_type(socket, params) do
-    if ReschedulePin.pinned?(socket) do
-      {:ok, socket}
-    else
-      resolve_slug_meeting_type(socket, normalize_duration_param(params))
+  # a fresh booking uses. `step` is the step being entered, `:schedule` or
+  # `:booking`, which a type found at another address is sent on to there.
+  defp resolve_entry_meeting_type(socket, params, step) do
+    slug = normalize_duration_param(params)
+
+    cond do
+      ReschedulePin.pinned?(socket) -> {:ok, socket}
+      is_nil(slug) -> readmit_held(socket, params)
+      true -> resolve_slug_meeting_type(socket, slug, params, step)
     end
   end
 
@@ -143,48 +241,140 @@ defmodule TymeslotWeb.Themes.Shared.LiveHelpers.StepEntry do
   # custom-field snapshot, schedule, buffers and booking limits, and leaving
   # the duration to an unbounded parse of the slug itself.
   #
-  # Returns `{:unresolvable, socket}` — already flashed and redirected — when
-  # the organiser has no type for this slug.
-  defp resolve_slug_meeting_type(socket, slug) do
+  # Returns `{:unresolvable, socket}`, already redirected, when the organiser
+  # has no type for this slug (flashed), or when the type's one address is not
+  # the one in the URL (`at_own_address?/2`): that goes to the same step at
+  # the type's address, so the link still books it, the booking is recorded
+  # against the page that offers it, and each type has one address to share.
+  defp resolve_slug_meeting_type(socket, slug, params, step) do
     if is_binary(socket.assigns[:username_context]) and is_binary(slug) do
       socket.assigns[:organizer_user_id]
       |> ThemeFlow.resolve_meeting_type_for_slug(slug)
-      |> assign_resolved_meeting_type(socket)
+      |> assign_resolved_meeting_type(socket, params, step)
     else
       {:ok, socket}
     end
   end
 
-  defp assign_resolved_meeting_type(nil, socket) do
-    {:unresolvable,
-     socket
-     |> put_flash(:error, dgettext("booking", "Invalid meeting type"))
-     |> redirect(to: invalid_meeting_type_redirect_path(socket))}
+  defp assign_resolved_meeting_type(nil, socket, _params, _step),
+    do: refuse(socket, :invalid_type)
+
+  defp assign_resolved_meeting_type(meeting_type, socket, params, step) do
+    profile = socket.assigns[:organizer_profile]
+
+    if at_own_address?(profile, meeting_type),
+      do: admit(socket, meeting_type, params),
+      else: {:unresolvable, redirect(socket, to: own_address(socket, meeting_type, params, step))}
   end
 
-  defp assign_resolved_meeting_type(meeting_type, socket) do
-    {:ok, assign_meeting_type(socket, meeting_type)}
-  end
+  # The entry gate of an invitation-only type (`InvitationGate`): the invitation
+  # it admits on becomes `:invitation` for the submit to claim. It runs after
+  # the redirect to the type's own address, which carries `?invite=` along with
+  # the page's query.
+  defp admit(socket, meeting_type, params) do
+    case InvitationGate.check(socket, meeting_type, params) do
+      {:ok, invitation} ->
+        {:ok, socket |> assign(:invitation, invitation) |> assign_meeting_type(meeting_type)}
 
-  # Carries the reschedule context across the redirect so a bad slug doesn't
-  # silently turn a reschedule into a new, duplicate booking.
-  defp invalid_meeting_type_redirect_path(socket) do
-    base = ~p"/#{socket.assigns[:username_context]}"
-
-    case socket.assigns[:reschedule_meeting_uid] do
-      uid when is_binary(uid) and uid != "" ->
-        "#{base}?#{URI.encode_query(%{"reschedule_meeting_uid" => uid})}"
-
-      _other ->
-        base
+      {:error, reason} ->
+        refuse(socket, reason)
     end
   end
 
-  @doc "Makes `meeting_type` the one this booking is for, with its questions, locations and booking window."
+  # An entry that names no type (the flow restarting on the type it holds)
+  # checks the held invitation-only type's invitation again: a link spent by
+  # the booking just made must not open the schedule for another.
+  defp readmit_held(socket, params) do
+    with %{} = meeting_type <- InvitationGate.held_type(socket),
+         {:error, reason} <- InvitationGate.check(socket, meeting_type, params) do
+      refuse(socket, reason)
+    else
+      _admitted_or_none -> {:ok, socket}
+    end
+  end
+
+  # Flashes why the entry was refused and sends the guest to the profile; an
+  # embed, where the flash cannot travel, carries the reason in the redirect
+  # (`EntryRefusal`).
+  defp refuse(socket, reason), do: {:unresolvable, leave(socket, reason)}
+
+  defp leave(socket, reason) do
+    socket
+    |> EntryRefusal.put(reason)
+    |> redirect(to: invalid_meeting_type_redirect_path(socket, reason))
+  end
+
+  # A booking page serves the types it lists, and those listed nowhere
+  # (`BookingPages.serves?/2`); the host's own page serves every type but
+  # one hidden from it and listed on a page, whose address is that page's
+  # (`BookingPages.home_page/1`). A demo organiser has no pages.
+  defp at_own_address?(%ProfileSchema{booking_page: %BookingPageSchema{} = page}, meeting_type),
+    do: BookingPages.serves?(page, meeting_type)
+
+  defp at_own_address?(%ProfileSchema{}, meeting_type),
+    do: is_nil(BookingPages.home_page(meeting_type))
+
+  defp at_own_address?(_demo_organiser, _meeting_type), do: true
+
+  # The step at the type's own address, with the page's query (an embed's
+  # parameters, a preview, a timezone): the one `handle_params` applied, or
+  # on a mount that enters before it, the URL's.
+  defp own_address(socket, meeting_type, params, step) do
+    path = BookingPages.meeting_type_path(socket.assigns.organizer_profile, meeting_type)
+    path = if step == :booking, do: path <> "/book", else: path
+
+    query =
+      case socket.assigns[:page_query_params] do
+        query when is_map(query) and map_size(query) > 0 -> query
+        _not_applied -> PathHandlers.query_params(params)
+      end
+
+    PathHandlers.with_query(path, query)
+  end
+
+  # Carries the reschedule context across the redirect so a bad slug doesn't
+  # silently turn a reschedule into a new, duplicate booking, and a demo's
+  # chosen theme so the visitor lands on the theme they were viewing. Inside
+  # an embed the redirect stays an embed (`PathHandlers.put_embed_params/2`,
+  # from verified assigns only), or the guest would see the full profile page
+  # in the host's iframe, and carries `reason`, which the embed's lost flash
+  # cannot (`EntryRefusal.put_param/3`). The language the visitor picked, when
+  # it is the page's, goes along too: an embed's iframe gets no session to
+  # remember it.
+  defp invalid_meeting_type_redirect_path(socket, reason) do
+    query =
+      case socket.assigns[:reschedule_meeting_uid] do
+        uid when is_binary(uid) and uid != "" -> %{"reschedule_meeting_uid" => uid}
+        _other -> %{}
+      end
+
+    query =
+      query
+      |> Map.merge(picked_locale_param(socket.assigns))
+      |> Map.merge(PathHandlers.demo_theme_param(socket.assigns))
+      |> PathHandlers.put_embed_params(socket)
+      |> EntryRefusal.put_param(socket, reason)
+
+    PathHandlers.with_query("/" <> socket.assigns[:username_context], query)
+  end
+
+  defp picked_locale_param(%{locale_choice: locale, locale: locale}) when is_binary(locale),
+    do: %{"locale" => locale}
+
+  defp picked_locale_param(_assigns), do: %{}
+
+  @doc "Makes `meeting_type` the one this booking is for, with its questions, series offer, locations and booking window."
   @spec assign_meeting_type(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
   def assign_meeting_type(socket, meeting_type) do
+    # Looked up afresh, not taken from the page's (already translated) list,
+    # so its texts are put into the page's content language here, before the
+    # questions and locations are read from it.
+    meeting_type = ContentTranslations.localise(meeting_type, socket.assigns[:content_locale])
+
     socket
+    |> ChosenLength.keep_if_offered(meeting_type)
     |> assign(:meeting_type, meeting_type)
+    |> Series.assign_offer(meeting_type)
     |> assign(:engine, refreshed_engine(socket, meeting_type))
     |> maybe_subscribe_to_group_seats()
     |> BookingLocation.assign_for_meeting_type(
@@ -258,9 +448,10 @@ defmodule TymeslotWeb.Themes.Shared.LiveHelpers.StepEntry do
       # booking window is dropped here, and `NextAvailable` lands the booker.
       |> CalendarHelpers.anchor_on_selection()
 
-    # Trigger month availability fetch in background if not already loading or loaded for this month
+    # Trigger the month availability fetch in the background, unless the
+    # meeting type's choice has just started the same one.
     if AvailabilityHelpers.can_fetch_availability?(socket) do
-      AvailabilityHelpers.fetch_month_availability_async(socket)
+      AvailabilityHelpers.ensure_month_availability(socket)
     else
       socket
     end
@@ -274,13 +465,13 @@ defmodule TymeslotWeb.Themes.Shared.LiveHelpers.StepEntry do
   @spec handle_booking_entry(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
   def handle_booking_entry(socket, params) do
     if selection_made?(socket, params) || reschedule?(socket, params) do
-      case resolve_entry_meeting_type(socket, params) do
+      case resolve_entry_meeting_type(socket, params, :booking) do
         {:unresolvable, socket} ->
           socket
 
         {:ok, socket} ->
           socket
-          |> maybe_route_to_questions()
+          |> route_to_series_or_questions()
           |> do_handle_booking_entry(params)
       end
     else
@@ -312,7 +503,13 @@ defmodule TymeslotWeb.Themes.Shared.LiveHelpers.StepEntry do
     slug = socket.assigns[:selected_duration] || params["slug"]
 
     if is_binary(username) && is_binary(slug) do
-      redirect(socket, to: ~p"/#{username}/#{slug}")
+      query =
+        socket.assigns
+        |> PathHandlers.demo_theme_param()
+        |> Map.merge(PathHandlers.invite_param(socket.assigns))
+        |> PathHandlers.put_embed_params(socket)
+
+      redirect(socket, to: PathHandlers.with_query("/#{username}/#{slug}", query))
     else
       redirect(socket, to: ~p"/")
     end
@@ -331,6 +528,21 @@ defmodule TymeslotWeb.Themes.Shared.LiveHelpers.StepEntry do
   # enter the attendee's moment again, and again. That is read from the
   # journey, not from `current_state`, which a navigator may update only
   # after the moment has opened.
+  # A `/book` link on a meeting type booked as a series reaches the details
+  # before the series was chosen: the series' moment comes first, as the
+  # questions' does, and moving on from it lands back here.
+  defp route_to_series_or_questions(socket) do
+    journey = socket.assigns.journey
+    series_moment = Progress.moment_for(journey, :series)
+
+    if Series.required?(socket.assigns) and not Series.known?(socket.assigns) and
+         series_moment != Progress.moment_for(journey, :attendee) do
+      Runtime.transition_to(socket, series_moment, %{})
+    else
+      maybe_route_to_questions(socket)
+    end
+  end
+
   defp maybe_route_to_questions(socket) do
     journey = socket.assigns.journey
     answers_moment = Progress.moment_for(journey, :answers)
@@ -358,15 +570,31 @@ defmodule TymeslotWeb.Themes.Shared.LiveHelpers.StepEntry do
     form_data =
       ThemeFlow.build_booking_form_data(
         socket.assigns[:seat_move_context] || socket.assigns[:reschedule_context],
-        fragment_prefill(socket)
+        Map.merge(InvitationGate.prefill(socket.assigns[:invitation]), fragment_prefill(socket))
       )
 
     socket
-    |> OrganizerHelpers.setup_form_state(form_data, as: :booking)
+    |> OrganizerHelpers.setup_form_state(Map.merge(form_data, typed_fields(socket)), as: :booking)
     |> GuestBooking.assign_seat_cap()
     |> assign(:client_ip, client_ip)
     |> assign(:submission_token, submission_token)
     |> assign(:submission_processed, false)
+  end
+
+  # What the visitor typed into the form while it was open earlier in this
+  # page view: the attendee moment closes when the time is forgotten (another
+  # day picked, Back on a paged journey, a taken slot) and opens afresh, and
+  # its name, email and message are carried over the prefill rather than
+  # lost. Only those fields: the token and everything else are made anew.
+  # The booking reaching its confirmation, and a restart, drop the form.
+  defp typed_fields(socket) do
+    case socket.assigns[:form] do
+      %Form{params: params} when is_map(params) ->
+        Map.take(params, @booking_fields)
+
+      _none ->
+        %{}
+    end
   end
 
   defp fragment_prefill(%{assigns: %{reschedule_meeting_uid: uid}}) when is_binary(uid), do: %{}

@@ -35,7 +35,8 @@ defmodule Tymeslot.Availability.Calculate do
           optional(:travel_periods) => list(term()),
           optional(:profile_id) => integer() | nil,
           optional(:ignore_event_uids) => MapSet.t(String.t()),
-          optional(:limit_exempt_starts) => MapSet.t(integer())
+          optional(:limit_exempt_starts) => MapSet.t(integer()),
+          optional(:offered_starts) => [DateTime.t()]
         }
 
   @typedoc "The scheduling policy values an `availability_config` carries."
@@ -416,13 +417,20 @@ defmodule Tymeslot.Availability.Calculate do
   `BusinessHours` falls back to a query per date whenever the key is absent, so
   any caller iterating dates has to prefetch or pay a round trip per day.
   Existing keys win, so a caller that already has the data can pass it through.
+
+  A config that carries `:profile_id` gets the window's travel periods too
+  (`prefetch_travel_periods/4`), with or without a schedule: `OwnerFrame`
+  likewise falls back to a query per date without them, and every caller that
+  prefetches a window's schedule needs its trips for the same dates.
   """
   @spec prefetch_schedule_data(availability_config(), integer() | nil, Date.t(), Date.t()) ::
           availability_config()
-  def prefetch_schedule_data(config, nil, _start_date, _end_date), do: config
+  def prefetch_schedule_data(config, nil, start_date, end_date),
+    do: prefetch_travel_periods(config, Map.get(config, :profile_id), start_date, end_date)
 
   def prefetch_schedule_data(config, schedule_id, start_date, end_date) do
     config
+    |> prefetch_travel_periods(Map.get(config, :profile_id), start_date, end_date)
     |> Map.put_new_lazy(:weekly_schedule, fn ->
       WeeklyAvailabilityQueries.get_weekly_schedule_with_breaks(schedule_id)
     end)
@@ -441,11 +449,11 @@ defmodule Tymeslot.Availability.Calculate do
   @doc """
   Loads the travel periods overlapping `start_date..end_date` into `config`.
 
-  A sibling of `prefetch_schedule_data/4` rather than part of it, because that
-  function is keyed by `schedule_id` and returns early when there is none,
-  while travel periods hang off the profile and apply to every meeting type.
-  Folding them in would silently skip the trip load for any caller without a
-  schedule.
+  Travel periods hang off the profile rather than the schedule and apply to
+  every meeting type, so this is keyed by the profile. `prefetch_schedule_data/4`
+  calls it for the config's own `:profile_id`, with a schedule or without one;
+  a caller that holds the profile but no `:profile_id` in its config calls it
+  directly.
 
   `OwnerFrame` falls back to a query per date whenever `:travel_periods` is
   absent and `:profile_id` is set, so any caller iterating dates has to

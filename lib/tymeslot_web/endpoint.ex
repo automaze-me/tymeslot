@@ -23,7 +23,7 @@ defmodule TymeslotWeb.Endpoint do
     # Use a stable, non-secret salt. secret_key_base is the actual secret.
     signing_salt:
       Application.compile_env(:tymeslot, [TymeslotWeb.Endpoint, :session_signing_salt]),
-    # Changed from "Strict" to "Lax" to allow OAuth callbacks
+    # Lax is required so the session cookie accompanies OAuth callbacks.
     same_site: "Lax",
     http_only: true,
     secure: Application.compile_env(:tymeslot, :secure_cookies, false)
@@ -85,6 +85,11 @@ defmodule TymeslotWeb.Endpoint do
   # when deploying your static files in production.
   plug :serve_robots
 
+  @unversioned_cache_control (case Application.compile_env(:tymeslot, :environment) do
+                                :dev -> "public"
+                                _env -> "public, max-age=3600, must-revalidate"
+                              end)
+
   # Precompiled `*.zst` and `*.gz` siblings (written by `mix phx.digest`) are
   # served in preference to the plain asset, best-first. The list is empty
   # outside production, where the watchers rebuild the plain file but never its
@@ -98,8 +103,11 @@ defmodule TymeslotWeb.Endpoint do
     # a bare `public`, which browsers treat as "revalidate every time". An
     # hour of freshness plus the ETag revalidation Plug.Static already sends
     # keeps them out of the critical path on repeat visits without risking a
-    # stale asset for long.
-    cache_control_for_etags: "public, max-age=3600, must-revalidate",
+    # stale asset for long. Development keeps the bare `public`: nothing is
+    # digested there, so every asset is unfingerprinted and an hour of
+    # freshness would let a reload run yesterday's CSS and JS against a fresh
+    # build.
+    cache_control_for_etags: @unversioned_cache_control,
     only: TymeslotWeb.static_paths() ++ ["embed.js"],
     # embed.js is a standalone file at the root (not under /assets/).
     # `only` handles the canonical /embed.js path.
@@ -191,11 +199,13 @@ defmodule TymeslotWeb.Endpoint do
   # Derive client IP from proxy headers. RemoteIp reads no application config,
   # so its options belong here. `headers:` narrows its default list to the two
   # the socket path reads: `forwarded` and `x-client-ip` would let a client that
-  # a proxy does not strip them from name its own rate-limit key. `clients:` is
-  # an MFA so the `:trust_private_client_ips` flag is read at runtime.
+  # a proxy does not strip them from name its own rate-limit key. `clients:` and
+  # `proxies:` are MFAs so the `:trust_private_client_ips` flag and the
+  # `:trusted_proxies` ranges are read at runtime.
   plug RemoteIp,
     headers: ~w[x-forwarded-for x-real-ip],
-    clients: {__MODULE__, :remote_ip_clients, []}
+    clients: {__MODULE__, :remote_ip_clients, []},
+    proxies: {__MODULE__, :remote_ip_proxies, []}
 
   plug Plug.Telemetry,
     event_prefix: [:phoenix, :endpoint],
@@ -213,12 +223,20 @@ defmodule TymeslotWeb.Endpoint do
     {["healthcheck"], :debug},
     {["auth", "verify-complete"], false},
     {["auth", "reset-password", :_], false},
+    {["auth", "invitation", :_], false},
     {["auth", "oauth", "confirm", :_], false},
     {["email-change", :_], false},
     {["guest", :_], false},
     {["seat", :_], false},
     {["free-busy", :_], false},
     {["meeting-request", :_], false},
+    {["verify-booking", :_], false},
+    {["invite", :_], false},
+    # Stripe's return pages for a paid booking: the meeting id in the path
+    # leads to the meeting, and the cancelled page's retry link can carry the
+    # booking's invitation token.
+    {["themes", :_, "payment-processing", :_], false},
+    {["themes", :_, "payment-cancelled", :_], false},
     {[:_, "poll", :_], false},
     # Exact patterns: `/:username/meeting/book` is the booking page of a
     # meeting type slugged "meeting". The meeting uid alone authorises
@@ -229,7 +247,11 @@ defmodule TymeslotWeb.Endpoint do
     {[:_, "meeting", :_, "calendar.ics"], false},
     # The same pages linked without a username (`MeetingLinkController`).
     {["meeting", :_, "cancel"], false},
-    {["meeting", :_, "reschedule"], false}
+    {["meeting", :_, "reschedule"], false},
+    # A booking series' page: its uid is the booker's bearer, as a
+    # meeting's is. `/:username/series` alone is a meeting type's page.
+    {[:_, "series", :_], false},
+    {["series", :_], false}
   ]
 
   @request_log_levels @core_request_log_levels ++
@@ -256,16 +278,21 @@ defmodule TymeslotWeb.Endpoint do
   defp path_prefix?([segment | pattern], [segment | rest]), do: path_prefix?(pattern, rest)
   defp path_prefix?(_pattern, _path_info), do: false
 
-  # Called by RemoteIp on every request. A local function rather than an MFA
+  # Called by RemoteIp on every request. Local functions rather than MFAs
   # naming `ClientIP` directly, so the plug options add no compile-time
   # dependency from the endpoint.
   @doc false
   @spec remote_ip_clients() :: [String.t()]
   def remote_ip_clients, do: ClientIP.remote_ip_clients()
 
+  @doc false
+  @spec remote_ip_proxies() :: [String.t()]
+  def remote_ip_proxies, do: ClientIP.remote_ip_proxies()
+
   # After telemetry, so the redirect is logged under the same suppression
   # rules as the page it points at.
   plug TymeslotWeb.Plugs.TrailingSlashRedirectPlug
+  plug TymeslotWeb.Plugs.RejectMalformedPathPlug
 
   # Use custom body reader to cache raw body for webhooks needed for signature verification
   # Length reduced to 5MB for security; webhooks are typically much smaller.

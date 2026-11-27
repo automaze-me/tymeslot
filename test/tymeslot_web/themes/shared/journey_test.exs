@@ -13,7 +13,16 @@ defmodule TymeslotWeb.Themes.Shared.JourneyTest do
   }
 
   alias TymeslotWeb.Themes.Shared.Journey
-  alias TymeslotWeb.Themes.Shared.Journey.Facts.{Answers, Attendee, MeetingType, Slot}
+
+  alias TymeslotWeb.Themes.Shared.Journey.Facts.{
+    Answers,
+    Attendee,
+    Length,
+    MeetingType,
+    Series,
+    Slot
+  }
+
   alias TymeslotWeb.Themes.Shared.Journey.Moment
 
   # A navigator with every callback and no behaviour, so the checks can be
@@ -105,10 +114,12 @@ defmodule TymeslotWeb.Themes.Shared.JourneyTest do
   end
 
   describe "facts/0" do
-    test "holds the four shipped facts by key" do
+    test "holds the six shipped facts by key" do
       assert Journey.facts() == %{
                meeting_type: MeetingType,
+               length: Length,
                slot: Slot,
+               series: Series,
                answers: Answers,
                attendee: Attendee
              }
@@ -137,13 +148,26 @@ defmodule TymeslotWeb.Themes.Shared.JourneyTest do
                  {:questions, collects: [:answers], component: QuestionsStep},
                  {:booking, collects: [:attendee], component: BookingStep}
                ],
-               outcomes: %{confirmation: ConfirmationStep, awaiting_payment: :shared}
+               outcomes: %{confirmation: ConfirmationStep, awaiting_payment: :shared},
+               url: :route
+             ]
+    end
+
+    test "puts a theme's series step after the time and before the questions" do
+      steps = Map.put(@steps, :series, ScheduleStep)
+
+      assert Keyword.fetch!(Journey.classic(steps), :moments) == [
+               {:overview, collects: [:meeting_type], component: OverviewStep},
+               {:schedule, collects: [:slot], component: ScheduleStep},
+               {:series, collects: [:series], component: ScheduleStep},
+               {:questions, collects: [:answers], component: QuestionsStep},
+               {:booking, collects: [:attendee], component: BookingStep}
              ]
     end
   end
 
   describe "new/1 and moment/2" do
-    test "turns each moment entry into a Moment, and the payment wait defaults to the shared one" do
+    test "turns each moment entry into a Moment; the payment wait defaults to the shared one, the address to the facts" do
       journey = Journey.new(questions_first())
 
       assert [%Moment{key: :offer, collects: [:meeting_type], defaults: []} | _rest] =
@@ -152,6 +176,8 @@ defmodule TymeslotWeb.Themes.Shared.JourneyTest do
       assert journey.outcomes == %{confirmation: ConfirmationStep, awaiting_payment: :shared}
       assert %Moment{component: ScheduleStep} = Journey.moment(journey, :when)
       assert Journey.moment(journey, :confirmation) == nil
+      assert journey.url == :facts
+      assert Journey.new(Journey.classic(@steps)).url == :route
     end
 
     test "required_facts/2 leaves out what this booking does not need" do
@@ -314,6 +340,12 @@ defmodule TymeslotWeb.Themes.Shared.JourneyTest do
                      end)
                      |> build!()
                    end
+    end
+
+    test "refuses an address rule that is neither :facts nor :route" do
+      assert_raise CompileError, ~r/url :screen is not :facts or :route/, fn ->
+        build!(Keyword.put(questions_first(), :url, :screen))
+      end
     end
 
     test "refuses a navigator that is not one" do

@@ -22,7 +22,7 @@ defmodule Tymeslot.Meetings.ExternalCalendarChangesTeamsRoomTest do
   @moduletag :meetings
   @moduletag :video
 
-  alias Tymeslot.Meetings
+  alias Tymeslot.Meetings.ExternalCalendar
   alias Tymeslot.Meetings.MeetingQueries
 
   @teams_event_id "AAMkAGI2TGuLAAA="
@@ -39,7 +39,7 @@ defmodule Tymeslot.Meetings.ExternalCalendarChangesTeamsRoomTest do
         provider_event_id: @booking_event_id,
         video_provider: "teams",
         video_room_id: @teams_event_id,
-        status: "confirmed"
+        status: :confirmed
       )
 
     %{integration: integration, meeting: meeting}
@@ -50,7 +50,7 @@ defmodule Tymeslot.Meetings.ExternalCalendarChangesTeamsRoomTest do
   describe "a deleted Teams room event" do
     test "leaves the booking alone", %{integration: integration, meeting: meeting} do
       assert :ok =
-               Meetings.apply_external_calendar_change(
+               ExternalCalendar.apply_external_calendar_change(
                  integration.id,
                  @teams_event_id,
                  nil,
@@ -59,7 +59,7 @@ defmodule Tymeslot.Meetings.ExternalCalendarChangesTeamsRoomTest do
 
       {:ok, reloaded} = MeetingQueries.get_meeting(meeting.id)
 
-      assert reloaded.status == "confirmed"
+      assert reloaded.status == :confirmed
       assert reloaded.calendar_sync_status == nil
     end
   end
@@ -67,7 +67,7 @@ defmodule Tymeslot.Meetings.ExternalCalendarChangesTeamsRoomTest do
   describe "a deleted booking event" do
     test "still cancels the booking", %{integration: integration, meeting: meeting} do
       assert :ok =
-               Meetings.apply_external_calendar_change(
+               ExternalCalendar.apply_external_calendar_change(
                  integration.id,
                  @booking_event_id,
                  nil,
@@ -76,7 +76,7 @@ defmodule Tymeslot.Meetings.ExternalCalendarChangesTeamsRoomTest do
 
       {:ok, reloaded} = MeetingQueries.get_meeting(meeting.id)
 
-      refute reloaded.status == "confirmed"
+      refute reloaded.status == :confirmed
     end
   end
 end

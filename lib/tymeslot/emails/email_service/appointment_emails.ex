@@ -14,14 +14,17 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
     AppointmentReminder,
     AppointmentRescheduled,
     BookingApprovalRequest,
+    BookingEmailVerification,
     BookingRequestOutcome,
     BookingRequestReceived,
     MeetingEndChanged,
+    RegistrationClosed,
     RescheduleRequestExpired,
     SeatUpdateForOrganizer
   }
 
   alias Tymeslot.Meetings.MeetingSchema, as: Meeting
+  alias Tymeslot.Meetings.ParticipantSchema
 
   @doc """
   Sends an appointment confirmation email to the organizer.
@@ -60,6 +63,30 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
   @spec send_booking_request_received(Meeting.t(), keyword()) :: {:ok, any()} | {:error, any()}
   def send_booking_request_received(%Meeting{} = meeting, opts \\ []) do
     Delivery.deliver(BookingRequestReceived.render(meeting, opts))
+  end
+
+  @doc """
+  Asks the attendee to confirm their email address before the booking counts.
+
+  `verify_url` carries the signed token and is built by the caller at send
+  time. The email has no calendar file and no cancel, reschedule or manage
+  link: until the address is verified, nothing in it may open the booking.
+  """
+  @spec send_booking_email_verification(Meeting.t(), String.t()) ::
+          {:ok, any()} | {:error, any()}
+  def send_booking_email_verification(%Meeting{} = meeting, verify_url) do
+    Delivery.deliver(BookingEmailVerification.render(meeting, verify_url))
+  end
+
+  @doc """
+  Asks a group booker to confirm their email address before their seat counts.
+  Same rules as `send_booking_email_verification/2`; the recipient, language
+  and timezone are the seat's.
+  """
+  @spec send_seat_email_verification(Meeting.t(), ParticipantSchema.t(), String.t()) ::
+          {:ok, any()} | {:error, any()}
+  def send_seat_email_verification(%Meeting{} = slot, %ParticipantSchema{} = seat, verify_url) do
+    Delivery.deliver(BookingEmailVerification.render_seat(slot, seat, verify_url))
   end
 
   @doc """
@@ -170,8 +197,9 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
   end
 
   @doc """
-  Tells the organiser about one seat of a group meeting: booked, cancelled by
-  its participant, or moved to another time. See
+  Tells the organiser about one seat of a group meeting: booked, bringing
+  back a slot they were told had been cancelled, cancelled by its
+  participant, or moved to another time. See
   `Tymeslot.Emails.Templates.SeatUpdateForOrganizer`.
   """
   @spec send_seat_update_to_organizer(
@@ -181,6 +209,19 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
         ) :: {:ok, any()} | {:error, any()}
   def send_seat_update_to_organizer(variant, organizer_email, appointment_details) do
     Delivery.deliver(SeatUpdateForOrganizer.render(variant, organizer_email, appointment_details))
+  end
+
+  @doc """
+  Sends the organiser a planned session's participant list when its
+  registration closes. See `Tymeslot.Emails.Templates.RegistrationClosed`.
+  """
+  @spec send_registration_closed(
+          String.t(),
+          Tymeslot.Emails.EmailService.appointment_details(),
+          [RegistrationClosed.entry()]
+        ) :: {:ok, any()} | {:error, any()}
+  def send_registration_closed(organizer_email, appointment_details, roster) do
+    Delivery.deliver(RegistrationClosed.render(organizer_email, appointment_details, roster))
   end
 
   @doc """
@@ -213,8 +254,8 @@ defmodule Tymeslot.Emails.EmailService.AppointmentEmails do
 
   @doc """
   Sends a reschedule notice to a meeting guest, asking again whether they can
-  attend. `appointment_details` must carry `:guest_name`, `:guest_accept_url`
-  and `:guest_decline_url`, plus the reschedule context of
+  attend. `appointment_details` must carry the guest keys named at
+  `send_guest_confirmation/2`, plus the reschedule context of
   `Tymeslot.Emails.AppointmentBuilder.for_reschedule/2`.
   """
   @spec send_guest_reschedule(String.t(), Tymeslot.Emails.EmailService.appointment_details()) ::

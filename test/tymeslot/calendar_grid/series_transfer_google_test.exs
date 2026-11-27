@@ -1,7 +1,7 @@
 defmodule Tymeslot.CalendarGrid.SeriesTransferGoogleTest do
   @moduledoc """
   Moving a Google recurring series to another calendar through
-  `CalendarGrid.move_event/3`, down to the HTTP client.
+  `Changes.move_event/3`, down to the HTTP client.
 
   Within one integration the master is moved with Google's own
   `events.move`, and nothing else is written. Across integrations the
@@ -18,12 +18,13 @@ defmodule Tymeslot.CalendarGrid.SeriesTransferGoogleTest do
   import Mox
   import Tymeslot.WorkerTestHelpers, only: [running_job: 2]
 
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.CalendarGrid.EventVideoRoomQueries
   alias Tymeslot.Integrations.Calendar.Google.CalendarAPI, as: GoogleAPI
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
   alias Tymeslot.Repo
   alias Tymeslot.Security.Encryption
+  alias Tymeslot.Test.EnqueuedJobs
   alias Tymeslot.Workers.SyncGoogleCalendarWorker
   alias Tymeslot.Workers.SyncRequest
 
@@ -178,7 +179,7 @@ defmodule Tymeslot.CalendarGrid.SeriesTransferGoogleTest do
   end
 
   defp move(user, event, integration, calendar_id) do
-    CalendarGrid.move_event(user.id, event, %{integration: integration, calendar_id: calendar_id})
+    Changes.move_event(user.id, event, %{integration: integration, calendar_id: calendar_id})
   end
 
   defp insert_room(user, integration) do
@@ -292,7 +293,7 @@ defmodule Tymeslot.CalendarGrid.SeriesTransferGoogleTest do
       assert [%{method: :post}] = requests()
       assert_series_cached(source, [first, occurrence])
       assert Repo.reload!(room).provider_calendar_id == @source_calendar
-      assert all_enqueued() == []
+      assert EnqueuedJobs.for_user(user) == []
     end
 
     test "a move to the calendar the series is on is refused before anything is sent", %{
@@ -306,7 +307,7 @@ defmodule Tymeslot.CalendarGrid.SeriesTransferGoogleTest do
 
       assert requests() == []
       assert_series_cached(source, [occurrence])
-      assert all_enqueued() == []
+      assert EnqueuedJobs.for_user(user) == []
     end
   end
 
@@ -336,7 +337,11 @@ defmodule Tymeslot.CalendarGrid.SeriesTransferGoogleTest do
       assert [
                %{method: :get, url: @master_url, token: ["source-token"]},
                %{method: :post, url: post_url, body: body, token: ["destination-token"]},
-               %{method: :delete, url: @master_url, token: ["source-token"]}
+               %{
+                 method: :delete,
+                 url: @master_url <> "?sendUpdates=none",
+                 token: ["source-token"]
+               }
              ] = requests()
 
       assert split_url(post_url) ==
@@ -402,7 +407,7 @@ defmodule Tymeslot.CalendarGrid.SeriesTransferGoogleTest do
       assert [%{method: :get}, %{method: :post}] = requests()
       assert_series_cached(source, [first, occurrence])
       assert Repo.reload!(room).calendar_integration_id == source.id
-      assert all_enqueued() == []
+      assert EnqueuedJobs.for_user(user) == []
     end
 
     test "a master the source will not delete is left behind, and the copy kept", %{
@@ -422,7 +427,11 @@ defmodule Tymeslot.CalendarGrid.SeriesTransferGoogleTest do
              }
 
       # The copy is never deleted again.
-      assert [%{method: :get}, %{method: :post}, %{method: :delete, url: @master_url}] =
+      assert [
+               %{method: :get},
+               %{method: :post},
+               %{method: :delete, url: @master_url <> "?sendUpdates=none"}
+             ] =
                requests()
 
       assert_enqueued(sync_job(source))

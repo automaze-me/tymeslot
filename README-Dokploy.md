@@ -403,7 +403,7 @@ reads=$(
       lib/tymeslot/infrastructure/database_config.ex
   } | tr -d '"' | sort -u |
     grep -vE '^(CLOUDRON_|MIX_|TEST_)' |
-    grep -vE '^(DB_SUFFIX|DEV_CALENDAR|DEV_EMPTY_CALENDAR|E2E|RELEASE_ROOT|PHX_SERVER|LOG_FILE_PATH|SMTP)$'
+    grep -vE '^(CHROME_BINARY|DB_SUFFIX|DEV_CALENDAR|DEV_DB_POOL_SIZE|DEV_EMPTY_CALENDAR|E2E|RELEASE_ROOT|PHX_SERVER|LOG_FILE_PATH|SMTP)$'
 )
 named=$(
   grep -oE '^      - [A-Z][A-Z0-9_]*(=|$)' docker-compose.dokploy.yml |
@@ -414,7 +414,7 @@ comm -23 <(echo "$reads") <(echo "$named")
 
 Add anything it prints to the pass-through section of the compose file as a
 bare key. The exclusions are deliberate: `CLOUDRON_*` belongs to a different
-deployment target, `MIX_*` and `TEST_*` are build and test concerns, and
+deployment target, `MIX_*`, `TEST_*`, `CHROME_BINARY` and `DEV_DB_POOL_SIZE` are build, test and development concerns, and
 `PHX_SERVER` is set by the entrypoint.
 
 This check is how `AHASEND_ACCOUNT_ID` and `AHASEND_API_KEY` were found — a

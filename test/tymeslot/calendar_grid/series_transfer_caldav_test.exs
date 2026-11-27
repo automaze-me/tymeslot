@@ -1,7 +1,7 @@
 defmodule Tymeslot.CalendarGrid.SeriesTransferCalDAVTest do
   @moduledoc """
   Moving a CalDAV recurring series to a calendar on another CalDAV server
-  through `CalendarGrid.move_event/3`, down to the HTTP client: the series'
+  through `Changes.move_event/3`, down to the HTTP client: the series'
   resource copied under a new UID into the destination collection, on the
   destination's server with its own credentials, and only then deleted on
   the source's, under the ETag the copy was made from.
@@ -18,7 +18,7 @@ defmodule Tymeslot.CalendarGrid.SeriesTransferCalDAVTest do
   import Mox
 
   alias Ecto.Changeset
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.CalendarGrid.EventVideoRoomQueries
   alias Tymeslot.Infrastructure.CalendarCircuitBreaker
   alias Tymeslot.Infrastructure.ProviderBreakers
@@ -27,6 +27,7 @@ defmodule Tymeslot.CalendarGrid.SeriesTransferCalDAVTest do
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
   alias Tymeslot.Repo
   alias Tymeslot.Security.Encryption
+  alias Tymeslot.Test.EnqueuedJobs
   alias Tymeslot.Workers.SyncCalDavCalendarWorker
 
   setup :verify_on_exit!
@@ -172,7 +173,7 @@ defmodule Tymeslot.CalendarGrid.SeriesTransferCalDAVTest do
   defp ok(status), do: {:ok, %Req.Response{status: status, body: "", headers: %{}}}
 
   defp move(user, event, integration, calendar_id) do
-    CalendarGrid.move_event(user.id, event, %{integration: integration, calendar_id: calendar_id})
+    Changes.move_event(user.id, event, %{integration: integration, calendar_id: calendar_id})
   end
 
   defp uids(document) do
@@ -341,7 +342,7 @@ defmodule Tymeslot.CalendarGrid.SeriesTransferCalDAVTest do
       end
 
       assert Repo.reload!(room).calendar_integration_id == source.id
-      assert all_enqueued() == []
+      assert EnqueuedJobs.for_user(user) == []
     end
 
     test "a series changed on the source since the cache read it is moved from the server's copy",
@@ -436,7 +437,7 @@ defmodule Tymeslot.CalendarGrid.SeriesTransferCalDAVTest do
       assert length(copies) == 2
       assert deleted == copies
       assert {:ok, _row} = ProviderCalendarEventQueries.get_by_uid(source.id, occurrence.uid)
-      assert all_enqueued() == []
+      assert EnqueuedJobs.for_user(user) == []
     end
 
     test "an original the source will not delete is left behind, and the copy kept", %{
@@ -471,7 +472,7 @@ defmodule Tymeslot.CalendarGrid.SeriesTransferCalDAVTest do
 
       assert requests() == []
       assert {:ok, _row} = ProviderCalendarEventQueries.get_by_uid(source.id, occurrence.uid)
-      assert all_enqueued() == []
+      assert EnqueuedJobs.for_user(user) == []
     end
   end
 end

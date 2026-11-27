@@ -52,7 +52,7 @@ defmodule TymeslotWeb.Live.Themes.ShowcaseThemeTest do
     %{conn: conn, profile: profile}
   end
 
-  defp customise(conn), do: live(conn, ~p"/dashboard/theme/customize/#{@theme_id}")
+  defp customise(conn), do: live(conn, ~p"/dashboard/pages/customize/#{@theme_id}")
 
   defp option_button(option, field, choice),
     do:
@@ -426,7 +426,8 @@ defmodule TymeslotWeb.Live.Themes.ShowcaseThemeTest do
       ])
       |> render_upload("logo.png")
 
-      assert_push_event(view, "upload-complete", %{})
+      # `render/1` pings the LiveView, so the save the progress callback queued has run.
+      render(view)
 
       logo_path = saved(profile)["logo_path"]
       assert logo_path =~ ~r{^themes/#{profile.id}/97/images/}

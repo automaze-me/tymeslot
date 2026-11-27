@@ -3,14 +3,14 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
   Refunding somebody else's payment.
 
   Ownership is a rule of the payments context: the component looks payments up
-  with `MeetingPayments.get_payment_for_host/2` and refunds them with
-  `MeetingPayments.refund_payment_for_host/4`, which decides ownership under
-  the payment's row lock. These tests pin that the screen goes through those
+  with `BookingPayments.get_payment_for_host/2` and refunds them with
+  `MeetingPayments.refund_now/4` scoped to the host (`host_user_id:`), which
+  decides ownership under the payment's row lock. These tests pin that the screen goes through those
   scoped paths end to end:
 
     * `open_refund_modal` takes an id from the client, so another host's id
       and a malformed one must both leave the modal shut without crashing.
-    * `submit_refund` must read the payment from `@refund_modal_payment` rather
+    * `submit_refund` must read the payment from `@refund_modal_data` rather
       than from params. The form posts a `payment_id` the handler deliberately
       ignores, and a refactor that "simplifies" the handler into trusting it
       would refund whichever payment the client names, as long as its owner
@@ -26,7 +26,6 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
   use TymeslotWeb.ConnCase, async: false
 
   import Ecto.Query, only: [from: 2]
-  import Mox
   import Phoenix.LiveViewTest
   import Tymeslot.AuthTestHelpers
   import Tymeslot.Factory
@@ -36,11 +35,9 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
 
   alias Tymeslot.MeetingPayments.BookingPaymentQueries
   alias Tymeslot.MeetingPayments.BookingPaymentSchema
-  alias Tymeslot.MeetingPayments.StripeAdapterMock
   alias Tymeslot.Repo
-
-  setup :verify_on_exit!
-  setup :set_mox_from_context
+  alias Tymeslot.StripeStub
+  alias Tymeslot.StripeStubResponses
 
   setup do
     # Force the Core default checker so the runtime feature flag is honoured
@@ -133,7 +130,7 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
 
       refute has_element?(view, "#refund-modal")
       assert reload(theirs).refunded_amount_cents == 0
-      assert reload(theirs).status == "paid"
+      assert reload(theirs).status == :paid
     end
 
     test "a malformed payment id is refused without crashing the page", %{conn: conn} do
@@ -163,9 +160,9 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
       # Stripe is told to refund exactly one charge. Pinning the charge id here
       # is the assertion that matters: if the handler ever read `payment_id`
       # from params, this expectation would see the victim's charge instead.
-      expect(StripeAdapterMock, :create_refund, fn params, _opts ->
-        assert params.charge == mine.stripe_charge_id
-        {:ok, %{id: "re_full"}}
+      StripeStub.expect(:create_refund, 1, fn request ->
+        assert request.form["charge"] == mine.stripe_charge_id
+        StripeStubResponses.refund(request, "re_full")
       end)
 
       view = open_payments(conn, attacker)
@@ -180,7 +177,31 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
 
       assert reload(mine).refunded_amount_cents == 5000
       assert reload(theirs).refunded_amount_cents == 0
-      assert reload(theirs).status == "paid"
+      assert reload(theirs).status == :paid
+    end
+
+    test "a refused partial amount stays a partial refund, with the amount kept", %{conn: conn} do
+      host = connected_host()
+      payment = paid_payment_for(host)
+
+      view = open_payments(conn, host)
+      push_to_component(view, "open_refund_modal", %{"id" => payment.id})
+
+      view
+      |> form("#refund-form", %{"refund_type" => "partial", "amount" => "999.00"})
+      |> render_submit()
+
+      assert has_element?(view, "input[name=refund_type][value=partial][checked]")
+      refute has_element?(view, "input[name=refund_type][value=full][checked]")
+      assert has_element?(view, "input[name=amount][value='999.00']")
+      assert has_element?(view, "#refund-form [role=alert]", "exceeds the remaining")
+      assert reload(payment).refunded_amount_cents == 0
+
+      # Reopening starts clean: neither the error nor the choice lingers.
+      push_to_component(view, "open_refund_modal", %{"id" => payment.id})
+
+      assert has_element?(view, "input[name=refund_type][value=full][checked]")
+      refute has_element?(view, "#refund-form [role=alert]")
     end
 
     test "a payment that changes hands while the modal is open is not refunded",
@@ -194,12 +215,13 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
       assert has_element?(view, "#refund-modal")
 
       # Stripe is stubbed to succeed on purpose. Leaving it unstubbed would make
-      # Mox raise inside the async task, and the refund would fail to land for
+      # the request fail inside the async task, and the refund would fail to land for
       # that reason rather than because it was refused — the test would then
       # pass against an authorization check that had been deleted.
-      stub(StripeAdapterMock, :create_refund, fn _params, _opts ->
-        {:ok, %{id: "re_should_not_happen"}}
-      end)
+      StripeStub.stub(
+        :create_refund,
+        StripeStubResponses.refund("re_should_not_happen")
+      )
 
       # The modal now holds a payment the host no longer owns. This is the one
       # state in which the re-check inside the async task is load-bearing: the
@@ -216,7 +238,8 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
       render_async(view, 2_000)
 
       assert reload(payment).refunded_amount_cents == 0
-      assert reload(payment).status == "paid"
+      assert reload(payment).status == :paid
+      assert StripeStub.requests(:create_refund) == []
     end
 
     test "a submit with no modal open refunds nothing at all", %{conn: conn} do
@@ -225,10 +248,11 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
       theirs = paid_payment_for(victim, %{stripe_account_id: "acct_VICTIM"})
 
       # Stubbed to succeed, so the refund is stopped by the handler and not by a
-      # missing mock. See the note in the test above.
-      stub(StripeAdapterMock, :create_refund, fn _params, _opts ->
-        {:ok, %{id: "re_should_not_happen"}}
-      end)
+      # missing stub. See the note in the test above.
+      StripeStub.stub(
+        :create_refund,
+        StripeStubResponses.refund("re_should_not_happen")
+      )
 
       view = open_payments(conn, attacker)
 
@@ -242,7 +266,8 @@ defmodule TymeslotWeb.Dashboard.PaymentsSettingsCrossTenantTest do
       render_async(view, 2_000)
 
       assert reload(theirs).refunded_amount_cents == 0
-      assert reload(theirs).status == "paid"
+      assert reload(theirs).status == :paid
+      assert StripeStub.requests(:create_refund) == []
     end
   end
 end

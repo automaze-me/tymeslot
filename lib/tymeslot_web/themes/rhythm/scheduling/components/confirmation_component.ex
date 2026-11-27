@@ -8,16 +8,20 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ConfirmationComponent 
 
   alias Tymeslot.Availability.Offer
   alias Tymeslot.Profiles
-  alias Tymeslot.Timezones
   alias TymeslotWeb.Themes.Shared.ApprovalDisplay
   alias TymeslotWeb.Themes.Shared.BookingLocation
+  alias TymeslotWeb.Themes.Shared.BookingText
+  alias TymeslotWeb.Themes.Shared.ChosenLength
   alias TymeslotWeb.Themes.Shared.Components.ApprovalNotice
   alias TymeslotWeb.Themes.Shared.Components.CustomAnswers
   alias TymeslotWeb.Themes.Shared.Components.GroupSession
   alias TymeslotWeb.Themes.Shared.Components.LocationField
+  alias TymeslotWeb.Themes.Shared.Components.MeetingPrice
+  alias TymeslotWeb.Themes.Shared.Components.VerificationNotice
   alias TymeslotWeb.Themes.Shared.ConfirmationText
   alias TymeslotWeb.Themes.Shared.LocalizationHelpers
   alias TymeslotWeb.Themes.Shared.PathHandlers
+  alias TymeslotWeb.Themes.Shared.SeriesSummary
   alias TymeslotWeb.Themes.Shared.StepEvents
 
   @impl Phoenix.LiveComponent
@@ -28,52 +32,33 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ConfirmationComponent 
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
-    assigns = assign(assigns, :next_day_end, LocalizationHelpers.booking_next_day_end(assigns))
+    assigns =
+      assign(assigns,
+        next_day_end: LocalizationHelpers.booking_next_day_end(assigns),
+        follow_ups: ConfirmationText.follow_ups?(assigns),
+        series_count: SeriesSummary.booked_count(assigns)
+      )
 
     ~H"""
-    <div class="scheduling-box booker-card" data-locale={@locale}>
+    <div class="scheduling-box booker-card" data-locale={@locale} data-testid="booker-card">
       <div class="slide-container">
-        <div class="slide active">
+        <div class="slide slide--enter active">
           <div class="slide-content confirmation-slide">
             <div class="confirmation-container">
               <div class="confirmation-header-section">
                 <div class="confirmation-title-row">
                   <div class={[
                     "success-badge",
-                    ApprovalDisplay.awaiting_approval?(assigns) && "success-badge--pending"
+                    ConfirmationText.pending?(assigns) && "success-badge--pending"
                   ]}>
                     <div class={[
                       "success-badge-inner",
-                      ApprovalDisplay.awaiting_approval?(assigns) && "success-badge-inner--pending"
+                      ConfirmationText.pending?(assigns) && "success-badge-inner--pending"
                     ]}>
-                      <svg
-                        :if={!ApprovalDisplay.awaiting_approval?(assigns)}
-                        class="success-icon"
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                      >
-                        <path
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                          stroke-width="3"
-                          d="M5 13l4 4L19 7"
-                        />
-                      </svg>
-                      <svg
-                        :if={ApprovalDisplay.awaiting_approval?(assigns)}
-                        class="success-icon"
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                      >
-                        <path
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                          stroke-width="3"
-                          d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z"
-                        />
-                      </svg>
+                      <.icon
+                        name={ConfirmationText.badge_icon(assigns)}
+                        class="success-icon stroke-3"
+                      />
                     </div>
                   </div>
 
@@ -82,7 +67,7 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ConfirmationComponent 
                   </h1>
                 </div>
 
-                <p class="confirmation-message">
+                <p class="confirmation-message" data-testid={!@follow_ups && "check-inbox"}>
                   {confirmation_message(assigns)}
                 </p>
 
@@ -92,31 +77,57 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ConfirmationComponent 
                   stage={:after}
                 />
 
+                <VerificationNotice.resend
+                  :if={!@follow_ups}
+                  state={assigns[:verification_resend]}
+                />
+
                 <GroupSession.confirmation_line meeting_type={@meeting_type} />
               </div>
 
               <div class="meeting-ticket">
                 <div class="ticket-header">
-                  <span class="ticket-label">{dgettext("booking", "Meeting Details")}</span>
+                  <span :if={@meeting_type} class="ticket-title" data-testid="chosen-meeting-type">
+                    {@meeting_type.name}
+                  </span>
+                  <span :if={!@meeting_type} class="ticket-label">
+                    {dgettext("booking_confirmation", "Meeting Details")}
+                  </span>
                   <span class="ticket-badge">
-                    {dgettext("booking", "%{minutes} min",
-                      minutes: Offer.duration_minutes(@meeting_type, @duration)
+                    {dgettext("booking_confirmation", "%{minutes} min",
+                      minutes:
+                        Offer.duration_minutes(
+                          @meeting_type,
+                          @duration,
+                          ChosenLength.minutes(assigns)
+                        )
                     )}
                   </span>
                 </div>
 
                 <div class="ticket-body">
-                  <div class="ticket-row">
+                  <SeriesSummary.booked
+                    :if={@series_count}
+                    series={@series}
+                    meetings={@series_meetings}
+                    timezone={@user_timezone}
+                    organizer_profile={@organizer_profile}
+                    duration={BookingText.duration_label(assigns)}
+                    label_class="ticket-sublabel"
+                    class="ticket-series"
+                  />
+
+                  <div :if={is_nil(@series_count)} class="ticket-row">
                     <div class="ticket-icon">
                       <.icon name="hero-calendar" class="hero-icon hero-icon--md" />
                     </div>
                     <div class="ticket-info">
                       <span class="ticket-value">{LocalizationHelpers.format_date(@selected_date)}</span>
-                      <span class="ticket-sublabel">{dgettext("booking", "Date")}</span>
+                      <span class="ticket-sublabel">{dgettext("booking_confirmation", "Date")}</span>
                     </div>
                   </div>
 
-                  <div class="ticket-row">
+                  <div :if={is_nil(@series_count)} class="ticket-row">
                     <div class="ticket-icon">
                       <.icon name="hero-clock" class="hero-icon hero-icon--md" />
                     </div>
@@ -124,7 +135,13 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ConfirmationComponent 
                       <span class="ticket-value">
                         {LocalizationHelpers.format_slot_label(@selected_time)}
                       </span>
-                      <span class="ticket-sublabel">{Timezones.format(@user_timezone)}</span>
+                      <span class="ticket-sublabel">
+                        {LocalizationHelpers.format_zone_label(
+                          @selected_date,
+                          @selected_time,
+                          @user_timezone
+                        )}
+                      </span>
                       <span
                         :if={@next_day_end}
                         class="ticket-sublabel"
@@ -144,7 +161,10 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ConfirmationComponent 
                         <span class="ticket-value">
                           {Profiles.display_name(@organizer_profile)}
                         </span>
-                        <span class="ticket-sublabel">{dgettext("booking", "Appointment host")}</span>
+                        <span class="ticket-sublabel">{dgettext(
+                          "booking_confirmation",
+                          "Appointment host"
+                        )}</span>
                       </div>
                     </div>
                   <% end %>
@@ -159,10 +179,24 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ConfirmationComponent 
                     </div>
                     <div class="ticket-info">
                       <span class="ticket-value">{BookingLocation.chosen_display(assigns)}</span>
-                      <span class="ticket-sublabel">{dgettext("booking", "Location")}</span>
+                      <span class="ticket-sublabel">{dgettext("booking_confirmation", "Location")}</span>
                       <LocationField.arranged_note :if={
                         BookingLocation.arranged_after_booking?(assigns)
                       } />
+                    </div>
+                  </div>
+
+                  <div
+                    :if={MeetingPrice.paid_price(assigns[:paid_payment], @locale)}
+                    class="ticket-row"
+                    data-testid="confirmation-paid"
+                  >
+                    <div class="ticket-icon">
+                      <.icon name="hero-credit-card" class="hero-icon hero-icon--md" />
+                    </div>
+                    <div class="ticket-info">
+                      <span class="ticket-value">{MeetingPrice.paid_price(@paid_payment, @locale)}</span>
+                      <span class="ticket-sublabel">{dgettext("booking_confirmation", "Paid")}</span>
                     </div>
                   </div>
 
@@ -172,22 +206,15 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ConfirmationComponent 
                     </div>
                     <div class="ticket-info">
                       <span class="ticket-value">{Enum.join(@guest_emails, ", ")}</span>
-                      <span class="ticket-sublabel">{dgettext("booking", "Guests")}</span>
+                      <span class="ticket-sublabel">{dgettext("booking_confirmation", "Guests")}</span>
                     </div>
                   </div>
                 </div>
 
                 <div class="ticket-footer">
                   <div class="email-confirmation">
-                    <svg class="email-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
-                      />
-                    </svg>
-                    <span>{dgettext("booking", "Sent to")} <strong>{@email}</strong></span>
+                    <.icon name="hero-envelope" class="email-icon" />
+                    <span>{dgettext("booking_confirmation", "Sent to")} <strong>{@email}</strong></span>
                   </div>
                 </div>
               </div>
@@ -199,37 +226,40 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ConfirmationComponent 
 
               <div class="confirmation-actions-section">
                 <a
-                  :if={PathHandlers.calendar_ics_path(assigns)}
+                  :if={
+                    @follow_ups && is_nil(@series_count) && PathHandlers.calendar_ics_path(assigns)
+                  }
                   href={PathHandlers.calendar_ics_path(assigns)}
                   download
-                  class="action-button-primary action-button-secondary calendar-download-button"
+                  class="action-button-primary calendar-download-button"
                   data-testid="add-to-calendar"
                 >
                   <.icon name="hero-calendar-days" class="calendar-download-icon" />
                   {if ApprovalDisplay.awaiting_approval?(assigns),
-                    do: dgettext("booking", "Add tentative hold to calendar"),
-                    else: dgettext("booking", "Add to calendar")}
+                    do: dgettext("booking_confirmation", "Add tentative hold to calendar"),
+                    else: dgettext("booking_confirmation", "Add to calendar")}
                 </a>
                 <button
+                  type="button"
                   phx-click="schedule_another"
                   phx-target={@myself}
                   data-testid="schedule-another"
                   data-intent="restart"
-                  class="action-button-primary"
+                  class="confirmation-restart-link"
                 >
-                  {dgettext("booking", "Schedule Another Meeting")}
+                  {dgettext("booking_confirmation", "Schedule Another Meeting")}
                 </button>
 
-                <p class="help-text">
+                <p :if={@follow_ups} class="help-text">
                   {if ApprovalDisplay.awaiting_approval?(assigns),
                     do:
                       dgettext(
-                        "booking",
+                        "booking_confirmation",
                         "Changed your mind? Your request email has a link to withdraw it."
                       ),
                     else:
                       dgettext(
-                        "booking",
+                        "booking_confirmation",
                         "Need to make changes? Check your email for reschedule options"
                       )}
                 </p>
@@ -245,21 +275,31 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Components.ConfirmationComponent 
   # Helper functions
   # Which status applies is decided in ConfirmationText (a held request must
   # not be announced as a confirmed meeting); only the wording is Rhythm's.
+  defp headline(%{series_count: count} = assigns) when is_integer(count),
+    do: SeriesSummary.headline(assigns, count)
+
   defp headline(assigns) do
     case ConfirmationText.status(assigns) do
-      :held -> dgettext("booking", "Request sent!")
-      :rescheduled -> dgettext("booking", "Successfully Rescheduled!")
-      :confirmed -> dgettext("booking", "You're All Set!")
+      :check_inbox -> ConfirmationText.check_inbox_headline(:rhythm)
+      :held -> dgettext("booking_confirmation", "Request sent!")
+      :rescheduled -> dgettext("booking_confirmation", "Successfully Rescheduled!")
+      :confirmed -> dgettext("booking_confirmation", "You're All Set!")
     end
   end
 
+  defp confirmation_message(%{series_count: count} = assigns) when is_integer(count),
+    do: SeriesSummary.message(assigns, :rhythm)
+
   defp confirmation_message(assigns) do
     case ConfirmationText.status(assigns) do
+      :check_inbox ->
+        ConfirmationText.check_inbox_message(assigns, :rhythm)
+
       :held ->
         ConfirmationText.held_message(assigns[:name], assigns[:organizer_profile], :rhythm)
 
       _confirmed_or_rescheduled ->
-        dgettext("booking", "%{name}, your meeting %{organizer} is confirmed",
+        dgettext("booking_confirmation", "%{name}, your meeting %{organizer} is confirmed",
           name: assigns[:name],
           organizer: ConfirmationText.organizer_fragment(assigns[:organizer_profile], :rhythm)
         )

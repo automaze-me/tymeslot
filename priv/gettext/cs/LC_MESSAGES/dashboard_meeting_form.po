@@ -36,7 +36,7 @@ msgstr "Došlo k chybě"
 msgid "Booking Destination"
 msgstr "Cíl rezervací"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/details_panel.ex
 #, elixir-autogen, elixir-format
 msgid "Brief description of this meeting type"
 msgstr "Stručný popis tohoto typu schůzky"
@@ -81,7 +81,7 @@ msgstr "Změny se nepodařilo uložit"
 msgid "Custom booking questions are available on Pro plans."
 msgstr "Vlastní otázky k rezervaci jsou dostupné v tarifech Pro."
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/details_panel.ex
 #, elixir-autogen, elixir-format
 msgid "Description (optional)"
 msgstr "Popis (nepovinné)"
@@ -91,7 +91,7 @@ msgstr "Popis (nepovinné)"
 msgid "Done"
 msgstr "Hotovo"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/lengths_field.ex
 #, elixir-autogen, elixir-format
 msgid "Duration (minutes)"
 msgstr "Délka (minuty)"
@@ -107,7 +107,7 @@ msgstr "Délka musí být platné číslo"
 msgid "Each guest is emailed a confirmation with their own link to accept or decline. You'll see every guest's response on your dashboard."
 msgstr "Každý host dostane e-mailem potvrzení s vlastním odkazem, kterým účast přijme nebo odmítne. Odpovědi všech hostů uvidíte na nástěnce."
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/lengths_field.ex
 #, elixir-autogen, elixir-format
 msgid "Enter a duration between %{min} and %{max} minutes"
 msgstr "Zadejte délku mezi %{min} a %{max} minutami"
@@ -147,7 +147,7 @@ msgstr "Typ schůzky byl vytvořen."
 msgid "Minimum %{amount}."
 msgstr "Minimálně %{amount}."
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/details_panel.ex
 #, elixir-autogen, elixir-format
 msgid "Name"
 msgstr "Název"
@@ -188,7 +188,7 @@ msgstr "Připojit znovu"
 msgid "Refreshing calendars..."
 msgstr "Obnovování kalendářů…"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_tabs.ex
 #, elixir-autogen, elixir-format
 msgid "Reminders"
 msgstr "Připomínky"
@@ -218,7 +218,7 @@ msgstr "Stav předplatného se nepodařilo ověřit. Zkuste to prosím znovu."
 msgid "Unsaved changes"
 msgstr "Neuložené změny"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/details_panel.ex
 #, elixir-autogen, elixir-format
 msgid "e.g., Quick Chat"
 msgstr "např. Krátký hovor"
@@ -313,22 +313,22 @@ msgstr "Za měsíc"
 msgid "Per week"
 msgstr "Za týden"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_tabs.ex
 #, elixir-autogen, elixir-format
 msgid "Booking Rules"
 msgstr "Pravidla rezervace"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_tabs.ex
 #, elixir-autogen, elixir-format
 msgid "Details"
 msgstr "Podrobnosti"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_tabs.ex
 #, elixir-autogen, elixir-format
 msgid "Location & Calendar"
 msgstr "Místo a kalendář"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_tabs.ex
 #, elixir-autogen, elixir-format
 msgid "Questions"
 msgstr "Otázky"
@@ -412,7 +412,7 @@ msgstr[2] "hodin"
 msgid "%{minutes} min"
 msgstr "%{minutes} min"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/details_panel.ex
 #, elixir-autogen, elixir-format
 msgid "Booking slot interval"
 msgstr "Interval mezi termíny"
@@ -427,7 +427,7 @@ msgstr "Jak daleko od sebe jsou nabízeny časy začátku. Ve výchozím nastave
 msgid "Same as meeting length"
 msgstr "Stejné jako délka schůzky"
 
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/form_view.ex
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/details_panel.ex
 #, elixir-autogen, elixir-format
 msgid "Custom interval (minutes)"
 msgstr "Vlastní interval (minuty)"
@@ -469,11 +469,6 @@ msgstr "Kalendář, do kterého tento typ schůzky rezervuje, je nyní jen pro �
 #, elixir-autogen, elixir-format
 msgid "The price of %{amount} is kept and applies again once Stripe is connected."
 msgstr "Cena %{amount} zůstává uložena a začne znovu platit po připojení Stripe."
-
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/init.ex
-#, elixir-autogen, elixir-format
-msgid "In person"
-msgstr "Osobně"
 
 #: lib/tymeslot_web/helpers/context_errors.ex
 #, elixir-autogen, elixir-format
@@ -534,16 +529,6 @@ msgstr "Limit účastníků musí být platné číslo"
 #, elixir-autogen, elixir-format
 msgid "Participant limit must be at least %{min}"
 msgstr "Limit účastníků musí být alespoň %{min}"
-
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/payments_section.ex
-#, elixir-autogen, elixir-format
-msgid "Turn off group bookings to require payment."
-msgstr "Vypněte skupinové rezervace, chcete-li vyžadovat platbu."
-
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/group_bookings_section.ex
-#, elixir-autogen, elixir-format
-msgid "Turn off payments to enable group bookings."
-msgstr "Vypněte platby, chcete-li povolit skupinové rezervace."
 
 #: lib/tymeslot_web/helpers/context_errors.ex
 #, elixir-autogen, elixir-format
@@ -622,16 +607,6 @@ msgid_plural "%{time} (+%{count} days)"
 msgstr[0] "%{time} (+%{count} den)"
 msgstr[1] "%{time} (+%{count} dny)"
 msgstr[2] "%{time} (+%{count} dní)"
-
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/visibility_section.ex
-#, elixir-autogen, elixir-format
-msgid "On no booking page: bookable only through its direct link."
-msgstr "Na žádné rezervační stránce: lze rezervovat jen přes přímý odkaz."
-
-#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/visibility_section.ex
-#, elixir-autogen, elixir-format
-msgid "Show on %{address}"
-msgstr "Zobrazit na stránce %{address}"
 
 #: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/payments_section.ex
 #, elixir-autogen, elixir-format
@@ -774,7 +749,7 @@ msgid "A time shows how many spots are left, such as \"3 spots left\", only once
 msgstr "Termín ukáže, kolik míst zbývá (třeba „3 volná místa“), až když zbývá jen posledních několik."
 
 #: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/group_bookings_section.ex
-#, elixir-autogen, elixir-format
+#, elixir-autogen
 msgid "Last spots"
 msgstr "Poslední místa"
 
@@ -801,6 +776,16 @@ msgstr[2] "Počet se zobrazí, jakmile zbývá %{count} míst nebo méně."
 msgid "Times are marked green, amber or red, labelled \"Plenty left\", \"Filling up\" or \"Almost full\"."
 msgstr "Termíny se označují zeleně, oranžově nebo červeně a popiskem „Hodně míst“, „Plní se“ nebo „Téměř plno“."
 
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/guests_section.ex
+#, elixir-autogen, elixir-format
+msgid "Guests per booking"
+msgstr "Hostů na rezervaci"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/guests_section.ex
+#, elixir-autogen, elixir-format
+msgid "Each guest takes one of the time's seats, as the booker does."
+msgstr "Každý host obsadí jedno z míst termínu, stejně jako ten, kdo rezervuje."
+
 #: lib/tymeslot_web/live/dashboard/meeting_settings/components/booking_limit_fields.ex
 #, elixir-autogen, elixir-format
 msgid "Weeks start on Monday, as set in Calendar Settings."
@@ -810,3 +795,149 @@ msgstr "Týdny začínají v pondělí, jak je nastaveno v Nastavení kalendář
 #, elixir-autogen, elixir-format
 msgid "Weeks start on Sunday, as set in Calendar Settings."
 msgstr "Týdny začínají v neděli, jak je nastaveno v Nastavení kalendáře."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/group_bookings_section.ex
+#, elixir-autogen, elixir-format
+msgid "Cancel the planned dates to turn group bookings off."
+msgstr "Chcete-li vypnout skupinové rezervace, zrušte naplánované termíny."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/scheduling_rules_section.ex
+#, elixir-autogen, elixir-format
+msgid "Booking window (days)"
+msgstr "Období pro rezervace (ve dnech)"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/scheduling_rules_section.ex
+#, elixir-autogen, elixir-format
+msgid "Buffer after (minutes)"
+msgstr "Časová rezerva po (v minutách)"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/scheduling_rules_section.ex
+#, elixir-autogen, elixir-format
+msgid "Buffer before (minutes)"
+msgstr "Časová rezerva před (v minutách)"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/scheduling_rules_section.ex
+#, elixir-autogen, elixir-format
+msgid "Buffers and notice come from the schedule above. Enter a value to use a different one for this meeting type, or leave a field empty to keep the schedule's."
+msgstr "Časové rezervy a předstih se přebírají z rozvrhu výše. Zadejte hodnotu, chcete-li pro tento typ schůzky použít jinou, nebo nechte pole prázdné a ponechte hodnotu z rozvrhu."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/scheduling_rules_section.ex
+#, elixir-autogen, elixir-format
+msgid "Minimum notice (hours)"
+msgstr "Minimální předstih (v hodinách)"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/scheduling_rules_section.ex
+#, elixir-autogen, elixir-format
+msgid "Scheduling rules"
+msgstr "Pravidla plánování"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/scheduling_rules_section.ex
+#, elixir-autogen, elixir-format
+msgid "Use schedule"
+msgstr "Podle rozvrhu"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/scheduling_rules_section.ex
+#, elixir-autogen, elixir-format
+msgid "Schedule: %{value}"
+msgstr "Rozvrh: %{value}"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/group_bookings_section.ex
+#, elixir-autogen, elixir-format
+msgid "Remove the offered times to enable group bookings."
+msgstr "Chcete-li povolit skupinové rezervace, odeberte nabízené časy."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/group_bookings_section.ex
+#, elixir-autogen, elixir-format
+msgid "This type still has offered times. Turn on fixed dates and remove them to enable group bookings."
+msgstr "Tento typ schůzky má stále nabízené časy. Zapněte pevné termíny a odeberte je, chcete-li povolit skupinové rezervace."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/visibility_section.ex
+#, elixir-autogen, elixir-format
+msgid "On no booking page: bookable only through its direct link."
+msgstr "Na žádné rezervační stránce: lze rezervovat jen přes přímý odkaz."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/visibility_section.ex
+#, elixir-autogen, elixir-format
+msgid "Show on %{address}"
+msgstr "Zobrazit na stránce %{address}"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/visibility_section.ex
+#, elixir-autogen, elixir-format
+msgid "Choose a username on your Profile page first: your booking pages' addresses are built from it, so this meeting type can't be booked until you have one."
+msgstr "Nejprve si na stránce Profil zvolte uživatelské jméno: tvoří se z něj adresy vašich rezervačních stránek, takže do té doby nelze tento typ schůzky rezervovat."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/guests_section.ex
+#, elixir-autogen, elixir-format
+msgid "Set the guests per booking"
+msgstr "Nastavit počet hostů na rezervaci"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/guests_section.ex
+#, elixir-autogen, elixir-format
+msgid "Without a number of your own, each booking may bring up to %{count} guest. Set one to allow fewer, or up to %{max}."
+msgid_plural "Without a number of your own, each booking may bring up to %{count} guests. Set one to allow fewer, or up to %{max}."
+msgstr[0] "Bez vlastního počtu může každá rezervace přivést až %{count} hosta. Nastavte méně, nebo až %{max}."
+msgstr[1] "Bez vlastního počtu může každá rezervace přivést až %{count} hosty. Nastavte méně, nebo až %{max}."
+msgstr[2] "Bez vlastního počtu může každá rezervace přivést až %{count} hostů. Nastavte méně, nebo až %{max}."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/visibility_section.ex
+#, elixir-autogen, elixir-format
+msgid "Hidden from your booking pages. Each invitation link books one appointment."
+msgstr "Skryto na vašich rezervačních stránkách. Každý odkaz na pozvání rezervuje jednu schůzku."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/group_rules.ex
+#, elixir-autogen, elixir-format
+msgid "Invitation links work only for one-to-one meeting types."
+msgstr "Odkazy na pozvání fungují jen u individuálních typů schůzek."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/visibility_section.ex
+#, elixir-autogen, elixir-format
+msgid "Only people with an invitation link can book"
+msgstr "Rezervovat mohou jen lidé s odkazem na pozvání"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/email_verification_section.ex
+#, elixir-autogen, elixir-format
+msgid "Ask invitees to confirm their email"
+msgstr "Žádat pozvané o potvrzení e-mailu"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/email_verification_section.ex
+#, elixir-autogen, elixir-format
+msgid "Email confirmation"
+msgstr "Potvrzení e-mailu"
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/email_verification_section.ex
+#, elixir-autogen, elixir-format
+msgid "Turn off payments to ask invitees to confirm their email. Paying already confirms who they are."
+msgstr "Vypněte platby, chcete-li žádat pozvané o potvrzení e-mailu. Platba už sama potvrzuje, kdo jsou."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/email_verification_section.ex
+#, elixir-autogen, elixir-format
+msgid "Bookings count only once the invitee clicks the link we email them. Until then the time is held for up to %{count} minute, and you are not notified."
+msgid_plural "Bookings count only once the invitee clicks the link we email them. Until then the time is held for up to %{count} minutes, and you are not notified."
+msgstr[0] "Rezervace platí, až když pozvaná osoba klikne na odkaz z našeho e-mailu. Do té doby zůstává termín rezervovaný nejvýše na %{count} minutu a nedostanete žádné upozornění."
+msgstr[1] "Rezervace platí, až když pozvaná osoba klikne na odkaz z našeho e-mailu. Do té doby zůstává termín rezervovaný nejvýše na %{count} minuty a nedostanete žádné upozornění."
+msgstr[2] "Rezervace platí, až když pozvaná osoba klikne na odkaz z našeho e-mailu. Do té doby zůstává termín rezervovaný nejvýše na %{count} minut a nedostanete žádné upozornění."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/payments_section.ex
+#, elixir-autogen, elixir-format
+msgid "Turn off email confirmation to require payment."
+msgstr "Vypněte potvrzení e-mailu, chcete-li vyžadovat platbu."
+
+#: lib/tymeslot_web/helpers/context_errors.ex
+#, elixir-autogen, elixir-format
+msgid "Recurring bookings are not included in your current plan."
+msgstr "Opakované rezervace nejsou součástí vašeho aktuálního tarifu."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/email_verification_section.ex
+#, elixir-autogen, elixir-format
+msgid "Turn off series booking to ask invitees to confirm their email. A series confirms all its sessions at once."
+msgstr "Vypněte rezervaci sérií, chcete-li žádat pozvané o potvrzení e-mailu. Série potvrdí všechny své termíny najednou."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/payments_section.ex
+#, elixir-autogen, elixir-format
+msgid "Each booker pays this for every seat they take, guests included."
+msgstr "Každý, kdo rezervuje, zaplatí tuto částku za každé obsazené místo, včetně míst svých hostů."
+
+#: lib/tymeslot_web/live/dashboard/meeting_settings/meeting_type_form/payments_section.ex
+#, elixir-autogen, elixir-format
+msgid "Price per seat (%{currency})"
+msgstr "Cena za místo (%{currency})"

@@ -16,8 +16,11 @@ defmodule Tymeslot.Bookings.CreateAdHoc do
   alias Tymeslot.Locales
   alias Tymeslot.Meetings.Guests
   alias Tymeslot.Meetings.Scheduling
+  alias Tymeslot.MeetingTypes.LocationOption
+  alias Tymeslot.MeetingTypes.ReminderValidation
   alias Tymeslot.Profiles.ProfileQueries
   alias Tymeslot.Repo
+  alias Tymeslot.Venues
 
   @type params :: %{
           required(:title) => String.t(),
@@ -30,11 +33,28 @@ defmodule Tymeslot.Bookings.CreateAdHoc do
           optional(:calendar_integration_id) => pos_integer() | nil,
           optional(:calendar_path) => String.t() | nil,
           optional(:video_integration_id) => pos_integer() | nil,
-          optional(:guest_emails) => [String.t()],
+          optional(:guest_emails) => [Guests.entry()],
           optional(:organizer_note) => String.t() | nil,
           optional(:attendee_locale) => String.t() | nil,
-          optional(:reminders) => [%{value: pos_integer(), unit: String.t()}]
+          optional(:reminders) => [%{value: pos_integer(), unit: String.t()}],
+          optional(:managed_by_host) => boolean(),
+          optional(:location) => location() | nil
         }
+
+  @typedoc """
+  Where the meeting is held, as the organiser chose it: one of their saved
+  venues (`Tymeslot.Venues`), a place they typed in, or a place one of their
+  meeting types names, with its kind (a poll inheriting its type's location).
+  """
+  @type location ::
+          {:venue, pos_integer()}
+          | {:custom, String.t()}
+          | {:meeting_type, LocationOption.kind(), String.t()}
+
+  # Same limit as the details of a custom location on a meeting type
+  # (`Tymeslot.MeetingTypes.LocationOption`).
+  @custom_location_max_length 500
+  @no_location %{location: nil, location_kind: nil, venue_id: nil}
 
   @type error ::
           :title_required
@@ -42,6 +62,8 @@ defmodule Tymeslot.Bookings.CreateAdHoc do
           | :attendee_email_required
           | :attendee_is_organizer
           | :end_before_start
+          | :invalid_reminders
+          | :invalid_location
           | :time_conflict
           | :meeting_creation_failed
 
@@ -62,25 +84,89 @@ defmodule Tymeslot.Bookings.CreateAdHoc do
   caller to hand to `Tymeslot.Bookings.Activation.after_commit/1` once its
   transaction has committed, and the host's cached availability is left for
   the caller to invalidate then.
+
+  The time is padded with the host's buffers before their other meetings are
+  counted, as on the calendar grid. Pass `buffers: false` to count only the
+  meetings overlapping the time itself, for a time the host settled on
+  rather than placed on their calendar (a poll they confirmed).
   """
-  @spec execute_deferred(params()) ::
+  @spec execute_deferred(params(), keyword()) ::
           {:ok, Tymeslot.Meetings.MeetingSchema.t(), Tymeslot.Notifications.Events.pending()}
           | {:error, error()}
-  def execute_deferred(params) do
+  def execute_deferred(params, opts \\ []) do
     # The organiser's details are resolved once and threaded through: validation
     # needs the organiser email to reject self-booking, and the meeting attrs
     # need all three fields. Looking them up twice would risk the check and the
     # stored `organizer_email` disagreeing.
     organizer = get_organizer_details(params.organizer_user_id)
 
-    with :ok <- validate(params, organizer) do
+    with :ok <- validate(params, organizer),
+         {:ok, reminders} <- validate_reminders(params[:reminders]),
+         {:ok, location} <- resolve_location(params[:location], params.organizer_user_id) do
       guest_emails = params[:guest_emails] || []
 
       params
+      |> Map.put(:reminders, reminders)
       |> build_meeting_attrs(organizer)
-      |> run_transaction(guest_emails)
+      |> Map.merge(location)
+      |> run_transaction(guest_emails, opts)
     end
   end
+
+  @doc "The longest place an organiser may type in (`{:custom, text}`)."
+  @spec custom_location_max_length() :: pos_integer()
+  def custom_location_max_length, do: @custom_location_max_length
+
+  # The meeting's location fields, as a booking on a meeting type fills them
+  # (`Tymeslot.Bookings.MeetingAttributes`): the one-line text its calendar
+  # entry and emails show, what kind of place it is, and the saved venue it
+  # is at. A venue must be the organiser's own; its text is a snapshot
+  # (`Venues.display/1`), so editing the venue later does not rewrite what
+  # this meeting was set for. No location leaves all three empty.
+  defp resolve_location(nil, _organizer_user_id), do: {:ok, @no_location}
+
+  defp resolve_location({:venue, venue_id}, organizer_user_id) when is_integer(venue_id) do
+    case Venues.get_venue(organizer_user_id, venue_id) do
+      {:ok, venue} ->
+        {:ok, %{location: Venues.display(venue), location_kind: :in_person, venue_id: venue.id}}
+
+      {:error, _not_found} ->
+        {:error, :invalid_location}
+    end
+  end
+
+  defp resolve_location({:custom, text}, _organizer_user_id) when is_binary(text) do
+    case String.trim(text) do
+      "" ->
+        {:ok, @no_location}
+
+      place ->
+        if String.length(place) <= @custom_location_max_length,
+          do: {:ok, %{location: place, location_kind: :custom, venue_id: nil}},
+          else: {:error, :invalid_location}
+    end
+  end
+
+  # A meeting type's place is stored as a booking on that type stores it
+  # (`LocationSelection.display/2`): its whole line, label and details, whose
+  # lengths the type's own location already bounds, and its kind. An
+  # in-person place without a venue leaves the address to arrange, as such a
+  # booking does.
+  defp resolve_location({:meeting_type, kind, text}, _organizer_user_id)
+       when is_binary(text) and kind in [:in_person, :phone, :custom] do
+    if String.trim(text) == "",
+      do: {:ok, @no_location},
+      else:
+        {:ok,
+         %{
+           location: text,
+           location_kind: kind,
+           venue_id: nil,
+           address_to_arrange: kind == :in_person
+         }}
+  end
+
+  defp resolve_location(_location, _organizer_user_id), do: {:error, :invalid_location}
 
   defp validate(params, {_org_name, org_email, _org_username}) do
     cond do
@@ -103,6 +189,24 @@ defmodule Tymeslot.Bookings.CreateAdHoc do
         :ok
     end
   end
+
+  # The reminder policy a meeting type's changeset enforces
+  # (`ReminderValidation`), held here for the meeting itself: its caller's
+  # picker checks each reminder as it is added, but this is the rule's owner.
+  # No reminders stays `[]`, never `nil`, which would read as a legacy meeting
+  # and get the default reminder (see `build_meeting_attrs/2`).
+  defp validate_reminders(nil), do: {:ok, []}
+
+  defp validate_reminders(reminders) when is_list(reminders) do
+    with {:ok, normalized} <- ReminderValidation.parse_and_normalize_reminders(reminders),
+         :ok <- ReminderValidation.check_policy(normalized) do
+      {:ok, normalized}
+    else
+      {:error, _reason} -> {:error, :invalid_reminders}
+    end
+  end
+
+  defp validate_reminders(_reminders), do: {:error, :invalid_reminders}
 
   # Booking yourself as your own guest produces a meeting whose organiser and
   # attendee are one person: both confirmation emails land in the same inbox,
@@ -167,18 +271,19 @@ defmodule Tymeslot.Bookings.CreateAdHoc do
       # meeting from before the reminders column existed, and answered with the
       # legacy default of 30 minutes, so a booking whose own confirmation says
       # no reminders are scheduled would send one anyway.
-      reminders: params[:reminders] || [],
+      reminders: params.reminders,
       attendee_timezone: params[:attendee_timezone] || "Etc/UTC",
       # The organiser chooses which language the guests are written to; a
       # missing or unsupported choice falls back to the booking default.
       attendee_locale:
         Locales.acceptable(params[:attendee_locale]) || Locales.booking_default_locale(),
-      status: "confirmed",
+      status: :confirmed,
+      managed_by_host: params[:managed_by_host] == true,
       meeting_url: nil
     })
   end
 
-  defp run_transaction(meeting_attrs, guest_emails) do
+  defp run_transaction(meeting_attrs, guest_emails, opts) do
     result =
       Repo.transaction(fn ->
         # Guests are inserted after the meeting exists and before notifications
@@ -186,7 +291,7 @@ defmodule Tymeslot.Bookings.CreateAdHoc do
         # caller pre-validates the list, so emails are passed through as-is.
         # The host is the one inviting them, whatever brought them here (Quick
         # Add, or a poll the host confirmed), and their invitation says so.
-        with {:ok, meeting} <- create_meeting(meeting_attrs),
+        with {:ok, meeting} <- create_meeting(meeting_attrs, opts),
              {:ok, _guests} <- Guests.create_for_meeting(meeting.id, guest_emails, :organizer),
              {:ok, _job} <- schedule_calendar_job(meeting),
              {:ok, pending} <- Activation.activate_in_transaction(meeting, with_video_room: true) do
@@ -197,16 +302,13 @@ defmodule Tymeslot.Bookings.CreateAdHoc do
           # matches this flow's own semantics: the organiser picked the video
           # integration explicitly, so its presence alone decides whether a room is
           # created, the same as a paid checkout confirming a booking.
-          # `Activation` is the whole of it. A second, generic calendar invitation used
-          # to go out beside the confirmation, leaving the guest with two emails for
-          # one booking: the confirmation in their language, carrying the ICS file, the
-          # accept/decline links and the video link, and a bare "You're Invited" with
-          # none of those. It was not initialising anything either, whatever the
-          # comment here claimed — `AttendeeNotifications.event_created/2` only sends,
-          # and `last_notified_state` is written after a dispatch by the debounce
-          # worker, never on create. The baseline stays empty here exactly as it does
-          # for every other booking path, which `LastNotifiedState.to_event/2` is built
-          # to handle: the people on the event are the people this path already
+          # `Activation` is the whole of it: the guest gets one email, the
+          # confirmation in their language with the ICS file, the accept/decline
+          # links and the video link, and no separate generic invitation.
+          # `last_notified_state` is written by the debounce worker after a
+          # dispatch, never on create, so the baseline stays empty here as on
+          # every other booking path, which `LastNotifiedState.to_event/2`
+          # handles: the people on the event are the people this path already
           # invited. A booking whose emails cannot be queued rolls back with them.
           {meeting, pending}
         else
@@ -217,10 +319,14 @@ defmodule Tymeslot.Bookings.CreateAdHoc do
     map_result(result)
   end
 
-  defp create_meeting(attrs) do
+  defp create_meeting(attrs, opts) do
     # Booking limits guard the host's public capacity; a host deliberately
-    # creating a meeting from their own dashboard may exceed their caps.
-    case Scheduling.create_meeting_with_conflict_check(attrs, enforce_booking_limits: false) do
+    # creating a meeting from their own dashboard may exceed their caps. The
+    # buffers stay unless the caller turns them off (`execute_deferred/2`).
+    case Scheduling.create_meeting_with_conflict_check(
+           attrs,
+           [enforce_booking_limits: false] ++ Keyword.take(opts, [:buffers])
+         ) do
       {:ok, meeting} -> {:ok, meeting}
       {:error, reason} -> {:error, reason}
     end

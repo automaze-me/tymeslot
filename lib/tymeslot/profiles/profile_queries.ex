@@ -4,7 +4,6 @@ defmodule Tymeslot.Profiles.ProfileQueries do
   """
 
   import Ecto.Query
-  alias Tymeslot.BookingPages.BookingPageQueries
   alias Tymeslot.Profiles.ProfileSchema
   alias Tymeslot.Repo
   alias Tymeslot.Security.Token
@@ -75,6 +74,42 @@ defmodule Tymeslot.Profiles.ProfileQueries do
   end
 
   @doc """
+  Updates the organiser's legal notice and privacy policy links.
+  """
+  @spec update_legal_links(ProfileSchema.t(), map()) ::
+          {:ok, ProfileSchema.t()} | {:error, Ecto.Changeset.t()}
+  def update_legal_links(%ProfileSchema{} = profile, attrs) do
+    profile
+    |> ProfileSchema.legal_links_changeset(attrs)
+    |> Repo.update()
+  end
+
+  @doc "Updates the booking languages (`ProfileSchema.booking_languages_changeset/2`)."
+  @spec update_booking_languages(ProfileSchema.t(), map()) ::
+          {:ok, ProfileSchema.t()} | {:error, Ecto.Changeset.t()}
+  def update_booking_languages(%ProfileSchema{} = profile, attrs) do
+    profile
+    |> ProfileSchema.booking_languages_changeset(attrs)
+    |> Repo.update()
+  end
+
+  @doc "The currency recorded as the one the user's prices were set in."
+  @spec last_charge_currency(integer()) :: String.t() | nil
+  def last_charge_currency(user_id) do
+    Repo.one(
+      from(p in ProfileSchema, where: p.user_id == ^user_id, select: p.last_charge_currency)
+    )
+  end
+
+  @doc "Records the currency the user's prices were set in."
+  @spec record_last_charge_currency(integer(), String.t()) :: :ok
+  def record_last_charge_currency(user_id, currency) do
+    query = from(p in ProfileSchema, where: p.user_id == ^user_id)
+    Repo.update_all(query, set: [last_charge_currency: currency])
+    :ok
+  end
+
+  @doc """
   Gets a profile by user ID.
   Returns {:ok, profile} if found, {:error, :not_found} otherwise.
   """
@@ -141,6 +176,23 @@ defmodule Tymeslot.Profiles.ProfileQueries do
   end
 
   @doc """
+  Atomically stamps `booking_link_first_shared_at` for a profile, but only when
+  it is currently `nil`.
+
+  Returns the number of rows actually updated (`1` on the first share, `0` if it
+  was already set), so concurrent callers stamp it exactly once.
+  """
+  @spec mark_booking_link_shared(integer(), DateTime.t()) :: non_neg_integer()
+  def mark_booking_link_shared(profile_id, shared_at) do
+    {count, _result} =
+      ProfileSchema
+      |> where([p], p.id == ^profile_id and is_nil(p.booking_link_first_shared_at))
+      |> Repo.update_all(set: [booking_link_first_shared_at: shared_at])
+
+    count
+  end
+
+  @doc """
   Gets a profile with preloaded user.
 
   Keyed by *profile* id. `get_by_user_id/1` is the user-keyed lookup, and
@@ -169,6 +221,15 @@ defmodule Tymeslot.Profiles.ProfileQueries do
     |> Repo.one()
   end
 
+  @doc "The id of a user's profile, or nil when they have none."
+  @spec id_for_user(integer()) :: integer() | nil
+  def id_for_user(user_id) do
+    ProfileSchema
+    |> where([p], p.user_id == ^user_id)
+    |> select([p], p.id)
+    |> Repo.one()
+  end
+
   @doc """
   Gets a profile by username.
   Returns {:ok, profile} if found, {:error, :not_found} otherwise.
@@ -180,13 +241,30 @@ defmodule Tymeslot.Profiles.ProfileQueries do
 
   A host whose account is pending deletion is not found: their public pages
   answer as if they did not exist.
+
+  A username that is not valid UTF-8 is not found either, without a query:
+  it arrives from a path param, and PostgreSQL would refuse it with an error.
   """
   @spec get_by_username(String.t()) :: {:ok, ProfileSchema.t()} | {:error, :not_found}
-  def get_by_username(username) when is_binary(username) do
-    from(p in ProfileSchema, where: p.username == ^username)
-    |> owner_not_pending_deletion()
-    |> Repo.one()
-    |> found()
+  def get_by_username(username) when is_binary(username), do: find_by_username(username, [])
+
+  @doc """
+  Which of `usernames` are taken, in one query, compared the way
+  `username_available?/1` compares them (case-insensitively). Returns the
+  taken ones lowercased.
+  """
+  @spec taken_usernames([String.t()]) :: MapSet.t(String.t())
+  def taken_usernames([]), do: MapSet.new()
+
+  def taken_usernames(usernames) when is_list(usernames) do
+    normalised = Enum.map(usernames, &String.downcase/1)
+
+    from(p in ProfileSchema,
+      where: fragment("lower(?)", p.username) in ^normalised,
+      select: fragment("lower(?)", p.username)
+    )
+    |> Repo.all()
+    |> MapSet.new()
   end
 
   @doc """
@@ -198,9 +276,6 @@ defmodule Tymeslot.Profiles.ProfileQueries do
   the insert to discover, one round trip after the live check could have said
   so. Only rows written outside the changeset can be non-lowercase, which is
   exactly the case the functional index exists to catch.
-
-  Booking page addresses share the namespace (`Tymeslot.BookingPages`), so an
-  address any page holds is not available either.
   """
   @spec username_available?(String.t()) :: boolean()
   def username_available?(username) when is_binary(username) do
@@ -208,7 +283,7 @@ defmodule Tymeslot.Profiles.ProfileQueries do
 
     not Repo.exists?(
       from(p in ProfileSchema, where: fragment("lower(?)", p.username) == ^normalised)
-    ) and not BookingPageQueries.slug_taken?(normalised)
+    )
   end
 
   @doc """
@@ -302,7 +377,7 @@ defmodule Tymeslot.Profiles.ProfileQueries do
   """
   @spec preload_user(ProfileSchema.t()) :: ProfileSchema.t()
   def preload_user(%ProfileSchema{} = profile) do
-    Repo.preload(profile, :user)
+    %ProfileSchema{} = Repo.preload(profile, :user)
   end
 
   @doc """
@@ -329,12 +404,8 @@ defmodule Tymeslot.Profiles.ProfileQueries do
   """
   @spec get_by_username_with_user(String.t()) ::
           {:ok, ProfileSchema.t()} | {:error, :not_found}
-  def get_by_username_with_user(username) when is_binary(username) do
-    from(p in ProfileSchema, where: p.username == ^username, preload: [:user])
-    |> owner_not_pending_deletion()
-    |> Repo.one()
-    |> found()
-  end
+  def get_by_username_with_user(username) when is_binary(username),
+    do: find_by_username(username, [:user])
 
   @doc """
   Sets the primary calendar integration for a user's profile.
@@ -379,6 +450,17 @@ defmodule Tymeslot.Profiles.ProfileQueries do
   # by username or feed token answers as if the profile did not exist.
   defp owner_not_pending_deletion(query) do
     from(p in query, join: u in assoc(p, :user), where: is_nil(u.deletion_scheduled_at))
+  end
+
+  defp find_by_username(username, preloads) do
+    if String.valid?(username) do
+      from(p in ProfileSchema, where: p.username == ^username, preload: ^preloads)
+      |> owner_not_pending_deletion()
+      |> Repo.one()
+      |> found()
+    else
+      {:error, :not_found}
+    end
   end
 
   defp found(nil), do: {:error, :not_found}

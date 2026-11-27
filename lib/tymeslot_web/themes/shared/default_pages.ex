@@ -6,11 +6,17 @@ defmodule TymeslotWeb.Themes.Shared.DefaultPages do
   `PaymentReturnComponents`) inside the theme's shell.
 
   The shell is a function component. It receives `page` (`:reschedule`,
-  `:cancel`, `:cancel_confirmed`, `:poll`, `:payment_processing`,
-  `:payment_cancelled`), the page's `theme_tokens` (`nil` on a payment
-  page's dead render, which reads no data), `locale` and
-  `language_dropdown_open`, and the body as its inner block; it draws the theme's wrapper and card (with the
-  `booker-card` hook class) around it.
+  `:cancel`, `:cancel_confirmed`, `:series`, `:poll`, `:payment_processing`,
+  `:payment_cancelled`), the page's `theme_tokens` (`nil` on a payment page's
+  dead render, which reads no data), the organiser's `organizer_profile`
+  (`nil` on that dead render too), the organiser's `legal_links` (which the
+  shell hands to its wrapper), `locale`, `language_dropdown_open` and
+  `offered_locales` (the languages the organiser offers, with nil meaning
+  every supported locale, which the shell hands to its wrapper for the
+  switcher), and the body as its inner block; it draws the theme's wrapper and
+  card (with the `booker-card` hook class) around it. A shell is free to
+  ignore any of them but `page`: only Folio's draws the organiser, so a shell
+  that has no use for the profile declares no attr for it.
 
   Every body sits in `<div class="manage-page manage-page--<page>"
   data-testid="<theme key>-<page>">`, so the payment pages carry the
@@ -24,11 +30,18 @@ defmodule TymeslotWeb.Themes.Shared.DefaultPages do
 
   alias Tymeslot.Themes.Catalog
   alias TymeslotWeb.Themes.Shared.Components.MeetingPageBodies
-  alias TymeslotWeb.Themes.Shared.{PaymentReturn, PaymentReturnComponents, PollVotingComponents}
+  alias TymeslotWeb.Themes.Shared.Components.SeriesPage
+
+  alias TymeslotWeb.Themes.Shared.{
+    PathHandlers,
+    PaymentReturn,
+    PaymentReturnComponents,
+    PollVotingComponents
+  }
 
   @type shell :: (map() -> Phoenix.LiveView.Rendered.t())
 
-  @meeting_actions [:reschedule, :cancel, :cancel_confirmed]
+  @meeting_actions [:reschedule, :cancel, :cancel_confirmed, :series]
 
   @doc "A meeting page (`render_meeting_action/2`); any other action raises."
   @spec meeting_action(map(), atom(), shell()) :: Phoenix.LiveView.Rendered.t()
@@ -60,8 +73,13 @@ defmodule TymeslotWeb.Themes.Shared.DefaultPages do
         loading: assigns[:loading] || false,
         meeting_kept: assigns[:meeting_kept] || false,
         meeting_uid: assigns[:meeting_uid],
+        booking_path: PathHandlers.booking_path(assigns),
         organizer_profile: assigns[:organizer_profile],
-        participant: assigns[:participant]
+        participant: assigns[:participant],
+        link_request: assigns[:link_request],
+        invalid_link: assigns[:invalid_link] || false,
+        poll_field_errors: assigns[:poll_field_errors] || %{},
+        poll_draft: assigns[:poll_draft] || %{}
       )
 
     ~H"""
@@ -69,8 +87,11 @@ defmodule TymeslotWeb.Themes.Shared.DefaultPages do
       page_shell={@page_shell}
       page={@page}
       theme_tokens={assigns[:theme_tokens]}
+      organizer_profile={@organizer_profile}
       locale={assigns[:locale]}
       language_dropdown_open={assigns[:language_dropdown_open]}
+      offered_locales={assigns[:offered_locales]}
+      legal_links={assigns[:legal_links]}
     >
       <div class={["manage-page", @page_class]} data-testid={@page_testid}>
         {body(assigns)}
@@ -89,29 +110,38 @@ defmodule TymeslotWeb.Themes.Shared.DefaultPages do
   defp body(%{page: :reschedule} = assigns), do: MeetingPageBodies.reschedule(assigns)
   defp body(%{page: :cancel} = assigns), do: MeetingPageBodies.cancel(assigns)
   defp body(%{page: :cancel_confirmed} = assigns), do: MeetingPageBodies.cancel_confirmed(assigns)
+  defp body(%{page: :series} = assigns), do: SeriesPage.from_page(assigns)
 
   defp body(%{page: :poll} = assigns) do
     ~H"""
     <PollVotingComponents.poll_content
       poll={@poll}
+      location={@poll_location}
       tallies={@tallies}
       voting_open={@voting_open}
       participant={@participant}
+      link_request={@link_request}
+      field_errors={@poll_field_errors}
+      draft={@poll_draft}
+      invalid_link={@invalid_link}
     />
     """
   end
 
   defp body(%{page: :payment_processing} = assigns) do
-    outcome = PaymentReturn.outcome(assigns.loading, assigns.payment, assigns.meeting)
-    assigns = assign(assigns, :status, payment_status(outcome))
+    outcome = PaymentReturn.page_outcome(assigns)
+    assigns = assign(assigns, :status, payment_status(PaymentReturn.progress(outcome)))
 
     ~H"""
     <MeetingPageBodies.status_icon icon={elem(@status, 0)} tone={elem(@status, 1)} />
     <PaymentReturnComponents.processing_body
       loading={@loading}
+      series_count={assigns[:series_count]}
       payment={@payment}
       meeting={@meeting}
       rebook_path={@rebook_path}
+      outcome={assigns[:outcome]}
+      seat_hold={assigns[:seat_hold]}
     />
     """
   end
@@ -119,18 +149,20 @@ defmodule TymeslotWeb.Themes.Shared.DefaultPages do
   defp body(%{page: :payment_cancelled} = assigns) do
     ~H"""
     <MeetingPageBodies.status_icon icon="hero-x-circle" tone="danger" />
-    <PaymentReturnComponents.cancelled_body rebook_path={@rebook_path} />
+    <PaymentReturnComponents.cancelled_body
+      rebook_path={@rebook_path}
+      invitation_held={assigns[:invitation_held] || false}
+      invitation_withheld={assigns[:invitation_withheld] || false}
+    />
     """
   end
 
-  # The processing page's icon follows its outcome: a clock while the
-  # booking waits (on the payment, or on the organiser's approval), a tick
-  # once it is confirmed, a cross when it will not go ahead.
-  defp payment_status(outcome) when outcome in [:loading, :awaiting_approval],
-    do: {"hero-clock", "primary"}
-
+  # The processing page's icon follows its outcome (`PaymentReturn.progress/1`):
+  # a clock while the booking waits, a tick once it is confirmed, a cross when
+  # it will not go ahead.
+  defp payment_status(:waiting), do: {"hero-clock", "primary"}
   defp payment_status(:confirmed), do: {"hero-check-circle", "success"}
-  defp payment_status(_failed_or_ended), do: {"hero-x-circle", "danger"}
+  defp payment_status(:ended), do: {"hero-x-circle", "danger"}
 
   defp testid(theme_id, slug) when is_binary(theme_id) do
     case Catalog.id_to_key(theme_id) do

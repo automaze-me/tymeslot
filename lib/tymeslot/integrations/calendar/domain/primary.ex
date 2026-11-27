@@ -32,8 +32,8 @@ defmodule Tymeslot.Integrations.Calendar.Primary do
   def set_primary_calendar_integration(user_id, integration_id) do
     with {:ok, integration} <- validate_and_prepare_integration(user_id, integration_id),
          {:ok, _profile} <- update_profile_primary(user_id, integration_id) do
-      # We no longer clear other booking calendars here, as booking is managed per meeting type.
-      # We just ensure the newly primary integration has a default set for fallback.
+      # Booking is managed per meeting type, so other booking calendars are
+      # left alone; the new primary just gets a default set for fallback.
       updated = ensure_default_booking_calendar(integration)
       {:ok, updated}
     else
@@ -62,10 +62,11 @@ defmodule Tymeslot.Integrations.Calendar.Primary do
   @doc """
   Discovers the calendars of an integration just connected through OAuth
   (Google, Outlook) and picks its default booking calendar. Falls back to
-  returning the integration unchanged if discovery fails.
+  returning the integration unchanged if discovery fails; an error is only
+  returned when storing the discovered list fails.
   """
   @spec discover_and_configure_calendars(CalendarIntegrationSchema.t()) ::
-          {:ok, CalendarIntegrationSchema.t()}
+          {:ok, CalendarIntegrationSchema.t()} | {:error, Ecto.Changeset.t() | :not_found}
   def discover_and_configure_calendars(integration) do
     case Discovery.discover_calendars_for_integration(integration) do
       {:ok, calendars} ->

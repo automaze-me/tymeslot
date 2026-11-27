@@ -24,7 +24,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.PaymentTransitionsConcurrencyTest do
   alias Ecto.UUID
   alias Tymeslot.Auth.UserSchema
   alias Tymeslot.MeetingPayments.BookingPaymentSchema
-  alias Tymeslot.MeetingPayments.StripeAdapterMock
+  alias Tymeslot.MeetingPayments.RefundSchema
   alias Tymeslot.MeetingPayments.Webhooks.ChargeDisputeClosed
   alias Tymeslot.MeetingPayments.Webhooks.ChargeDisputeCreated
   alias Tymeslot.MeetingPayments.Webhooks.ChargeRefunded
@@ -33,10 +33,15 @@ defmodule Tymeslot.MeetingPayments.Webhooks.PaymentTransitionsConcurrencyTest do
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Meetings.Scheduling
   alias Tymeslot.Repo
+  alias Tymeslot.StripeFixtures
+  alias Tymeslot.StripeStub
   alias Tymeslot.Test.RaceConductor
 
   @account "acct_RACE_HOST"
   @succeeded [:tymeslot, :meeting_payments, :booking_payment, :succeeded]
+
+  # The raced handlers run in processes the test did not start.
+  setup {StripeStub, :shared!}
 
   setup do
     user =
@@ -56,11 +61,17 @@ defmodule Tymeslot.MeetingPayments.Webhooks.PaymentTransitionsConcurrencyTest do
             from(b in BookingPaymentSchema, where: b.host_user_id == ^user.id, select: b.id)
           )
 
+        refund_ids =
+          Repo.all(
+            from(r in RefundSchema, where: r.booking_payment_id in ^payment_ids, select: r.id)
+          )
+
         Repo.delete_all(
           from(j in Oban.Job,
             where:
               fragment("?->>'meeting_id'", j.args) in ^meeting_ids or
-                fragment("?->>'booking_payment_id'", j.args) in ^payment_ids
+                fragment("?->>'booking_payment_id'", j.args) in ^payment_ids or
+                fragment("?->>'refund_id'", j.args) in ^refund_ids
           )
         )
 
@@ -104,10 +115,13 @@ defmodule Tymeslot.MeetingPayments.Webhooks.PaymentTransitionsConcurrencyTest do
     assert results == [:ok, :ok]
     assert_received :activated
     refute_received :activated
-    assert unboxed(fn -> Repo.get!(MeetingSchema, meeting.id).status end) == "confirmed"
+    assert unboxed(fn -> Repo.get!(MeetingSchema, meeting.id).status end) == :confirmed
   end
 
-  test "a lost dispute racing a larger refund keeps the larger refunded amount", ctx do
+  test "a lost dispute racing a refund adds to the refund rather than writing over it", ctx do
+    # charge.refunded lists the charge's refunds; Tymeslot recorded none.
+    StripeStub.stub(:list_refunds, StripeFixtures.list([]))
+
     payment =
       unboxed(fn ->
         insert(:paid_booking_payment,
@@ -144,8 +158,9 @@ defmodule Tymeslot.MeetingPayments.Webhooks.PaymentTransitionsConcurrencyTest do
     assert results == [:ok, :ok]
 
     reloaded = unboxed(fn -> Repo.get!(BookingPaymentSchema, payment.id) end)
-    assert reloaded.refunded_amount_cents == 3000
-    assert reloaded.status == "partially_refunded"
+    assert reloaded.refunded_amount_cents == 5000
+    assert reloaded.disputed_lost_cents == 2000
+    assert reloaded.status == :refunded
   end
 
   # A charge can be disputed the instant it is captured, so the dispute can
@@ -157,9 +172,12 @@ defmodule Tymeslot.MeetingPayments.Webhooks.PaymentTransitionsConcurrencyTest do
       Repo.update!(Changeset.change(payment, stripe_payment_intent_id: "pi_RACE_DOUBLE"))
     end)
 
-    Mox.stub(StripeAdapterMock, :retrieve_payment_intent, fn _id, _opts ->
-      {:ok, %{"latest_charge" => "ch_RACE_DISPUTE"}}
-    end)
+    StripeStub.stub(
+      :retrieve_payment_intent,
+      StripeFixtures.object("payment_intent_with_latest_charge", %{
+        "latest_charge" => %{"id" => "ch_RACE_DISPUTE"}
+      })
+    )
 
     results =
       race([
@@ -187,9 +205,9 @@ defmodule Tymeslot.MeetingPayments.Webhooks.PaymentTransitionsConcurrencyTest do
     assert results == [:ok, :ok]
 
     reloaded = unboxed(fn -> Repo.get!(BookingPaymentSchema, payment.id) end)
-    assert reloaded.status == "disputed"
+    assert reloaded.status == :disputed
     assert reloaded.last_event_id == "evt_RACE_COMPLETED"
-    assert unboxed(fn -> Repo.get!(MeetingSchema, meeting.id).status end) == "confirmed"
+    assert unboxed(fn -> Repo.get!(MeetingSchema, meeting.id).status end) == :confirmed
   end
 
   # Stripe can deliver a session's expiry while its completion is being
@@ -197,9 +215,12 @@ defmodule Tymeslot.MeetingPayments.Webhooks.PaymentTransitionsConcurrencyTest do
   test "an expiry arriving while a completion commits leaves the booking paid", ctx do
     {meeting, payment} = awaiting_payment_booking(ctx.user, "cs_RACE_EXPIRY")
 
-    Mox.stub(StripeAdapterMock, :retrieve_payment_intent, fn _id, _opts ->
-      {:ok, %{"latest_charge" => "ch_RACE_EXPIRY"}}
-    end)
+    StripeStub.stub(
+      :retrieve_payment_intent,
+      StripeFixtures.object("payment_intent_with_latest_charge", %{
+        "latest_charge" => %{"id" => "ch_RACE_EXPIRY"}
+      })
+    )
 
     results =
       race([
@@ -222,9 +243,9 @@ defmodule Tymeslot.MeetingPayments.Webhooks.PaymentTransitionsConcurrencyTest do
     assert results == [:ok, :ok]
 
     reloaded = unboxed(fn -> Repo.get!(BookingPaymentSchema, payment.id) end)
-    assert reloaded.status == "paid"
+    assert reloaded.status == :paid
     assert reloaded.last_event_id == "evt_RACE_PAID"
-    assert unboxed(fn -> Repo.get!(MeetingSchema, meeting.id).status end) == "confirmed"
+    assert unboxed(fn -> Repo.get!(MeetingSchema, meeting.id).status end) == :confirmed
   end
 
   # The expiry released the slot, so a late completion bringing the booking
@@ -233,9 +254,12 @@ defmodule Tymeslot.MeetingPayments.Webhooks.PaymentTransitionsConcurrencyTest do
   test "a late completion and a new booking of an overlapping slot: one ends up live", ctx do
     {meeting, payment} = expired_booking(ctx.user, "cs_RACE_LATE")
 
-    Mox.stub(StripeAdapterMock, :retrieve_payment_intent, fn _id, _opts ->
-      {:ok, %{"latest_charge" => "ch_RACE_LATE"}}
-    end)
+    StripeStub.stub(
+      :retrieve_payment_intent,
+      StripeFixtures.object("payment_intent_with_latest_charge", %{
+        "latest_charge" => %{"id" => "ch_RACE_LATE"}
+      })
+    )
 
     results =
       race([
@@ -257,15 +281,15 @@ defmodule Tymeslot.MeetingPayments.Webhooks.PaymentTransitionsConcurrencyTest do
     assert live_meetings(ctx.user) == 1
 
     paid = unboxed(fn -> Repo.get!(BookingPaymentSchema, payment.id) end)
-    assert paid.status == "paid"
+    assert paid.status == :paid
 
     case booking do
       {:ok, %MeetingSchema{}} ->
-        assert unboxed(fn -> Repo.get!(MeetingSchema, meeting.id).status end) == "expired"
+        assert unboxed(fn -> Repo.get!(MeetingSchema, meeting.id).status end) == :expired
         assert refunds_scheduled(payment) == 1
 
       {:error, :time_conflict} ->
-        assert unboxed(fn -> Repo.get!(MeetingSchema, meeting.id).status end) == "confirmed"
+        assert unboxed(fn -> Repo.get!(MeetingSchema, meeting.id).status end) == :confirmed
         assert refunds_scheduled(payment) == 0
     end
   end
@@ -295,7 +319,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.PaymentTransitionsConcurrencyTest do
     unboxed(fn ->
       meeting =
         insert(:meeting,
-          status: "awaiting_payment",
+          status: :awaiting_payment,
           organizer_user_id: user.id,
           organizer_email: user.email
         )
@@ -316,7 +340,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.PaymentTransitionsConcurrencyTest do
     unboxed(fn ->
       meeting =
         insert(:meeting,
-          status: "expired",
+          status: :expired,
           organizer_user_id: user.id,
           organizer_email: user.email
         )
@@ -325,7 +349,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.PaymentTransitionsConcurrencyTest do
         insert(:booking_payment,
           meeting_id: meeting.id,
           host_user_id: user.id,
-          status: "failed",
+          status: :failed,
           stripe_account_id: @account,
           stripe_checkout_session_id: session_id
         )
@@ -341,7 +365,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.PaymentTransitionsConcurrencyTest do
       start_time: start_time,
       end_time: DateTime.add(start_time, 60, :minute),
       duration: 60,
-      status: "confirmed",
+      status: :confirmed,
       organizer_user_id: user.id,
       organizer_name: "Organiser",
       organizer_email: user.email,
@@ -355,11 +379,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.PaymentTransitionsConcurrencyTest do
   defp refunds_scheduled(payment) do
     unboxed(fn ->
       Repo.aggregate(
-        from(j in Oban.Job,
-          where:
-            j.worker == "Tymeslot.MeetingPayments.Workers.RefundLatePayment" and
-              fragment("?->>'booking_payment_id'", j.args) == ^payment.id
-        ),
+        from(r in RefundSchema, where: r.booking_payment_id == ^payment.id),
         :count
       )
     end)
@@ -369,7 +389,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.PaymentTransitionsConcurrencyTest do
     unboxed(fn ->
       Repo.aggregate(
         from(m in MeetingSchema,
-          where: m.organizer_user_id == ^user.id and m.status == "confirmed"
+          where: m.organizer_user_id == ^user.id and m.status == :confirmed
         ),
         :count
       )

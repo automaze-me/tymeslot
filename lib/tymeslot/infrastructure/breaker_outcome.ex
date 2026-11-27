@@ -12,7 +12,7 @@ defmodule Tymeslot.Infrastructure.BreakerOutcome do
 
   Hence three outcomes rather than two:
 
-  - `:failure` - the provider looks unwell (transport errors, 5xx, 429, and
+  - `:failure` - the provider looks unwell (transport errors, 5xx, 408, 429, and
     anything a caller explicitly tags `{:provider_error, reason}`).
   - `:success` - the call worked.
   - `:ignore` - the call failed, but for a reason local to us or specific to
@@ -32,10 +32,9 @@ defmodule Tymeslot.Infrastructure.BreakerOutcome do
   # OAuth error markers that mean the credential itself is gone — a rejected
   # or expired grant, not the provider being unwell. Shared by every OAuth
   # video provider (Zoom, Teams, Google Meet) and by
-  # `HealthCheck.ResponseHandler`'s reauth fast-path, which previously each
-  # carried their own copy; the provider copies only matched strings, so a
-  # bare atom reason (`:unauthorized`, `:invalid_credentials`,
-  # `:token_expired`) fell through to `{:provider_error, _}` and tripped the
+  # `HealthCheck.ResponseHandler`'s reauth fast-path. A bare atom reason
+  # (`:unauthorized`, `:invalid_credentials`, `:token_expired`) must match
+  # here too, or it would fall through to `{:provider_error, _}` and trip the
   # shared breaker instead of being recognised as the tenant's problem.
   #
   # String markers are matched against whole-word tokens extracted from the
@@ -97,11 +96,19 @@ defmodule Tymeslot.Infrastructure.BreakerOutcome do
   # so a status that would trip the breaker as `{:http_error, 500}` has to trip
   # it in atom form too. Without it every calendar 5xx was scored `:ignore` and
   # a server answering nothing but 500s could never open its breaker.
+  #
+  # `malformed_response` is the JSON API clients' name, calendar and video
+  # alike, for a reply whose body will not decode (`Shared.ApiResponse`),
+  # typically a proxy or load balancer answering with HTML in front of a
+  # struggling provider. A provider that answers nothing but garbage still has
+  # to be able to open its breaker.
   @transport_reasons ~w(
     timeout network_error closed econnrefused econnreset ehostunreach
     enetunreach etimedout nxdomain closed_by_peer socket_closed_remotely
-    rate_limited service_unavailable server_error
+    rate_limited service_unavailable server_error malformed_response
   )a
+
+  @transport_tokens Enum.map(@transport_reasons, &Atom.to_string/1)
 
   # Transport-level exception structs, matched by name so that neither Req nor
   # Mint has to be a compile-time dependency of this module.
@@ -152,9 +159,25 @@ defmodule Tymeslot.Infrastructure.BreakerOutcome do
   status, an exception's module. Response bodies, exception messages and free
   text are dropped, because a provider call runs with decrypted credentials
   in scope and any of them can echo one back.
+
+  The one thing taken from a message is a known transport reason. The JSON
+  calendar clients fold every transport failure into `:network_error` and
+  keep the underlying reason only in the message
+  (`"Network error: %Req.TransportError{reason: :nxdomain}"`), and a DNS
+  failure, a refused connection and a timeout call for different responses.
+  Only a word from `@transport_reasons` is ever copied, never the text
+  around it.
   """
   @spec failure_summary(term()) :: String.t()
   def failure_summary({:provider_error, reason}), do: "provider error: #{summarise(reason)}"
+
+  def failure_summary({:error, reason, message}) when is_atom(reason) and is_binary(message) do
+    case message_transport_reason(reason, message) do
+      nil -> summarise(reason)
+      detail -> "#{summarise(reason)} (#{detail})"
+    end
+  end
+
   def failure_summary({:error, reason, _message}), do: summarise(reason)
   def failure_summary({:error, reason}), do: summarise(reason)
   def failure_summary(_result), do: "unclassified"
@@ -170,6 +193,11 @@ defmodule Tymeslot.Infrastructure.BreakerOutcome do
 
   defp summarise(%module{}), do: inspect(module)
   defp summarise(_reason), do: "unclassified"
+
+  defp message_transport_reason(reason, message) do
+    own = Atom.to_string(reason)
+    Enum.find(error_tokens(message), &(&1 in @transport_tokens and &1 != own))
+  end
 
   # A breaker refusal from a nested call says nothing new about the provider,
   # and counting it would let an open breaker keep itself open.

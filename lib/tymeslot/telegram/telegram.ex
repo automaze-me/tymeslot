@@ -109,7 +109,7 @@ defmodule Tymeslot.Telegram do
 
   @spec disconnect_integration(TelegramIntegrationSchema.t()) ::
           {:ok, TelegramIntegrationSchema.t()} | {:error, :own_bot_mode | :not_found}
-  def disconnect_integration(%TelegramIntegrationSchema{bot_mode: "own"}),
+  def disconnect_integration(%TelegramIntegrationSchema{bot_mode: :own}),
     do: {:error, :own_bot_mode}
 
   def disconnect_integration(%TelegramIntegrationSchema{} = integration) do
@@ -119,7 +119,7 @@ defmodule Tymeslot.Telegram do
   @spec reconnect_integration(TelegramIntegrationSchema.t()) ::
           {:ok, TelegramIntegrationSchema.t(), String.t()}
           | {:error, :own_bot_mode | :not_found | Ecto.Changeset.t()}
-  def reconnect_integration(%TelegramIntegrationSchema{bot_mode: "own"}),
+  def reconnect_integration(%TelegramIntegrationSchema{bot_mode: :own}),
     do: {:error, :own_bot_mode}
 
   def reconnect_integration(%TelegramIntegrationSchema{} = integration) do
@@ -174,11 +174,11 @@ defmodule Tymeslot.Telegram do
   # ============================================================================
 
   @impl Channel
-  def schedule_for_event(user_id, event_type, meeting) do
+  def schedule_for_event(user_id, event_type, meeting, series \\ nil) do
     if telegram_enabled?() do
       user_id
       |> TelegramQueries.list_active_integrations_for_event(event_type)
-      |> Enum.map(&{&1.id, schedule_delivery(&1, event_type, meeting)})
+      |> Enum.map(&{&1.id, schedule_delivery(&1, event_type, meeting, series)})
     else
       Logger.debug("Telegram notifications disabled, skipping",
         user_id: user_id,
@@ -191,12 +191,13 @@ defmodule Tymeslot.Telegram do
 
   # The list query returns only deliverable integrations subscribed to the
   # event, so each one is scheduled as it stands.
-  defp schedule_delivery(integration, event_type, meeting) do
+  defp schedule_delivery(integration, event_type, meeting, series) do
     TelegramWorker.schedule_delivery(
       integration.id,
       event_type,
       meeting.id,
-      SeatView.participant_id(meeting)
+      SeatView.participant_id(meeting),
+      series
     )
   end
 
@@ -205,14 +206,14 @@ defmodule Tymeslot.Telegram do
   # ============================================================================
 
   @spec resolve_bot_token(TelegramIntegrationSchema.t()) :: {:ok, String.t()} | {:error, atom()}
-  def resolve_bot_token(%TelegramIntegrationSchema{bot_mode: "shared"}) do
+  def resolve_bot_token(%TelegramIntegrationSchema{bot_mode: :shared}) do
     case Application.get_env(:tymeslot, :telegram_bot_token) do
       nil -> {:error, :no_shared_token}
       token -> {:ok, token}
     end
   end
 
-  def resolve_bot_token(%TelegramIntegrationSchema{bot_mode: "own"} = integration) do
+  def resolve_bot_token(%TelegramIntegrationSchema{bot_mode: :own} = integration) do
     decrypted = TelegramIntegrationSchema.decrypt_token(integration)
 
     case decrypted.bot_token do
@@ -236,7 +237,7 @@ defmodule Tymeslot.Telegram do
 
   Access is checked before anything is written. The user's never-linked setup
   stubs are then replaced by a fresh one holding a new link token, in one
-  transaction; integrations that were linked and later disconnected are kept.
+  transaction.
   The default name is translated in the calling process's locale.
   """
   @spec start_link_flow(integer()) ::
@@ -292,7 +293,7 @@ defmodule Tymeslot.Telegram do
     issued_after = DateTime.add(DateTime.utc_now(), -@link_token_ttl_ms, :millisecond)
 
     case TelegramQueries.find_by_link_token(token, issued_after) do
-      {:ok, %TelegramIntegrationSchema{bot_mode: "shared"} = integration} ->
+      {:ok, %TelegramIntegrationSchema{bot_mode: :shared} = integration} ->
         case TelegramQueries.update_link_state(integration, %{
                chat_id: chat_id_str,
                link_token: nil
@@ -397,9 +398,8 @@ defmodule Tymeslot.Telegram do
   @doc """
   Deletes abandoned setup stubs: integrations a user created by starting the
   link flow and never finished linking. Called by the shared
-  `DataRetentionWorker` rather than by any read path; listings hide expired
-  stubs on their own. Returns the `{deleted_count, nil}` tuple from
-  `delete_all`.
+  `DataRetentionWorker` rather than by any read path. Returns the
+  `{deleted_count, nil}` tuple from `delete_all`.
   """
   @spec prune_orphaned_stubs() :: {non_neg_integer(), nil | [term()]}
   def prune_orphaned_stubs do
@@ -427,11 +427,12 @@ defmodule Tymeslot.Telegram do
   follows the integration's own mode, which never changes after creation;
   creating one follows the installation's, which is the mode it will get.
   """
-  @spec form_bot_mode(:create | :edit, TelegramIntegrationSchema.t() | nil) :: String.t()
+  @spec form_bot_mode(:create | :edit, TelegramIntegrationSchema.t() | nil) ::
+          TelegramIntegrationSchema.bot_mode()
   def form_bot_mode(:edit, %TelegramIntegrationSchema{bot_mode: bot_mode}), do: bot_mode
   def form_bot_mode(_mode, _integration), do: installation_bot_mode()
 
-  defp installation_bot_mode, do: if(shared_bot_mode?(), do: "shared", else: "own")
+  defp installation_bot_mode, do: if(shared_bot_mode?(), do: :shared, else: :own)
 
   @spec telegram_enabled?() :: boolean()
   def telegram_enabled? do
@@ -466,9 +467,11 @@ defmodule Tymeslot.Telegram do
   defp replace_pending_stubs(user_id) do
     attrs = %{
       user_id: user_id,
-      bot_mode: "shared",
+      bot_mode: :shared,
       name: dgettext("dashboard_automation_chat", "My Telegram"),
-      events: ["meeting.created"]
+      # New bookings, single and series alike: a series sends its own
+      # event, never `meeting.created`, so it would otherwise go unheard.
+      events: ["meeting.created", "meeting.series_created"]
     }
 
     Repo.transaction(fn ->

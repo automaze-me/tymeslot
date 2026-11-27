@@ -122,6 +122,15 @@ One term, in Core and in marketing alike. Do not fall back on the English loanwo
 
 `data-theme`, `data-primary-color`, `data-locale`, `data-embed-mode` and every other attribute name stay verbatim.
 
+### Booking series
+
+A **series** is several sessions of one meeting type that a booker books with a host in one go; each **session** is one meeting of that series. The terms below are the ones `emails_booking_series` uses; keep them in every series string.
+
+| English | Italian |
+|---|---|
+| session (one meeting within a booking series) | **sessione** (`Sessione %{position} di %{count}`, `Gestisci tutte le sessioni`); feminine, so eyebrows agree: `Confermate`, `Annullate`. Not `riunione` for one session of a series |
+| series (a booking series) | **serie** (`Nuova serie`) |
+
 ### Extended termbase
 
 Settled while translating; reuse rather than re-coining.
@@ -162,6 +171,11 @@ Settled while translating; reuse rather than re-coining.
 | **Wk** (calendar column header) | **Sett**: no full stop |
 | gradient / preset | **gradiente** / **preset** |
 | booking link | **link di prenotazione** |
+| **link** (the username field in the setup wizard: the part of the booking URL the host chooses) | **link** (masculine, invariable): `Il tuo link`, `Questo link è già di qualcun altro` |
+| **keep** (your link: save it somewhere you'll find it again) | **salvare**: `Oppure salvalo per dopo`, `Prima invia o salva il tuo link`. Never `tenere` |
+| **app-specific password** (Apple's term) | Apple's own Italian UI: **password specifica per l'app**, the Apple Account menu item **Password specifiche per le app**, the section **Accesso e sicurezza**, and **Account Apple** (capital A, as Apple writes it). `Apple ID` stays **ID Apple** where the source says Apple ID |
+| **Live** (the setup step name and the page-status badge) / *goes live* | **Online** / **andare online**: `Quasi online`, `La tua pagina non è ancora online`. Not `Live`, not `Attivo` |
+| **Book a time with me** / *pick a time with me* (the host's own share and signature line) | **Fissa un appuntamento con me** (the `fissare un appuntamento` idiom) |
 | **booking horizon / advance booking window** | **finestra di prenotazione**: the dashboard term, used on every marketing and profession page too |
 | **analytics** (our booking analytics feature) | **statistiche** (`statistiche sulle prenotazioni`); never `analytics` for our own feature |
 | third-party analytics / tracking | **strumenti di analisi di terze parti** (product names such as Google Analytics stay verbatim) |
@@ -170,6 +184,29 @@ Settled while translating; reuse rather than re-coining.
 | in-person (location) | **di persona** |
 | unlisted | **Non elencato** |
 | Pending / Declined / Cancelled | **In attesa** / **Rifiutato** / **Annullato** |
+| **bookable times** / **bookable** (the hatched layer on the organiser's calendar) | **orari prenotabili** / **prenotabile**: never `disponibile` or `libero` |
+| **Layers** (calendar rail heading) | **Livelli** |
+| **Open for booking** (opening extra time for a meeting type) | **Apri alle prenotazioni**; the resulting state and toasts: `Prenotazioni aperte per %{name} …` |
+| Just this once / Every week (open-for-booking repeat) | **Solo questa volta** / **Ogni settimana** |
+| **Treat as** Busy / Free (local override on a read-only all-day event) | **Considera come** Occupato / Libero; `Considerato occupato per le prenotazioni` |
+| **Block this time** / Blocked | **Blocca questo orario** / **Bloccato**; `Orario sbloccato` for Unblocked |
+| **Copy free times** | **Copia gli orari liberi** |
+| put back (bookable times, undo) | **ripristinare** |
+| booking request (calendar pill) / Expired (pill) | **Richiesta** / **Scaduta**; `decaduta senza risposta` for "expired without an answer" |
+| Accept (a booking request) | **Accetta**, matching `dashboard_bookings` |
+| **tell guests** (notify guests of a change to an event) | **avvisare gli ospiti**: `Avvisa gli ospiti`, `Elimina e avvisa gli ospiti`, `Impossibile avvisare gli ospiti. Le modifiche sono salvate.` The message they get is **un aggiornamento** (`Gli ospiti riceveranno un aggiornamento.`); a held update that can still be cancelled is **in attesa di invio**. Never `informare` or `notificare` for this action |
+| **Tymeslot meeting** (a booked meeting sent from the calendar, with guests) | **riunione Tymeslot** (no article between, no hyphen): `Invia come riunione Tymeslot`, `inviare una riunione Tymeslot`. A plain calendar entry stays **evento**; never call a Tymeslot meeting an `evento`, nor a plain event a `riunione` |
+| **Syncing** (a calendar write the provider has not confirmed yet) | **Sincronizzazione in corso**; in a sentence `Sincronizzazione con il tuo calendario in corso`. Never `In sincronizzazione` or `Sincronizzando` |
+| **Preview** (plain, the pair of Live Preview) | **Anteprima**; compounds take `di`/`del`: `Anteprima del tema`, `Anteprima della prenotazione`, `Modalità anteprima`. **Live Preview** is `Anteprima in tempo reale` (see above) |
+| translation (noun; booking-page languages) | **traduzione** (f., pl. **traduzioni**); *%{language} translations* → **Traduzioni: %{language}**, *Your %{language} translations* → **Le tue traduzioni (%{language})**: `%{language}` is filled with the language's own name, so it goes after a colon or in brackets, never after an article or *in* |
+| translate | **tradurre**; the participle agrees with *testi* (*%{translated}/%{total} tradotti*) |
+| original language (the language the host writes their texts in) | **lingua originale**; *in %{language}* → **nella lingua originale (%{language})**; the original text is **l'originale** (*nella versione originale*), and the badge beside that language reads **originale** |
+| translation language (a language the host translates into) | **lingua di traduzione** (pl. **lingue di traduzione**) |
+| language switcher (the visitor-facing control on the booking page) | **selettore della lingua** |
+| Outdated (a translation whose original changed) | **Da aggiornare** (invariable: *%{count} da aggiornare*, *sono da aggiornare*) |
+| Missing (a text not translated yet) | **Mancante** (pl. **mancanti**) |
+| Translated (status) | **Tradotto** |
+| Review (the link to a language's review page) | **Controlla** |
 
 **Weekday abbreviations:** Lun · Mar · Mer · Gio · Ven · Sab · Dom
 
@@ -202,6 +239,7 @@ Loanwords kept as-is: Dashboard, password, account, webhook, workflow, slug, pre
 - Watch what the placeholder *interpolates*. `%{organizer}` already expands to `con Mario Rossi`, so the msgstr must not add a second `con`. `%{advance}` already expands to `90 giorni di anticipo`, so the msgstr must not prefix it with `con`.
 - A build gate checks this. A dropped or invented placeholder is a runtime crash.
 - **`%{profession_in_text}`** (profession pages) expands to a lowercase plural with no article: `dentisti`, `consulenti IT`, `istruttori di Pilates`, `coach`. Build the sentence so a bare plural works, typically after `per`: `Tutto il necessario per %{profession_in_text}.`, `Privacy e conformità per %{profession_in_text}`. Avoid structures that need an article or an articulated preposition (`ai`, `agli`, `alle`), and do not fall back on `%{profession}: …` colon headings. `%{profession}` is the capitalised form for titles and labels.
+- **A date placeholder named for its preposition** already starts with the article, which the code chooses by the day ("il 9 ottobre" but "l'8 ottobre", "dal 9" but "dall'11"), so the msgstr writes no article before it. `%{on_date}`, `%{for_date}`, `%{by_deadline}`, `%{on_deadline}` receive `il`/`l'`: `Si rinnova %{on_date}`, `entro %{by_deadline}`, `programmata per %{for_date}`. `%{until_date}`, `%{until_datetime}`, `%{to_date}` and the import dialogue's `%{before_date}` receive `al`/`all'`: `fino %{until_date}`, `precedente %{before_date}`. `%{from_date}` receives `dal`/`dall'`: `%{from_date} in poi`. The SaaS trial email's `%{before_date}` and the booking page's "Moving your spot on %{on_datetime}" and the comparison page's "Tested on %{on_date}" receive `del`/`dell'`: `prima %{before_date}`, `il tuo posto %{on_datetime}`, `Test %{on_date}`. Build the sentence around the article you receive; if it needs a different one, the code has to change, so flag it rather than rewording around it. The value is lowercase, so it may start a msgstr only in "From %{from_date}", "%{from_date} onwards" and "On %{on_date}.", whose result the code capitalises.
 - A link label interpolated mid-sentence (`%{docker_guide}`, `%{embed_guide}`) is lowercase, because it is translated as its own msgid: `la %{docker_guide}` → `la guida alla configurazione Docker`.
 
 **Markup / entities:** keep verbatim inside the msgstr. `<strong>removed from your external calendar</strong>` → `<strong>rimossa dal tuo calendario esterno</strong>`. `&` stays literal (not `&amp;`). Bullets `•`, checkmarks `✓` and emoji are preserved.

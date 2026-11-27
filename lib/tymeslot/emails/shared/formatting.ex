@@ -18,6 +18,7 @@ defmodule Tymeslot.Emails.Shared.Formatting do
   take a locale, gettext-backed helpers read the ambient one.**
   """
 
+  alias Tymeslot.Emails.Shared.BookingRequestLocation
   alias Tymeslot.MeetingPayments.Money
   alias Tymeslot.MeetingTypes.Reminders
   alias Tymeslot.Utils.DateTimeUtils.Duration
@@ -79,13 +80,14 @@ defmodule Tymeslot.Emails.Shared.Formatting do
   @doc """
   Formats a date into a short locale-aware format.
   English: "25 Nov" (day before month, as in British English),
-  French, Italian and Portuguese: "25/11", others: "25.11."
+  French, Italian, Portuguese and Spanish: "25/11", others: "25.11."
   """
   @spec format_date_short(Date.t() | DateTime.t() | NaiveDateTime.t(), String.t()) :: String.t()
   def format_date_short(%Date{} = date, "en"), do: "#{date.day} #{Calendar.strftime(date, "%b")}"
   def format_date_short(%Date{} = date, "fr"), do: "#{date.day}/#{date.month}"
   def format_date_short(%Date{} = date, "it"), do: "#{date.day}/#{date.month}"
   def format_date_short(%Date{} = date, "pt"), do: "#{date.day}/#{date.month}"
+  def format_date_short(%Date{} = date, "es"), do: "#{date.day}/#{date.month}"
   def format_date_short(%Date{} = date, _locale), do: "#{date.day}.#{date.month}."
 
   def format_date_short(%DateTime{} = datetime, locale) do
@@ -154,19 +156,40 @@ defmodule Tymeslot.Emails.Shared.Formatting do
   Example (en): "25 Jun 2026, 14:30 UTC",
   (de): "25 Jun 2026, 16:30 CEST (Europe/Berlin)"
   An all-day event's timing is a `Date.Range` of the days it covers and
-  renders as a date range, since it has no clock time to show.
+  renders as a date range, since it has no clock time to show; a timed
+  event's `{start, end}` pair renders as a range of times.
   Falls back to `to_string/1` for other values.
   """
-  @spec format_time_short(DateTime.t() | Date.Range.t() | term(), String.t()) :: String.t()
-  def format_time_short(%DateTime{} = dt, locale) do
-    month = LocaleFormat.format_month_name(dt.month, locale, :short)
-    day = dt.day |> to_string() |> String.pad_leading(2, "0")
-    "#{day} #{month} #{dt.year}, #{Calendar.strftime(dt, "%H:%M %Z")}#{zone_name(dt)}"
-  end
+  @spec format_time_short(
+          DateTime.t() | Date.Range.t() | {DateTime.t(), DateTime.t()} | term(),
+          String.t()
+        ) :: String.t()
+  def format_time_short(%DateTime{} = dt, locale),
+    do: "#{short_date(dt, locale)}, #{Calendar.strftime(dt, "%H:%M")}#{zone_suffix(dt)}"
 
   def format_time_short(%Date.Range{} = days, locale), do: format_date_range(days, locale)
 
+  # A timed event's start and end, the end as its clock time alone when it
+  # falls on the same day in the same zone.
+  def format_time_short({%DateTime{} = start_at, %DateTime{} = end_at}, locale) do
+    if DateTime.to_date(start_at) == DateTime.to_date(end_at) and
+         start_at.time_zone == end_at.time_zone do
+      "#{short_date(start_at, locale)}, #{Calendar.strftime(start_at, "%H:%M")} – " <>
+        "#{Calendar.strftime(end_at, "%H:%M")}#{zone_suffix(end_at)}"
+    else
+      "#{format_time_short(start_at, locale)} – #{format_time_short(end_at, locale)}"
+    end
+  end
+
   def format_time_short(val, _locale), do: to_string(val)
+
+  defp short_date(dt, locale) do
+    month = LocaleFormat.format_month_name(dt.month, locale, :short)
+    day = dt.day |> to_string() |> String.pad_leading(2, "0")
+    "#{day} #{month} #{dt.year}"
+  end
+
+  defp zone_suffix(dt), do: " #{Calendar.strftime(dt, "%Z")}#{zone_name(dt)}"
 
   defp zone_name(%DateTime{time_zone: "Etc/UTC"}), do: ""
   defp zone_name(%DateTime{time_zone: zone, zone_abbr: zone}), do: ""
@@ -193,7 +216,9 @@ defmodule Tymeslot.Emails.Shared.Formatting do
 
   def format_all_day(%Date{} = _first, %Date{} = last, locale) do
     Gettext.with_locale(TymeslotWeb.Gettext, locale, fn ->
-      dgettext("emails", "All day, until %{date}", date: format_date(last, locale))
+      dgettext("emails", "All day, until %{until_date}",
+        until_date: last |> format_date(locale) |> LocaleFormat.with_article(:a, locale)
+      )
     end)
   end
 
@@ -384,12 +409,22 @@ defmodule Tymeslot.Emails.Shared.Formatting do
   # releases wrote, or no string at all, falls back to the translated label.
   def format_location(%{location_type: :phone} = details) do
     case details[:location] do
-      location when is_binary(location) and location not in ["", "Phone Call"] -> location
-      _other -> dgettext("emails", "Phone Call")
+      location when is_binary(location) and location not in ["", "Phone Call"] ->
+        BookingRequestLocation.display(location, :phone)
+
+      _other ->
+        dgettext("emails", "Phone Call")
     end
   end
 
-  def format_location(details), do: details[:location] || dgettext("emails", "TBD")
+  # A location still carrying its default label ("In person") is read in the
+  # recipient's language; a venue or the host's own text as written.
+  def format_location(details) do
+    case details[:location] do
+      nil -> dgettext("emails", "TBD")
+      location -> BookingRequestLocation.display(location, details[:location_type])
+    end
+  end
 
   @doc """
   The line shown under the location of an in-person meeting whose address is
@@ -419,6 +454,20 @@ defmodule Tymeslot.Emails.Shared.Formatting do
   def location_note(_details), do: nil
 
   @doc """
+  The line naming the booking page a booking came through, for the host's
+  emails only: `details` from `TemplateHelper.organizer_meeting_details/1`
+  carry `:booking_page_name`, an invitee's never do. nil for a booking
+  through the host's own page.
+
+  Must be called within a `Gettext.with_locale` block.
+  """
+  @spec booked_through(map()) :: String.t() | nil
+  def booked_through(%{booking_page_name: name}) when is_binary(name) and name != "",
+    do: dgettext("emails", "Booked through your %{page} page", page: name)
+
+  def booked_through(_details), do: nil
+
+  @doc """
   `details` without the arranged-after-booking note: an in-person meeting
   whose address was still to be arranged reads as a plain in-person one.
 
@@ -433,11 +482,10 @@ defmodule Tymeslot.Emails.Shared.Formatting do
 
   @doc """
   Formats an amount in minor units for an email, defaulting a missing currency
-  to euros. See `Tymeslot.MeetingPayments.Money.format/3` for the symbols and
-  the unrecognised-currency fallback (e.g. "HUF 175.00").
-
-  Locale-specific thousands and decimal separators are not implemented; that
-  needs a locale threaded through every call site.
+  to euros. The amount follows the current Gettext locale, which email
+  rendering sets to the recipient's. See `Tymeslot.MeetingPayments.Money.format/3`
+  for the symbols, the per-locale conventions and the unrecognised-currency
+  fallback (e.g. "HUF 175.00").
   """
   @spec format_currency(integer(), String.t() | nil) :: String.t()
   def format_currency(cents, currency),

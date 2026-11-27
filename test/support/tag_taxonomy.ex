@@ -104,6 +104,7 @@ defmodule Tymeslot.Test.TagTaxonomy do
       # Excluded by default in ExUnit.configure — keep in sync with test_helper.exs
       :oauth_integration,
       :calendar_integration,
+      :stripe_live,
       :backup_tests,
       # General-purpose exclusion / environment markers
       :external,
@@ -141,7 +142,7 @@ defmodule Tymeslot.Test.TagTaxonomy do
       # has not gone stale — run with mix test --only tz_freshness
       :tz_freshness,
       # Fetches the Cloudron App Store package's Dockerfile to check it has not
-      # drifted from Dockerfile.cloudron — run with
+      # drifted from Dockerfile.docker — run with
       # mix test --only cloudron_package_freshness
       :cloudron_package_freshness
     ]

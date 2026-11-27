@@ -31,7 +31,11 @@ defmodule TymeslotWeb.Themes.Core.Theme do
       names a function component (`page_shell: &MyTheme.Pages.page_shell/1`),
       the six pages from `TymeslotWeb.Themes.Shared.DefaultPages`, the
       shared bodies inside that shell: a theme then writes no page modules
-      at all;
+      at all. The shell is called with `page`, `theme_tokens`,
+      `organizer_profile` (the organiser's profile, or `nil` before a
+      payment page has read it), `locale`, `language_dropdown_open` and the
+      body as its inner block (`DefaultPages` documents each); it may
+      ignore all but `page`;
     * `onboarding_preview/1`, defaulting to the generic mock in
       `TymeslotWeb.OnboardingLive.PreviewParts`;
     * `option_panels/0`, returning `:option_panels` (default `%{}`): the
@@ -39,7 +43,11 @@ defmodule TymeslotWeb.Themes.Core.Theme do
       `%{group_module => panel_module}`;
     * `voice/0`, returning `:voice` (default `nil`): the module implementing
       `TymeslotWeb.Themes.Shared.Voice` that words the shared booking lines
-      for this theme; without one the theme keeps the shared wording.
+      for this theme; without one the theme keeps the shared wording;
+    * `font/0`, returning `:font` (default `nil`): the `Presets.Fonts` id
+      the theme's stylesheet sets its text in (`--theme-font-family` in its
+      `variables.css`), which the page preloads when the customisation
+      chose no font of its own (`TymeslotWeb.Themes.Shared.FontPreload`).
 
   Every render callback is overridable; an override carries
   `@impl TymeslotWeb.Themes.Core.Behaviour` like any other callback. A
@@ -65,6 +73,7 @@ defmodule TymeslotWeb.Themes.Core.Theme do
     renders = renders(Keyword.get(opts, :page_shell), __CALLER__.module)
     option_panels = Keyword.get(opts, :option_panels, Macro.escape(%{}))
     voice = Keyword.get(opts, :voice)
+    font = Keyword.get(opts, :font)
 
     quote do
       @behaviour TymeslotWeb.Themes.Core.Behaviour
@@ -105,6 +114,9 @@ defmodule TymeslotWeb.Themes.Core.Theme do
 
       @impl TymeslotWeb.Themes.Core.Behaviour
       def voice, do: unquote(voice)
+
+      @impl TymeslotWeb.Themes.Core.Behaviour
+      def font, do: unquote(font)
 
       defoverridable render_meeting_action: 2,
                      render_poll_action: 1,

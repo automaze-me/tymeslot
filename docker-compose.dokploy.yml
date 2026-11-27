@@ -137,6 +137,7 @@ services:
       - SMTP_HOST
       - SMTP_PASSWORD
       - SMTP_SSL
+      - SMTP_TLS_MIDDLEBOX_COMPAT
       - SMTP_TLS_VERIFY
       - SMTP_USERNAME
 
@@ -150,6 +151,7 @@ services:
       - OAUTH_AUTHORIZE_URL
       - OAUTH_CLIENT_ID
       - OAUTH_CLIENT_SECRET
+      - OAUTH_EMAIL_VERIFIED_CLAIM
       - OAUTH_PROVIDER_URL
       - OAUTH_SCOPE
       - OAUTH_TOKEN_URL
@@ -192,6 +194,7 @@ services:
       - MEETING_PAYMENTS_APPLICATION_FEE_BP
       - MEETING_PAYMENTS_DEFAULT_COUNTRY
       - MEETING_PAYMENTS_ENABLED
+      - STRIPE_CONNECT_CLIENT_ID
       - STRIPE_CONNECT_WEBHOOK_SECRET
       - STRIPE_SECRET_KEY
       - STRIPE_WEBHOOK_SECRET
@@ -206,6 +209,7 @@ services:
       - LISTEN_IP
       - NO_PROXY
       - PORT
+      - TRUSTED_PROXIES
       - TRUST_PRIVATE_CLIENT_IPS
       - URL_SCHEME
       - WEBHOOK_BASE_URL
@@ -215,7 +219,14 @@ services:
       - ADMIN_ALERTS_ENABLED
       - ADMIN_ALERT_EMAIL
       - ANALYTICS_SALT_SECRET
+      # Key rotation: DATA_ENCRYPTION_KEYS adds keys beside DATA_ENCRYPTION_KEY
+      # (its first entry primary); LEGACY_KEY_RETIRED stops accepting the old
+      # key derived from SECRET_KEY_BASE. See README, "Data-at-rest encryption".
+      - DATA_ENCRYPTION_KEYS
       - DOCS_ARTICLE_BASE_URL
+      - ERROR_TRACKING_ENABLED
+      - LEGACY_KEY_RETIRED
+      - VIDEO_ROOM_RETENTION_DAYS
 
     # Migrations run on boot, so the database must be accepting connections
     # first. Without this the first deploy races and the container restarts.

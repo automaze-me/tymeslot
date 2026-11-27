@@ -12,6 +12,10 @@ defmodule Tymeslot.Integrations.Calendar.Google.CalendarAPIBehaviour do
            | :rate_limited
            | :not_a_calendar_user
            | :network_error
+           # A 4xx the provider answered with a refusal of the request itself.
+           | :refused
+           | :malformed_response
+           | :timeout
            | :server_error
            | :authentication_error
            | :gone
@@ -29,7 +33,12 @@ defmodule Tymeslot.Integrations.Calendar.Google.CalendarAPIBehaviour do
               {:ok, map()} | api_error()
   @callback update_event(CalendarIntegrationSchema.t(), String.t(), String.t(), map()) ::
               {:ok, map()} | api_error()
-  @callback patch_event_colour(CalendarIntegrationSchema.t(), String.t(), String.t(), String.t()) ::
+  @callback patch_event_colour(
+              CalendarIntegrationSchema.t(),
+              String.t(),
+              String.t(),
+              String.t() | nil
+            ) ::
               {:ok, map()} | :ok | api_error()
   @callback patch_event(CalendarIntegrationSchema.t(), String.t(), String.t(), map()) ::
               {:ok, map()} | api_error()

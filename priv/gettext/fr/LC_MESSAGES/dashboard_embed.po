@@ -328,11 +328,6 @@ msgstr "Réserver une réunion"
 
 #: lib/tymeslot_web/live/dashboard/embed_settings/helpers.ex
 #, elixir-autogen, elixir-format
-msgid "Booking system is currently unavailable."
-msgstr "Le système de réservation est actuellement indisponible."
-
-#: lib/tymeslot_web/live/dashboard/embed_settings/helpers.ex
-#, elixir-autogen, elixir-format
 msgid "Schedule a meeting"
 msgstr "Planifier une réunion"
 
@@ -431,11 +426,6 @@ msgstr "Paramètres d'intégration"
 msgid "Remove %{domain}"
 msgstr "Supprimer %{domain}"
 
-#: lib/tymeslot_web/live/dashboard/embed_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Booking page"
-msgstr "Page de réservation"
-
 #. The separator between two problems with the domains entered, as in: Invalid domain, Invalid domain format
 #: lib/tymeslot_web/live/dashboard/embed_settings_component.ex
 #, elixir-autogen, elixir-format
@@ -457,3 +447,8 @@ msgstr "Pour des raisons de sécurité, %{emphasis} aux seuls domaines de confia
 #, elixir-autogen, elixir-format
 msgid "Need help? See the %{guide} for step-by-step instructions, platform tips, and customisation options."
 msgstr "Besoin d’aide ? Consultez le %{guide} pour des instructions étape par étape, des astuces par plateforme et des options de personnalisation."
+
+#: lib/tymeslot_web/live/dashboard/embed_settings_component.ex
+#, elixir-autogen, elixir-format
+msgid "Booking page"
+msgstr "Page de réservation"

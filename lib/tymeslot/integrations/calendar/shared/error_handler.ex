@@ -64,7 +64,7 @@ defmodule Tymeslot.Integrations.Calendar.Shared.ErrorHandler do
         )
 
       String.contains?(error, ["timeout", "timed out"]) ->
-        dgettext("integrations_calendar", "The request timed out. Please try again.")
+        sanitize_error_message(:timeout, provider)
 
       String.contains?(error, ["SSL", "TLS", "certificate"]) ->
         dgettext(
@@ -120,13 +120,13 @@ defmodule Tymeslot.Integrations.Calendar.Shared.ErrorHandler do
   # surface and the discovery path, which classifies rather than sanitises,
   # cannot describe the same failure differently.
   def sanitize_error_message(:tls_error, provider) do
-    ErrorMessages.specific_message(:tls_error, provider)
+    specific_message(:tls_error, provider)
   end
 
   # Discovery refuses a server address that is, or resolves to, a private one
   # with this reason; the owner has to know it was the address.
   def sanitize_error_message(:private_address, provider) do
-    ErrorMessages.specific_message(:private_address, provider)
+    specific_message(:private_address, provider)
   end
 
   def sanitize_error_message(:forbidden, :mailbox_org) do
@@ -187,7 +187,11 @@ defmodule Tymeslot.Integrations.Calendar.Shared.ErrorHandler do
   end
 
   def sanitize_error_message(:response_too_large, provider) do
-    ErrorMessages.specific_message(:response_too_large, provider)
+    specific_message(:response_too_large, provider)
+  end
+
+  def sanitize_error_message(:refused, provider) do
+    specific_message(:refused, provider)
   end
 
   def sanitize_error_message(:network_error, _provider) do
@@ -197,8 +201,20 @@ defmodule Tymeslot.Integrations.Calendar.Shared.ErrorHandler do
     )
   end
 
+  # A server the owner runs may time out because the internet cannot reach
+  # it; `ErrorMessages` words that case, and every other provider keeps the
+  # generic sentence.
+  def sanitize_error_message(:timeout, provider) do
+    case ErrorMessages.specific_message(:timeout, provider) do
+      message when is_binary(message) -> message
+      nil -> dgettext("integrations_calendar", "The request timed out. Please try again.")
+    end
+  end
+
+  # A body that would not decode is the service answering wrongly, not the
+  # network failing to carry it.
   def sanitize_error_message(reason, _provider)
-      when reason in [:server_error, :service_unavailable] do
+      when reason in [:server_error, :service_unavailable, :malformed_response] do
     dgettext(
       "integrations_calendar",
       "The calendar service encountered an error. Please try again later."
@@ -244,12 +260,14 @@ defmodule Tymeslot.Integrations.Calendar.Shared.ErrorHandler do
           {specific_message, nil}
       end
 
-    # Log the original error for debugging
-    Logger.debug("Calendar provider error",
+    # Every caller is an owner setting up or refreshing a calendar, so a
+    # failure here is one they saw on screen; logged at warning so production
+    # keeps the category and the operation it failed in.
+    Logger.warning("Calendar connection failed",
       provider: provider,
       category: category,
       error: LogFormat.reason(error),
-      context: context
+      operation: context[:operation]
     )
 
     # Both halves are already localised by `get_user_friendly_message/2` and
@@ -311,5 +329,20 @@ defmodule Tymeslot.Integrations.Calendar.Shared.ErrorHandler do
   rescue
     exception ->
       {:error, classify_and_format(exception, provider, context)}
+  end
+
+  # Every reason sent here has its own copy in `ErrorMessages`, so the fallback
+  # is never reached; it keeps the result a string should one be removed there.
+  defp specific_message(reason, provider) do
+    case ErrorMessages.specific_message(reason, provider) do
+      nil ->
+        dgettext(
+          "integrations_calendar",
+          "An error occurred while communicating with the calendar service."
+        )
+
+      message ->
+        message
+    end
   end
 end

@@ -13,6 +13,8 @@ defmodule TymeslotWeb.Themes.Shared.CustomQuestions.Inputs.OptionCard do
   """
   use Phoenix.Component
 
+  use TymeslotWeb.Components.CoreComponents, only: [icon: 1]
+
   attr :indicator, :atom, required: true, values: [:radio, :check]
 
   attr :input_type, :string,
@@ -27,7 +29,8 @@ defmodule TymeslotWeb.Themes.Shared.CustomQuestions.Inputs.OptionCard do
 
   attr :question, :string,
     required: true,
-    doc: "the question's id, the markup contract's `data-question`"
+    doc:
+      "the question's id, the markup contract's `data-question`, sent with the answer as `question`"
 
   slot :inner_block, required: true
 
@@ -38,6 +41,7 @@ defmodule TymeslotWeb.Themes.Shared.CustomQuestions.Inputs.OptionCard do
       "custom-question-option-card",
       @selected? && "is-selected"
     ]}>
+      <%!-- raw-input: sr-only control drawn by the option card and its indicator around it --%>
       <input
         type={@input_type}
         name={@name}
@@ -46,6 +50,7 @@ defmodule TymeslotWeb.Themes.Shared.CustomQuestions.Inputs.OptionCard do
         class="sr-only"
         phx-click={@event}
         phx-value-value={@value}
+        phx-value-question={@question}
         phx-target={@myself}
         data-fact="answer"
         data-question={@question}
@@ -55,17 +60,7 @@ defmodule TymeslotWeb.Themes.Shared.CustomQuestions.Inputs.OptionCard do
         class={["custom-question-option-indicator", "is-#{@indicator}"]}
         aria-hidden="true"
       >
-        <svg
-          :if={@indicator == :check}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="3"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <polyline points="4 12 10 18 20 6" />
-        </svg>
+        <.icon :if={@indicator == :check} name="hero-check" class="stroke-3" />
       </span>
       <span class="custom-question-option-label">{render_slot(@inner_block)}</span>
     </label>

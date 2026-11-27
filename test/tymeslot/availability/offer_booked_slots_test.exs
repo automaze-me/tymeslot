@@ -66,19 +66,19 @@ defmodule Tymeslot.Availability.OfferBookedSlotsTest do
       # confirms, so this status has no mirror to be blocked by even on a host
       # whose calendar works perfectly. It occupies the slot at the submit
       # (`MeetingState.where_slot_live/1`), so it has to occupy it here too.
-      book(context, ~T[11:00:00], status: "awaiting_payment")
+      book(context, ~T[11:00:00], status: :awaiting_payment)
 
       refute "11:00 AM" in slots(context)
     end
 
     test "a booking awaiting the host's approval holds its slot", context do
-      book(context, ~T[11:00:00], status: "awaiting_approval")
+      book(context, ~T[11:00:00], status: :awaiting_approval)
 
       refute "11:00 AM" in slots(context)
     end
 
     test "a cancelled booking gives its slot back", context do
-      book(context, ~T[11:00:00], status: "cancelled")
+      book(context, ~T[11:00:00], status: :cancelled)
 
       assert "11:00 AM" in slots(context)
     end
@@ -195,7 +195,7 @@ defmodule Tymeslot.Availability.OfferBookedSlotsTest do
         start_time: blocker_start,
         end_time: DateTime.add(blocker_start, 30, :minute),
         duration: 30,
-        status: "confirmed"
+        status: :confirmed
       )
 
       request = %{
@@ -221,6 +221,7 @@ defmodule Tymeslot.Availability.OfferBookedSlotsTest do
       # last date or it offers a slot the submit, which reads the slot's own
       # range, then refuses.
       host = around_the_clock_host()
+      meeting_type = insert(:meeting_type, user: host.user, duration_minutes: 1440)
       last_date = Date.add(Date.utc_today(), host.schedule.advance_booking_days)
       event_start = DateTime.new!(Date.add(last_date, 1), ~T[00:05:00], "Etc/UTC")
 
@@ -251,7 +252,7 @@ defmodule Tymeslot.Availability.OfferBookedSlotsTest do
                    duration: "1440min",
                    user_timezone: "Etc/UTC",
                    organizer_user_id: host.user.id,
-                   meeting_type_id: nil
+                   meeting_type_id: meeting_type.id
                  },
                  %{"name" => "Late", "email" => "late@example.com", "message" => ""}
                )

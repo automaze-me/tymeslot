@@ -21,6 +21,10 @@ defmodule TymeslotWeb.Themes.Shared.CustomQuestions.Inputs.TextInput do
   Without the form, the only commit was `phx-blur`, so a value typed and then
   submitted with Enter — which never blurs — was lost, advancing the wizard
   against a stale (often empty) answer.
+
+  The form carries the question's id (`question`), so the answer reaches its
+  own question on a screen that shows several; such a screen passes
+  `autofocus={false}`.
   """
   use Phoenix.Component
 
@@ -30,10 +34,34 @@ defmodule TymeslotWeb.Themes.Shared.CustomQuestions.Inputs.TextInput do
   attr :definition, :map, required: true
   attr :value, :any, required: true
   attr :myself, :any, required: true
+  attr :autofocus, :boolean, default: true
   attr :rest, :global, include: ~w(autocomplete)
 
   @spec text_like(map()) :: Phoenix.LiveView.Rendered.t()
   def text_like(assigns) do
+    ~H"""
+    <.answer_form definition={@definition} myself={@myself}>
+      <.input
+        id={"cq-input-#{@definition["id"]}"}
+        type={@input_type}
+        name="value"
+        value={@value}
+        aria-label={@definition["label"]}
+        aria-required={to_string(@definition["required"] == true)}
+        autofocus={@autofocus}
+        {@rest}
+      />
+    </.answer_form>
+    """
+  end
+
+  attr :definition, :map, required: true
+  attr :myself, :any, required: true
+  slot :inner_block, required: true
+
+  @doc "The form around one answer's field, for an input that is not a plain text-like one."
+  @spec answer_form(map()) :: Phoenix.LiveView.Rendered.t()
+  def answer_form(assigns) do
     ~H"""
     <form
       id={"cq-form-#{@definition["id"]}"}
@@ -42,17 +70,10 @@ defmodule TymeslotWeb.Themes.Shared.CustomQuestions.Inputs.TextInput do
       phx-target={@myself}
       data-fact="answer"
       data-question={@definition["id"]}
+      novalidate
     >
-      <.input
-        id={"cq-input-#{@definition["id"]}"}
-        type={@input_type}
-        name="value"
-        value={@value}
-        aria-label={@definition["label"]}
-        aria-required={to_string(@definition["required"] == true)}
-        autofocus
-        {@rest}
-      />
+      <input type="hidden" name="question" value={@definition["id"]} />
+      {render_slot(@inner_block)}
     </form>
     """
   end

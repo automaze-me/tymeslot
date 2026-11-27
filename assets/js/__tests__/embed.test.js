@@ -148,6 +148,24 @@ describe('modal sizing', () => {
     expect(container.style.maxHeight).toContain('calc(100vh - 100px)')
   })
 
+  test('the overlay counts its padding inside the window, so the dialog stays centred within it', () => {
+    // A full-window overlay with content-box padding is 40px wider than the
+    // window: the column popup on an 810px tablet then ran past its right edge.
+    window.TymeslotBooking.open('alice', { layout: 'column' })
+
+    const modal = document.getElementById('tymeslot-modal')
+    expect(modal.style.width).toBe('100%')
+    expect(modal.style.padding).toBe('20px')
+    expect(modal.style.boxSizing).toBe('border-box')
+  })
+
+  test('the iframe is a block, so the clipping frame has no line-box gap to scroll', () => {
+    window.TymeslotBooking.open('alice')
+
+    const iframe = document.querySelector('#tymeslot-modal [data-tymeslot-frame] iframe')
+    expect(iframe.style.display).toBe('block')
+  })
+
   test('mobile full-screen stylesheet is injected once', () => {
     window.TymeslotBooking.open('alice')
     const first = document.getElementById('tymeslot-modal-styles')
@@ -274,16 +292,28 @@ describe('embed()', () => {
     expect(iframe.src).toContain('alice')
   })
 
-  test('URL-encodes the username in the embedded iframe src', () => {
+  test('URL-encodes each segment of the address in the embedded iframe src', () => {
     const container = document.createElement('div')
     container.id = 'booking-container'
     document.body.appendChild(container)
 
-    window.TymeslotBooking.embed('#booking-container', 'user/name')
+    window.TymeslotBooking.embed('#booking-container', 'user name/page?x')
 
     const iframe = container.querySelector('iframe')
-    expect(iframe.src).toContain('user%2Fname')
-    expect(iframe.src).not.toContain('user/name')
+    expect(new URL(iframe.src).pathname).toBe('/user%20name/page%3Fx')
+  })
+
+  // A booking page's address is `<username>/<page>`: the slash between the
+  // two stays a path separator, or the page would be a username of its own.
+  test('keeps the slash of a booking page address', () => {
+    const container = document.createElement('div')
+    container.id = 'booking-container'
+    document.body.appendChild(container)
+
+    window.TymeslotBooking.embed('#booking-container', 'joern/coaching')
+
+    const iframe = container.querySelector('iframe')
+    expect(new URL(iframe.src).pathname).toBe('/joern/coaching')
   })
 
   test('logs an error when the selector matches no element', () => {
@@ -1299,5 +1329,207 @@ describe('floating button options', () => {
     const button = document.getElementById('tymeslot-floating-button')
     // Default turquoise #14B8A6
     expect(button.style.background).toContain('rgb(20, 184, 166)')
+  })
+})
+
+describe('chrome text in the embed\'s language', () => {
+  const FLOATING_LABELS = {
+    en: 'Book a meeting',
+    cs: 'Zarezervovat schůzku',
+    de: 'Termin buchen',
+    es: 'Reservar una reunión',
+    fr: 'Réserver un rendez-vous',
+    it: 'Prenota una riunione',
+    pl: 'Zarezerwuj spotkanie',
+    pt: 'Agendar reunião',
+    uk: 'Забронювати зустріч'
+  }
+
+  for (const [locale, label] of Object.entries(FLOATING_LABELS)) {
+    test(`the floating button is labelled in ${locale}`, () => {
+      window.TymeslotBooking.initFloating('alice', { locale })
+
+      const button = document.getElementById('tymeslot-floating-button')
+      expect(button.getAttribute('aria-label')).toBe(label)
+      expect(button.getAttribute('title')).toBe(label)
+    })
+  }
+
+  test('an unsupported or missing locale falls back to English', () => {
+    for (const locale of ['xx', 'ja', '', undefined]) {
+      window.TymeslotBooking.initFloating('alice', { locale })
+      expect(document.getElementById('tymeslot-floating-button').getAttribute('aria-label')).toBe(
+        'Book a meeting'
+      )
+    }
+  })
+
+  test('a regional locale uses its language, in any case', () => {
+    window.TymeslotBooking.initFloating('alice', { locale: 'PT-br' })
+    expect(document.getElementById('tymeslot-floating-button').getAttribute('aria-label')).toBe(
+      'Agendar reunião'
+    )
+  })
+
+  test('the modal names itself and its close button in the locale, but the iframe title never changes', () => {
+    window.TymeslotBooking.open('alice', { locale: 'de' })
+
+    const modal = document.getElementById('tymeslot-modal')
+    expect(modal.getAttribute('aria-label')).toBe('Buchungs-Widget')
+    expect(modal.querySelector('[data-tymeslot-close]').getAttribute('aria-label')).toBe(
+      'Buchungs-Widget schließen'
+    )
+    // The resize listener finds its iframes by this title.
+    expect(modal.querySelector('iframe').getAttribute('title')).toBe('Booking Widget')
+  })
+
+  test('the loading text and the timeout error follow data-locale', () => {
+    vi.useFakeTimers()
+    const container = document.createElement('div')
+    container.id = 'localised-timeout'
+    container.setAttribute('data-locale', 'de')
+    container.setAttribute('data-username', 'alice')
+    document.body.appendChild(container)
+
+    window.TymeslotBooking.embed('#localised-timeout', 'alice', { locale: 'de' })
+    expect(container.textContent).toContain('Buchungsseite wird geladen...')
+
+    vi.advanceTimersByTime(45000)
+
+    expect(container.textContent).toContain('Das Buchungs-Widget lädt zu lange.')
+    expect(container.textContent).toContain('Bitte prüfen Sie Ihre Verbindung')
+  })
+
+  test('showError reads the container\'s data-locale', () => {
+    const container = document.createElement('div')
+    container.setAttribute('data-locale', 'fr')
+    document.body.appendChild(container)
+
+    window.TymeslotBooking.showError(container)
+
+    expect(container.textContent).toContain('Le widget de réservation met trop de temps')
+  })
+
+  describe('without a data-locale', () => {
+    let languages
+    let language
+
+    beforeEach(() => {
+      languages = vi.spyOn(window.navigator, 'languages', 'get')
+      language = vi.spyOn(window.navigator, 'language', 'get')
+    })
+
+    afterEach(() => {
+      languages.mockRestore()
+      language.mockRestore()
+      document.documentElement.removeAttribute('lang')
+    })
+
+    const buttonLabel = () => {
+      window.TymeslotBooking.initFloating('alice', {})
+      return document.getElementById('tymeslot-floating-button').getAttribute('aria-label')
+    }
+
+    test('follows the visitor\'s browser language', () => {
+      languages.mockReturnValue(['de-AT', 'en'])
+      language.mockReturnValue('de-AT')
+      expect(buttonLabel()).toBe('Termin buchen')
+    })
+
+    test('takes the first supported browser language', () => {
+      languages.mockReturnValue(['ja', 'fr-CA', 'de'])
+      expect(buttonLabel()).toBe('Réserver un rendez-vous')
+    })
+
+    test('falls back to navigator.language when navigator.languages is empty', () => {
+      languages.mockReturnValue([])
+      language.mockReturnValue('pl')
+      expect(buttonLabel()).toBe('Zarezerwuj spotkanie')
+    })
+
+    test('uses the page\'s html lang when no browser language is supported', () => {
+      languages.mockReturnValue(['ja'])
+      document.documentElement.setAttribute('lang', 'es-ES')
+      expect(buttonLabel()).toBe('Reservar una reunión')
+    })
+
+    test('an explicit locale beats the browser and the page', () => {
+      languages.mockReturnValue(['de'])
+      document.documentElement.setAttribute('lang', 'fr')
+      window.TymeslotBooking.initFloating('alice', { locale: 'it' })
+      expect(document.getElementById('tymeslot-floating-button').getAttribute('aria-label')).toBe(
+        'Prenota una riunione'
+      )
+    })
+
+    test('is English when nothing supported is offered', () => {
+      languages.mockReturnValue(['ja'])
+      language.mockReturnValue('ja')
+      document.documentElement.setAttribute('lang', 'ko')
+      expect(buttonLabel()).toBe('Book a meeting')
+    })
+  })
+
+  test('English remains the default wording', () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+
+    window.TymeslotBooking.showError(container)
+
+    expect(container.textContent).toContain('Booking widget is taking too long to load.')
+  })
+})
+
+
+describe('Escape relayed from the booking frame', () => {
+  function escapeFrom(source, origin = window.location.origin) {
+    window.dispatchEvent(
+      new MessageEvent('message', { origin, source, data: { type: 'tymeslot-escape' } })
+    )
+  }
+
+  test("closes the popup when its own frame relays Escape, and restores the trigger's focus", async () => {
+    vi.useFakeTimers()
+    const trigger = document.createElement('button')
+    document.body.appendChild(trigger)
+    trigger.focus()
+
+    window.TymeslotBooking.open('alice')
+    const iframe = document.querySelector('#tymeslot-modal iframe[title="Booking Widget"]')
+    escapeFrom(iframe.contentWindow)
+    await vi.runAllTimersAsync()
+
+    expect(document.getElementById('tymeslot-modal')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  test('ignores an inline embed relaying Escape while the popup is open', async () => {
+    vi.useFakeTimers()
+    const container = document.createElement('div')
+    container.id = 'booking-container'
+    document.body.appendChild(container)
+    window.TymeslotBooking.embed('#booking-container', 'alice')
+    const inline = container.querySelector('iframe[title="Booking Widget"]')
+
+    window.TymeslotBooking.open('alice')
+    escapeFrom(inline.contentWindow)
+    await vi.runAllTimersAsync()
+
+    expect(document.getElementById('tymeslot-modal')).not.toBeNull()
+  })
+
+  test('ignores Escape relayed from another origin', async () => {
+    vi.useFakeTimers()
+    window.TymeslotBooking.open('alice')
+    const iframe = document.querySelector('#tymeslot-modal iframe[title="Booking Widget"]')
+
+    escapeFrom(iframe.contentWindow, 'https://evil.example')
+    await vi.runAllTimersAsync()
+
+    expect(document.getElementById('tymeslot-modal')).not.toBeNull()
+  })
+
+  test('does nothing without an open popup', () => {
+    expect(() => escapeFrom(window)).not.toThrow()
   })
 })

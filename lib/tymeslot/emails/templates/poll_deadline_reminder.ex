@@ -13,6 +13,8 @@ defmodule Tymeslot.Emails.Templates.PollDeadlineReminder do
     Buttons,
     Formatting,
     MjmlEmail,
+    PollHost,
+    PollPlace,
     Sanitise,
     Styles,
     TemplateHelper,
@@ -23,8 +25,6 @@ defmodule Tymeslot.Emails.Templates.PollDeadlineReminder do
 
   alias Tymeslot.Locales
   alias Tymeslot.Polls.{PollParticipantSchema, PollSchema}
-  alias Tymeslot.Profiles
-  alias Tymeslot.Profiles.ProfileSchema
 
   use Gettext, backend: TymeslotWeb.Gettext
 
@@ -35,11 +35,12 @@ defmodule Tymeslot.Emails.Templates.PollDeadlineReminder do
   def render(%PollSchema{} = poll, %PollParticipantSchema{} = participant, voting_url)
       when is_binary(voting_url) do
     locale = Locales.acceptable(participant.locale) || Locales.booking_default_locale()
-    host_name = host_display_name(poll)
+    host_name = PollHost.display_name(poll)
     deadline = formatted_deadline(poll, participant, locale)
 
     Gettext.with_locale(TymeslotWeb.Gettext, locale, fn ->
-      mjml_content = mjml_content(poll, host_name, deadline, voting_url)
+      place = PollPlace.line(poll)
+      mjml_content = mjml_content(poll, host_name, {deadline, place}, voting_url)
 
       html_body =
         TemplateHelper.compile_system_template(
@@ -60,18 +61,20 @@ defmodule Tymeslot.Emails.Templates.PollDeadlineReminder do
         )
 
       MjmlEmail.base_email()
-      |> to({participant.name, participant.email})
+      |> to(PollParticipantSchema.email_recipient(participant))
       |> from({host_name, MjmlEmail.fetch_from_email()})
-      |> MjmlEmail.put_reply_to(host_name, host_email(poll))
+      |> MjmlEmail.put_reply_to(host_name, PollHost.email(poll))
       |> subject(dgettext("emails_polls", "Reminder: vote on \"%{title}\"", title: poll.title))
       |> html_body(html_body)
-      |> text_body(build_text_body(poll, host_name, deadline, voting_url))
+      |> text_body(build_text_body(poll, host_name, {deadline, place}, voting_url))
     end)
   end
 
-  defp mjml_content(poll, host_name, deadline, voting_url) do
+  defp mjml_content(poll, host_name, {deadline, place}, voting_url) do
     """
     #{Text.centered_text(dgettext("emails_polls", "%{host} invited you to help pick a time for %{title}. Your vote is still outstanding.", host: host_name, title: poll.title), padding: "4px 0 12px 0")}
+
+    #{PollPlace.mjml(place)}
 
     #{deadline_block(deadline)}
 
@@ -92,12 +95,12 @@ defmodule Tymeslot.Emails.Templates.PollDeadlineReminder do
     """
   end
 
-  defp build_text_body(poll, host_name, deadline, voting_url) do
+  defp build_text_body(poll, host_name, {deadline, place}, voting_url) do
     """
     #{dgettext("emails_polls", "Reminder: vote on \"%{title}\"", title: poll.title)}
 
     #{dgettext("emails_polls", "%{host} invited you to help pick a time for %{title}. Your vote is still outstanding.", host: host_name, title: poll.title)}
-    #{deadline_text(deadline)}
+    #{PollPlace.text(place)}#{deadline_text(deadline)}
     #{dgettext("emails_polls", "Cast your vote:")}
     #{voting_url}
     """
@@ -111,23 +114,15 @@ defmodule Tymeslot.Emails.Templates.PollDeadlineReminder do
 
   defp formatted_deadline(%PollSchema{deadline_at: nil}, _participant, _locale), do: nil
 
-  defp formatted_deadline(%PollSchema{deadline_at: deadline_at}, participant, locale) do
-    timezone = participant.timezone || "UTC"
+  defp formatted_deadline(
+         %PollSchema{deadline_at: deadline_at, timezone: poll_timezone},
+         participant,
+         locale
+       ) do
+    timezone = participant.timezone || poll_timezone || "UTC"
 
     deadline_at
     |> DateTimeUtils.convert_to_timezone(timezone)
     |> Formatting.format_datetime(locale)
   end
-
-  defp host_display_name(%PollSchema{user: %{profile: %ProfileSchema{} = profile}}) do
-    Profiles.display_name(profile) || MjmlEmail.fetch_from_name()
-  end
-
-  defp host_display_name(%PollSchema{user: %{name: name}}) when is_binary(name) and name != "",
-    do: name
-
-  defp host_display_name(_poll), do: MjmlEmail.fetch_from_name()
-
-  defp host_email(%PollSchema{user: %{email: email}}), do: email
-  defp host_email(_poll), do: nil
 end

@@ -1,6 +1,10 @@
 defmodule Tymeslot.Emails.Shared.TextBodyHelper do
   @moduledoc """
   Helper functions for generating consistent text body content in email templates.
+
+  Functions that take no locale argument (`location_note_line/1`,
+  `format_guest_answers/3`) read the process's Gettext locale, so they must be
+  called within a `Gettext.with_locale` block.
   """
 
   alias Tymeslot.CustomFields.AnswerRenderer
@@ -24,7 +28,8 @@ defmodule Tymeslot.Emails.Shared.TextBodyHelper do
         format_duration_line(meeting_details, locale),
         format_location_line(meeting_details),
         Formatting.location_note(meeting_details),
-        format_meeting_type_line(Map.get(meeting_details, :meeting_type))
+        format_title_line(meeting_details),
+        Formatting.booked_through(meeting_details)
       ]
       |> Enum.filter(& &1)
       |> Enum.join("\n")
@@ -35,7 +40,6 @@ defmodule Tymeslot.Emails.Shared.TextBodyHelper do
   The note under an in-person location whose address is arranged after
   booking, as a line of its own to append straight to a text body's location
   line; empty for any other location.
-  Must be called within a `Gettext.with_locale` block.
   """
   @spec location_note_line(map()) :: String.t()
   def location_note_line(details) do
@@ -98,7 +102,6 @@ defmodule Tymeslot.Emails.Shared.TextBodyHelper do
   closing `footer`: one line per answer the payload carries a linkable URL
   for, or `""` when there is none, so no heading asks a question the email
   gives no way to answer. Mirrors `TemplateHelper.guest_answer_actions/1`.
-  Must be called within a `Gettext.with_locale` block.
   """
   @spec format_guest_answers(map(), String.t(), String.t() | nil) :: String.t()
   def format_guest_answers(appointment_details, heading, footer \\ nil) do
@@ -142,10 +145,21 @@ defmodule Tymeslot.Emails.Shared.TextBodyHelper do
   def format_organizer_note(_appointment_details, _locale), do: ""
 
   @doc """
-  Formats attendee information for text body.
+  Formats attendee information for text body, or the guests of a meeting the
+  host manages (`:host_managed`), which nobody booked.
   """
   @spec format_attendee_info(Tymeslot.Emails.EmailService.appointment_details(), String.t()) ::
           String.t()
+  def format_attendee_info(%{host_managed: true} = appointment_details, locale) do
+    Gettext.with_locale(TymeslotWeb.Gettext, locale, fn ->
+      """
+
+      #{dgettext("emails", "GUESTS:")}
+      #{Enum.map_join(appointment_details.guests, "\n", &"- #{guest_line(&1)}")}
+      """
+    end)
+  end
+
   def format_attendee_info(appointment_details, locale) do
     Gettext.with_locale(TymeslotWeb.Gettext, locale, fn ->
       info = [
@@ -176,19 +190,8 @@ defmodule Tymeslot.Emails.Shared.TextBodyHelper do
   """
   @spec format_custom_answers(map(), String.t()) :: String.t()
   def format_custom_answers(appointment_details, locale) do
-    snapshot = Map.get(appointment_details, :custom_fields_snapshot) || []
-    answers = Map.get(appointment_details, :custom_field_answers) || %{}
-
     Gettext.with_locale(TymeslotWeb.Gettext, locale, fn ->
-      rendered =
-        snapshot
-        |> Enum.map(fn field ->
-          value = AnswerRenderer.render(field, answers[field["id"]])
-          {field["label"] || "", value}
-        end)
-        |> Enum.reject(fn {_label, value} -> value == "" end)
-
-      case rendered do
+      case AnswerRenderer.labelled_answers(appointment_details) do
         [] ->
           ""
 
@@ -221,10 +224,13 @@ defmodule Tymeslot.Emails.Shared.TextBodyHelper do
   defp format_location_line(details),
     do: "#{dgettext("emails", "Location:")} #{Formatting.format_location(details)}"
 
-  defp format_meeting_type_line(meeting_type) when is_binary(meeting_type) and meeting_type != "",
-    do: "#{dgettext("emails", "Type:")} #{meeting_type}"
+  defp format_title_line(%{event_title: title}) when is_binary(title) and title != "",
+    do: "#{dgettext("emails", "Event:")} #{title}"
 
-  defp format_meeting_type_line(_meeting_type), do: nil
+  defp format_title_line(%{meeting_type: type}) when is_binary(type) and type != "",
+    do: "#{dgettext("emails", "Type:")} #{type}"
+
+  defp format_title_line(_details), do: nil
 
   @doc "Formats a list of event field changes as plain text lines."
   @spec format_event_changes([{atom(), term(), term()}], String.t()) :: String.t()
@@ -245,8 +251,12 @@ defmodule Tymeslot.Emails.Shared.TextBodyHelper do
     "#{dgettext("emails", "Location:")} #{from || dgettext("emails", "(none)")} → #{to || dgettext("emails", "(none)")}"
   end
 
-  defp format_single_change({:description, _from, _to}, _locale) do
-    dgettext("emails", "Description updated")
+  defp format_single_change({:description, from, to}, _locale) do
+    "#{dgettext("emails", "Description:")} #{excerpt_or_none(from)} → #{excerpt_or_none(to)}"
+  end
+
+  defp format_single_change({:video_link, from, to}, _locale) do
+    "#{dgettext("emails", "Video call:")} #{from || dgettext("emails", "(none)")} → #{to || dgettext("emails", "(none)")}"
   end
 
   defp format_single_change({:time, from_start, to_start}, locale) do
@@ -280,8 +290,25 @@ defmodule Tymeslot.Emails.Shared.TextBodyHelper do
   defp format_current_detail({:description, _from, to}, _locale),
     do: "#{dgettext("emails", "Description:")} #{Formatting.plain_excerpt(to)}"
 
+  defp format_current_detail({:video_link, _from, to}, _locale),
+    do: "#{dgettext("emails", "Video call:")} #{to}"
+
   defp format_current_detail({:time, _from, to}, locale),
     do: "#{dgettext("emails", "Time:")} #{Formatting.format_time_short(to, locale)}"
 
   defp format_current_detail(_other, _locale), do: nil
+
+  defp excerpt_or_none(text) do
+    case Formatting.plain_excerpt(text) do
+      "" -> dgettext("emails", "(none)")
+      excerpt -> excerpt
+    end
+  end
+
+  # A guest of a host-managed meeting as a text line: their name and address,
+  # or the address alone when they gave no name.
+  defp guest_line(%{name: name, email: email}) when is_binary(name) and name != "",
+    do: "#{name} <#{email}>"
+
+  defp guest_line(%{email: email}), do: email
 end

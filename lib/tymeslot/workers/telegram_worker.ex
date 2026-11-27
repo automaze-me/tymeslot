@@ -40,6 +40,7 @@ defmodule Tymeslot.Workers.TelegramWorker do
   alias Tymeslot.Telegram.{API, MessageBuilder, TelegramIntegrationSchema, TelegramQueries}
   alias Tymeslot.Workers.DeliveryClaims
   alias Tymeslot.Workers.MeetingNotificationJob
+  alias Tymeslot.Workers.RetryHelpers
   alias Tymeslot.Workers.SnoozePolicy
 
   @behaviour ExpectedJobOutcome
@@ -93,7 +94,7 @@ defmodule Tymeslot.Workers.TelegramWorker do
          {:ok, meeting} <- MeetingNotificationJob.load_meeting(meeting_id, args["participant_id"]),
          {:ok, token} <- Telegram.resolve_bot_token(integration) do
       timezone = Recipients.get_organizer_timezone(meeting)
-      message = MessageBuilder.build_message(event_type, meeting, timezone)
+      message = MessageBuilder.build_message(event_type, meeting, timezone, args["series"])
 
       DeliveryClaims.once(job, "telegram_message", fn ->
         result = send_message(token, integration.chat_id, message)
@@ -130,22 +131,33 @@ defmodule Tymeslot.Workers.TelegramWorker do
   Schedules a message for a meeting event.
 
   `participant_id` names the seat of a group meeting the event is about (see
-  `Tymeslot.Meetings.SeatView`); the message then names that seat's
-  participant. Each seat is its own message, so it is part of the uniqueness
-  key; a solo meeting passes `nil`, which is stored and keyed as well, so a
-  seat's message and the meeting's own are never taken for duplicates (see
+  `Tymeslot.Meetings.SeatView`), or is `nil` for a solo meeting; the seat is
+  part of the uniqueness key (see
   `Tymeslot.Workers.MeetingNotificationJob.schedule/5`).
+
+  `series` is the event's `series` object
+  (`Tymeslot.BookingSeries.Automation`), stored with the job for the
+  message of a series event.
   """
-  @spec schedule_delivery(integer(), String.t(), binary(), binary() | nil) ::
+  @spec schedule_delivery(integer(), String.t(), binary(), binary() | nil, map() | nil) ::
           :ok | {:error, term()}
-  def schedule_delivery(integration_id, event_type, meeting_id, participant_id \\ nil) do
+  def schedule_delivery(
+        integration_id,
+        event_type,
+        meeting_id,
+        participant_id \\ nil,
+        series \\ nil
+      ) do
     MeetingNotificationJob.schedule(
       __MODULE__,
-      %{
-        "integration_id" => integration_id,
-        "event_type" => event_type,
-        "meeting_id" => meeting_id
-      },
+      put_series(
+        %{
+          "integration_id" => integration_id,
+          "event_type" => event_type,
+          "meeting_id" => meeting_id
+        },
+        series
+      ),
       participant_id,
       [:integration_id, :event_type, :meeting_id],
       queue: :telegram_messages
@@ -154,6 +166,11 @@ defmodule Tymeslot.Workers.TelegramWorker do
 
   @impl Oban.Worker
   defdelegate backoff(job), to: MeetingNotificationJob, as: :chat_backoff
+
+  # The event's `series` object (`Tymeslot.BookingSeries.Automation`), which
+  # a series event's message counts its sessions from.
+  defp put_series(args, nil), do: args
+  defp put_series(args, series) when is_map(series), do: Map.put(args, "series", series)
 
   # Private functions
 
@@ -242,7 +259,7 @@ defmodule Tymeslot.Workers.TelegramWorker do
   # it would silently disable Telegram for the whole deployment, one
   # integration at a time, requiring a manual per-user re-enable. Surface it
   # to the operator instead and leave the integration active.
-  defp handle_unauthorized(%TelegramIntegrationSchema{bot_mode: "own"} = integration) do
+  defp handle_unauthorized(%TelegramIntegrationSchema{bot_mode: :own} = integration) do
     auto_disable(integration, "invalid_token")
     {:discard, @unauthorized}
   end
@@ -252,7 +269,7 @@ defmodule Tymeslot.Workers.TelegramWorker do
   # `AdminAlerts` already deduplicates repeat alerts for 24h. A job that spent
   # its first attempt on an unrelated transient failure and only reaches the
   # shared token on attempt 2+ must not lose its alert.
-  defp handle_unauthorized(%TelegramIntegrationSchema{bot_mode: "shared"} = integration) do
+  defp handle_unauthorized(%TelegramIntegrationSchema{bot_mode: :shared} = integration) do
     Logger.warning("Shared Telegram bot token rejected (401 Unauthorized)",
       integration_id: integration.id
     )
@@ -335,7 +352,14 @@ defmodule Tymeslot.Workers.TelegramWorker do
   end
 
   defp handle_rate_limit(integration, %Oban.Job{} = job, body) do
-    retry_after = body |> extract_retry_after() |> clamp_retry_after()
+    retry_after =
+      body
+      |> extract_retry_after()
+      |> RetryHelpers.clamp_retry_after(
+        min: @min_retry_after_seconds,
+        max: @max_retry_after_seconds,
+        default: 30
+      )
 
     case SnoozePolicy.snooze_or_exhaust(SnoozePolicy.executions(job),
            max_snoozes: @max_rate_limit_snoozes,
@@ -353,17 +377,9 @@ defmodule Tymeslot.Workers.TelegramWorker do
   defp extract_retry_after(body) do
     case Jason.decode(body) do
       {:ok, %{"parameters" => %{"retry_after" => seconds}}} -> seconds
-      _other -> 30
+      _other -> nil
     end
   end
-
-  defp clamp_retry_after(seconds) when is_integer(seconds) do
-    seconds
-    |> max(@min_retry_after_seconds)
-    |> min(@max_retry_after_seconds)
-  end
-
-  defp clamp_retry_after(_other), do: 30
 
   defp extract_error_description(body) when is_binary(body) do
     case Jason.decode(body) do

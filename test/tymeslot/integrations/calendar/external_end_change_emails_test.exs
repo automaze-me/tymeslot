@@ -24,7 +24,7 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeEmailsTest do
   alias Ecto.Changeset
   alias Tymeslot.Auth.UserSchema
   alias Tymeslot.EmailServiceMock
-  alias Tymeslot.Meetings
+  alias Tymeslot.Meetings.ExternalCalendar
   alias Tymeslot.Meetings.Guests
   alias Tymeslot.TestMocks
   alias Tymeslot.Workers.EmailWorker
@@ -180,14 +180,86 @@ defmodule Tymeslot.Integrations.Calendar.ExternalEndChangeEmailsTest do
       host = received_for(meeting.organizer_email)
       assert host.text_body =~ "We emailed 2 participants the new end time"
     end
+
+    test "tells neither a seat awaiting email verification nor its guests", ctx do
+      meeting =
+        ctx.meeting
+        |> Changeset.change(capacity: 4, attendee_name: nil, attendee_email: nil)
+        |> Repo.update!()
+
+      seated = insert(:participant, meeting: meeting, timezone: "Etc/UTC")
+
+      held =
+        insert(:participant,
+          meeting: meeting,
+          timezone: "Etc/UTC",
+          verification_deadline_at: DateTime.add(DateTime.utc_now(:second), 30, :minute)
+        )
+
+      {:ok, [_guest]} =
+        Guests.create_for_participant(meeting.id, held.id, ["held-guest@example.com"])
+
+      sync(ctx, ~T[11:30:00])
+      assert [job] = all_enqueued(worker: EmailWorker)
+      assert :ok = perform_job(EmailWorker, job.args)
+
+      assert received_for(seated.email).text_body =~ "now ends at 11:30 AM UTC"
+      host = received_for(meeting.organizer_email)
+      refute host.text_body =~ "emailed too"
+
+      held_email = held.email
+      refute_received {:email, %Swoosh.Email{to: [{_name, ^held_email}]}}
+      refute_received {:email, %Swoosh.Email{to: [{_name, "held-guest@example.com"}]}}
+    end
+  end
+
+  describe "a meeting the host manages lengthened in Google" do
+    # The first guest of a host-managed meeting (Quick Add without a main
+    # participant, a confirmed poll) also fills its attendee fields. They are
+    # a guest, so they hear it once, as one, and no booker notice goes out.
+    test "emails its guests once each and not as a booker", ctx do
+      meeting =
+        ctx.meeting
+        |> Changeset.change(
+          managed_by_host: true,
+          attendee_name: "first@example.com",
+          attendee_email: "first@example.com"
+        )
+        |> Repo.update!()
+
+      {:ok, _guests} =
+        Guests.create_for_meeting(meeting.id, ["first@example.com", "second@example.com"])
+
+      sync(ctx, ~T[11:30:00])
+      assert [job] = all_enqueued(worker: EmailWorker)
+      assert :ok = perform_job(EmailWorker, job.args)
+
+      first = received_for("first@example.com")
+      assert first.text_body =~ "now ends at 11:30 AM UTC instead of 10:30 AM UTC"
+      received_for("second@example.com")
+
+      host = received_for(meeting.organizer_email)
+      assert host.text_body =~ "We emailed 2 guests the new end time"
+
+      refute_received {:email, %Swoosh.Email{to: [{_name, "first@example.com"}]}}
+
+      # With no booker seat, the meeting's own record moves on with the
+      # host's notice, so the next change starts from the end just told.
+      assert Repo.reload!(meeting).notified_end_time ==
+               DateTime.new!(ctx.date, ~T[11:30:00], "Etc/UTC")
+    end
   end
 
   describe "who is not told" do
     test "nobody, when the change lost its race with a cancellation", ctx do
       read = ctx.meeting
-      read |> Changeset.change(status: "cancelled") |> Repo.update!()
+      read |> Changeset.change(status: :cancelled) |> Repo.update!()
 
-      assert :ok = Meetings.apply_external_end_change(read, DateTime.add(read.end_time, 1, :hour))
+      assert :ok =
+               ExternalCalendar.apply_external_end_change(
+                 read,
+                 DateTime.add(read.end_time, 1, :hour)
+               )
 
       refute_enqueued(worker: EmailWorker)
     end

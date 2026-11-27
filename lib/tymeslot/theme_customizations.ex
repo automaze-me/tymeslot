@@ -9,11 +9,14 @@ defmodule Tymeslot.ThemeCustomizations do
   require Logger
 
   alias Ecto.Changeset
+  alias Tymeslot.BookingPages
+  alias Tymeslot.BookingPages.Access
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Profiles.ProfileSchema
   alias Tymeslot.Repo
   alias Tymeslot.ThemeCustomizations.OptionGroup
   alias Tymeslot.ThemeCustomizations.Options.Background
+  alias Tymeslot.ThemeCustomizations.Options.CalendarView
   alias Tymeslot.ThemeCustomizations.Options.ColourMode
   alias Tymeslot.ThemeCustomizations.Options.Cover
   alias Tymeslot.ThemeCustomizations.Options.Palette
@@ -44,7 +47,8 @@ defmodule Tymeslot.ThemeCustomizations do
   @type customization_input :: ThemeCustomizationSchema.t() | map() | nil
   @type upload_attrs :: %{path: String.t(), filename: String.t()}
   @type persistence_result ::
-          {:ok, ThemeCustomizationSchema.t()} | {:error, Changeset.t() | :not_found}
+          {:ok, ThemeCustomizationSchema.t()}
+          | {:error, Changeset.t() | :not_found | :upgrade_required}
 
   @doc """
   Gets a theme customization by scope (see `t:scope/0`) and theme ID.
@@ -120,16 +124,25 @@ defmodule Tymeslot.ThemeCustomizations do
 
   # What a customisation spec offers, asked of the spec itself rather than a
   # theme id, so a caller holding a catalogue entry's spec can describe it.
-  @option_modules %{palette: Palette, colour_mode: ColourMode, cover: Cover}
+  @option_modules %{
+    palette: Palette,
+    colour_mode: ColourMode,
+    cover: Cover,
+    calendar_view: CalendarView
+  }
 
   @typedoc "An option a spec may offer: an option group, or one kind of background."
   @type offered_option ::
-          :palette | :colour_mode | :cover | {:background, Spec.background_kind()}
+          :palette
+          | :colour_mode
+          | :cover
+          | :calendar_view
+          | {:background, Spec.background_kind()}
 
   @doc """
   Whether the customisation `spec` (a theme's `customization_spec`) offers
-  `option`: a palette, a colour mode, a cover, or `{:background, kind}` for
-  one kind of background.
+  `option`: a palette, a colour mode, a cover, a calendar view, or
+  `{:background, kind}` for one kind of background.
   """
   @spec spec_offers?(module(), offered_option()) :: boolean()
   def spec_offers?(spec, {:background, kind}), do: Specs.supports_background?(spec, kind)
@@ -156,6 +169,21 @@ defmodule Tymeslot.ThemeCustomizations do
       {:error, :theme_not_found} -> []
     end
   end
+
+  @doc """
+  `:ok` when the customisations of `scope` may be changed: always for the
+  profile's own page, and for one of its booking pages only while the owner
+  may change booking pages (`Tymeslot.BookingPages.Access`). A page that is
+  not the profile's is `{:error, :not_found}`.
+  """
+  @spec check_write(scope()) :: :ok | {:error, :not_found | :upgrade_required}
+  def check_write({profile_id, page_id}) do
+    with {:ok, _page} <- BookingPages.fetch(profile_id, page_id) do
+      Access.check_profile(profile_id)
+    end
+  end
+
+  def check_write(_profile_id), do: :ok
 
   @doc """
   Creates or updates a theme customization for a profile and theme. A new
@@ -193,6 +221,10 @@ defmodule Tymeslot.ThemeCustomizations do
   is stored, called on the locked row. `then_fun` returns `{:ok, result}`,
   or `{:error, reason}` to roll the save back.
 
+  A booking page that is not the profile's is refused as `{:error, :not_found}`,
+  and its colours as `{:error, :upgrade_required}` while its owner lacks the
+  feature (`check_write/1`).
+
   A refused save returns its changeset, and `{:error, :not_found}` means the
   row was deleted while the save waited for it (its profile was deleted).
   Anything raised inside the transaction, which is then rolled back, comes
@@ -208,6 +240,12 @@ defmodule Tymeslot.ThemeCustomizations do
         ) :: {:ok, result} | {:error, reason | Changeset.t()}
         when result: term(), reason: term()
   def save_customization(scope, theme_id, attrs, then_fun) do
+    with :ok <- check_write(scope) do
+      do_save_customization(scope, theme_id, attrs, then_fun)
+    end
+  end
+
+  defp do_save_customization(scope, theme_id, attrs, then_fun) do
     transaction =
       run_transaction(fn ->
         with {:ok, previous, saved} <- lock_and_write(scope, theme_id, attrs),
@@ -352,8 +390,6 @@ defmodule Tymeslot.ThemeCustomizations do
     spec.tokens(Specs.settings(spec, to_map(customization)), overrides)
   end
 
-  # New orchestrator functions for component interface
-
   @doc """
   The customisation the dashboard starts from: the saved one, or the theme's
   defaults unsaved, with its settings as the booking page reads them
@@ -460,7 +496,6 @@ defmodule Tymeslot.ThemeCustomizations do
     end
   end
 
-  # Helper to get profile by user_id
   @spec get_profile_by_user_id(user_id()) :: ProfileSchema.t() | nil
   defp get_profile_by_user_id(user_id) do
     ThemeCustomizationQueries.get_profile_by_user_id(user_id)
@@ -511,14 +546,18 @@ defmodule Tymeslot.ThemeCustomizations do
   end
 
   @doc """
-  Deletes a booking page's customizations, then the uploaded files they named
-  as they stood when deleted.
+  Deletes a booking page's customizations and returns them as they stood when
+  deleted. Their uploaded files stay: give the rows to `cleanup_page_files/1`
+  once the surrounding transaction has committed, so a rollback never leaves
+  a row naming a file that is gone.
   """
-  @spec delete_page_customizations(pos_integer()) :: :ok
-  def delete_page_customizations(page_id) do
-    page_id
-    |> ThemeCustomizationQueries.delete_by_page()
-    |> Enum.each(&FileLifecycle.cleanup_all_files(Specs.for_theme(&1.theme_id), &1))
+  @spec delete_page_customizations(pos_integer()) :: [ThemeCustomizationSchema.t()]
+  def delete_page_customizations(page_id), do: ThemeCustomizationQueries.delete_by_page(page_id)
+
+  @doc "Deletes the uploaded files the deleted `customizations` named."
+  @spec cleanup_page_files([ThemeCustomizationSchema.t()]) :: :ok
+  def cleanup_page_files(customizations) do
+    Enum.each(customizations, &FileLifecycle.cleanup_all_files(Specs.for_theme(&1.theme_id), &1))
   end
 
   @doc "The profile a scope (see `t:scope/0`) belongs to."
@@ -570,6 +609,9 @@ defmodule Tymeslot.ThemeCustomizations do
   @spec format_persistence_error({:ok, ThemeCustomizationSchema.t()} | {:error, term()}) ::
           {:ok, ThemeCustomizationSchema.t()} | {:error, String.t()}
   defp format_persistence_error({:ok, _result} = ok), do: ok
+
+  defp format_persistence_error({:error, :upgrade_required}),
+    do: {:error, Access.locked_message()}
 
   defp format_persistence_error({:error, _reason}),
     do:

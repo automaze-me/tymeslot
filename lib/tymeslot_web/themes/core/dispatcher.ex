@@ -11,6 +11,7 @@ defmodule TymeslotWeb.Themes.Core.Dispatcher do
 
   alias Tymeslot.Infrastructure.ErrorTracking
   alias TymeslotWeb.Live.Scheduling.OrganizerHelpers
+  alias TymeslotWeb.Live.Scheduling.PageAddress
 
   alias TymeslotWeb.Themes.Core.{
     ErrorBoundary,
@@ -18,6 +19,7 @@ defmodule TymeslotWeb.Themes.Core.Dispatcher do
     MountHelpers,
     PollVoting,
     Registry,
+    SeriesManagement,
     ThemeInfo
   }
 
@@ -27,12 +29,28 @@ defmodule TymeslotWeb.Themes.Core.Dispatcher do
 
   @impl Phoenix.LiveView
   def mount(params, session, socket) do
-    # Initialize locale dropdown state
     socket = assign(socket, :language_dropdown_open, false)
 
-    # For all routes with username (including meeting management), resolve the username first
+    # Which start page the URL is for (the username's, or one of its booking
+    # pages), settled once by the `PageAddress` hook so the themes never see
+    # the difference. Routes without the hook mount their params as they are.
+    {params, organiser} =
+      case socket.assigns do
+        %{page_address: %{params: settled, organiser: organiser}} -> {settled, organiser}
+        _not_a_booking_route -> {params, nil}
+      end
+
+    # For all routes with username (including meeting management), resolve the
+    # organiser (the username's, or `<username>/<page>`'s) first
     if params["username"] do
-      socket = OrganizerHelpers.handle_username_resolution(socket, params["username"])
+      # The organiser `PageAddress` found is passed on as it stands; without
+      # one (a username nobody holds, a demo persona), the address is passed
+      # instead.
+      socket =
+        OrganizerHelpers.handle_username_resolution(
+          socket,
+          organiser || PageAddress.address(params)
+        )
 
       case socket.assigns do
         %{organizer_profile: %{} = profile} ->
@@ -51,26 +69,49 @@ defmodule TymeslotWeb.Themes.Core.Dispatcher do
 
   @impl Phoenix.LiveView
   def handle_params(params, url, socket) do
+    # A patch resets the live action to the route's, so a booking page's own
+    # URL is read again as `mount/3` read it.
+    {params, action} =
+      PageAddress.follow(
+        params,
+        socket.assigns[:live_action],
+        socket.assigns[:organizer_profile],
+        url
+      )
+
+    socket = assign(socket, :live_action, action)
+
     # Track the request path so the root layout can build the canonical/og:url
     # on the static (crawler) render, where no conn is available.
     socket = assign(socket, :request_path, URI.parse(url).path || "/")
 
-    # Sync locale from params if present
-    socket =
-      if locale = params["locale"] do
-        LocaleHandler.handle_locale_change(socket, locale)
-      else
-        socket
-      end
+    # Sync locale from params if present. A change on a page showing the
+    # organiser's texts reloads it, as does a pick the organiser does not
+    # offer, and nothing else is handled then.
+    case LocaleHandler.handle_locale_change(socket, params["locale"], url) do
+      {:reload, socket} -> {:noreply, socket}
+      {:cont, socket} -> handle_page_params(params, url, socket)
+    end
+  end
 
+  defp handle_page_params(params, url, socket) do
     # Check if this is a meeting management action
     action = socket.assigns[:live_action]
 
-    if action in [:reschedule, :cancel, :cancel_confirmed, :poll_voting] do
-      # Meeting management and poll voting have no scheduling params to delegate.
-      {:noreply, socket}
-    else
-      delegate_handle_params(params, url, socket)
+    cond do
+      # Meeting management, the series page and poll voting have no
+      # scheduling params to delegate.
+      action in [:reschedule, :cancel, :cancel_confirmed, :series, :poll_voting] ->
+        {:noreply, socket}
+
+      # A page refused for setup (no calendar yet) was mounted without the
+      # theme's scheduling state, so the theme's params handling has nothing
+      # to work on; `render/1` shows the setup notice instead.
+      socket.assigns[:scheduling_error_message] ->
+        {:noreply, socket}
+
+      true ->
+        delegate_handle_params(params, url, socket)
     end
   end
 
@@ -93,6 +134,10 @@ defmodule TymeslotWeb.Themes.Core.Dispatcher do
   def handle_event("keep_meeting" = event, params, socket),
     do: MeetingManagement.handle_meeting_event(event, params, socket)
 
+  def handle_event(event, params, socket)
+      when event in ~w(manage_series_confirm manage_series_back manage_series_cancel_all manage_series_withdraw),
+      do: SeriesManagement.handle_event(event, params, socket)
+
   def handle_event("register_participant" = event, params, socket),
     do: PollVoting.handle_poll_event(event, params, socket)
 
@@ -107,6 +152,9 @@ defmodule TymeslotWeb.Themes.Core.Dispatcher do
 
   @impl Phoenix.LiveView
   def handle_info({:poll_updated, _poll_id} = msg, socket),
+    do: PollVoting.handle_poll_info(msg, socket)
+
+  def handle_info({:poll_deadline_reached, _poll_id} = msg, socket),
     do: PollVoting.handle_poll_info(msg, socket)
 
   def handle_info(msg, socket) do
@@ -150,7 +198,7 @@ defmodule TymeslotWeb.Themes.Core.Dispatcher do
 
       true ->
         case assigns[:live_action] do
-          action when action in [:reschedule, :cancel, :cancel_confirmed] ->
+          action when action in [:reschedule, :cancel, :cancel_confirmed, :series] ->
             render_theme(
               assigns,
               ErrorBoundary.load_failed_message(),
@@ -216,7 +264,6 @@ defmodule TymeslotWeb.Themes.Core.Dispatcher do
         # Add theme_id to socket assigns if not present
         args = ensure_theme_id_in_socket(args, theme_id)
 
-        # Use error boundary for safe execution
         ErrorBoundary.wrap_callback(theme_id, module, function, args)
     end
   end
@@ -281,7 +328,7 @@ defmodule TymeslotWeb.Themes.Core.Dispatcher do
     <div class="min-h-screen bg-tymeslot-100 flex items-center justify-center">
       <div class="bg-white p-8 rounded-lg shadow-md max-w-md w-full">
         <div class="text-center">
-          <div class="text-red-500 text-6xl mb-4">⚠️</div>
+          <.icon name="hero-exclamation-triangle" class="w-16 h-16 mx-auto mb-4 text-red-500" />
           <h1 class="theme-error-title text-xl font-bold text-tymeslot-900 mb-2">
             {dgettext("booking", "Something went wrong")}
           </h1>

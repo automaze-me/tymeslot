@@ -14,24 +14,33 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
   alias Tymeslot.Availability.Schedules
   alias Tymeslot.MeetingTypes
   alias Tymeslot.MeetingTypes.ApprovalWindow
-  alias Tymeslot.MeetingTypes.InputValidation
-  alias Tymeslot.Validation.Constraints
-  alias TymeslotWeb.Components.Shared.ReminderPickerState
   alias TymeslotWeb.Dashboard.MeetingSettings.Helpers
+  alias TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.ReminderHandlers
 
   alias TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.{
     Autosave,
     Creation,
     FormView,
-    GroupRules,
+    GroupHandlers,
+    GuestLimit,
     Init,
+    LengthsField,
+    LengthsHandlers,
+    SeriesHandlers,
+    SessionHandlers,
     SlotIntervalField,
     Validation
   }
 
   alias TymeslotWeb.CustomInputModeHelper
   alias TymeslotWeb.Live.Shared.Flash
-  alias TymeslotWeb.Live.Shared.FormValidationHelpers
+
+  # The fixed dates' events, all handled by `SessionHandlers` (which hands a
+  # one-to-one type's offered times on to `OfferedTimeHandlers`).
+  @session_events SessionHandlers.events()
+
+  # The group bookings section's events, all handled by `GroupHandlers`.
+  @group_events GroupHandlers.events()
 
   # Public assigns passed from parent
   # - type: existing meeting type or nil
@@ -43,6 +52,13 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
   # - username: the profile's own page address, for the Visibility switches
   # - booking_pages: the profile's booking pages, one Visibility switch each
   # - page_memberships: `BookingPages.memberships/1`, which pages list which type
+  # - pages_editable: `BookingPages.editable?/1`, whether the booking pages'
+  #   switches may be flipped
+  # - profile: the booking languages, for the translation status the form
+  #   shows (`Languages.TranslationStatus`)
+
+  # The further lengths' events, all handled by `LengthsHandlers`.
+  @lengths_events LengthsHandlers.events()
 
   @impl Phoenix.LiveComponent
   def mount(socket) do
@@ -77,6 +93,8 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
        editing_location_mode: :add,
        custom_questions_allowed: true,
        group_bookings_allowed: true,
+       recurring_bookings_allowed: true,
+       series: SeriesHandlers.initial(nil),
        payments_feature_enabled: false,
        payments_charges_enabled: false,
        payment_currency: "usd",
@@ -87,7 +105,9 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
        payment_required: false,
        payment_price: "",
        allow_guests: false,
+       guest_limit: nil,
        requires_approval: false,
+       requires_email_verification: false,
        approval_window_hours: nil,
        show_as_free: false,
        group_bookings_enabled: false,
@@ -95,10 +115,13 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
        show_seat_availability: true,
        last_spots_threshold: nil,
        booking_limits: Init.get_booking_limits(nil),
+       scheduling_rules: Init.get_scheduling_rules(nil),
        active_tab: "details",
        username: nil,
        booking_pages: [],
        page_memberships: %{},
+       pages_editable: true,
+       profile: nil,
        __initialized__: false
      )}
   end
@@ -165,6 +188,11 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
     socket = sync_slot_interval_mode(socket, params)
     params = drop_interval_mode_sentinel(params)
 
+    # An input-level change posts one further duration as `%{"<index>" => value}`;
+    # it is folded into the full list before merging, so the other entries
+    # survive.
+    params = LengthsField.fold_params(params, socket.assigns.form_data || %{})
+
     # Merge incoming params into existing form data to prevent wiping other fields
     new_data = Map.merge(socket.assigns.form_data || %{}, params)
 
@@ -174,6 +202,10 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
     # Start from existing errors and update only the changed fields
     current_errors = socket.assigns.form_errors || %{}
 
+    # Saving accepts the edited type's own duration even off the step, so
+    # the instant feedback is given the same stored duration.
+    opts = [stored_duration: socket.assigns.type && socket.assigns.type.duration_minutes]
+
     {updated_data, updated_errors} =
       Enum.reduce(changed_fields, {new_data, current_errors}, fn field, {acc_data, acc_errors} ->
         Validation.validate_and_update_field(
@@ -181,7 +213,8 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
           Map.get(params, field),
           metadata,
           acc_data,
-          acc_errors
+          acc_errors,
+          opts
         )
       end)
 
@@ -190,6 +223,10 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
      |> assign(form_data: updated_data, form_errors: updated_errors)
      |> Autosave.maybe_run()}
   end
+
+  @impl Phoenix.LiveComponent
+  def handle_event(event, params, socket) when event in @lengths_events,
+    do: {:noreply, LengthsHandlers.handle_event(event, params, socket)}
 
   @impl Phoenix.LiveComponent
   def handle_event("select_icon", %{"icon" => icon}, socket) do
@@ -204,7 +241,6 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
         id when is_integer(id) -> id
       end
 
-    # Send a message to parent to fetch fresh calendars
     send(self(), {:refresh_calendar_list, socket.assigns.id, integration_id})
 
     socket =
@@ -215,13 +251,7 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
       |> assign(:no_writable_calendars, false)
       |> assign(:target_calendar_status, :ok)
       |> assign(:selected_target_calendar_id, nil)
-      |> assign(
-        :form_errors,
-        FormValidationHelpers.delete_field_error(
-          socket.assigns.form_errors,
-          :calendar_integration
-        )
-      )
+      |> Validation.clear_error(:calendar_integration)
 
     {:noreply, socket}
   end
@@ -234,10 +264,7 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
       # The picker only offers writable calendars, so any pick clears the
       # warning raised about the calendar that was stored before.
       |> assign(:target_calendar_status, :ok)
-      |> assign(
-        :form_errors,
-        FormValidationHelpers.delete_field_error(socket.assigns.form_errors, :target_calendar)
-      )
+      |> Validation.clear_error(:target_calendar)
 
     {:noreply, Autosave.maybe_run(socket)}
   end
@@ -259,16 +286,13 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
   def handle_event("toggle_payment_required", _params, socket) do
     # Guard: hosts who cannot accept charges must not flip the toggle even
     # if a stale/forged event arrives — the control renders disabled. The
-    # same applies while group bookings is enabled (mutual exclusion).
+    # same applies while email confirmation is on (mutual exclusion).
     if socket.assigns.payments_charges_enabled and
-         not socket.assigns.group_bookings_enabled do
+         (socket.assigns.payment_required or not socket.assigns.requires_email_verification) do
       {:noreply,
        socket
        |> assign(:payment_required, !socket.assigns.payment_required)
-       |> assign(
-         :form_errors,
-         FormValidationHelpers.delete_field_error(socket.assigns.form_errors, :payment_required)
-       )
+       |> Validation.clear_error(:payment_required)
        |> Autosave.maybe_run()}
     else
       {:noreply, socket}
@@ -286,10 +310,25 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
       {:noreply,
        socket
        |> assign(:requires_approval, !socket.assigns.requires_approval)
-       |> assign(
-         :form_errors,
-         FormValidationHelpers.delete_field_error(socket.assigns.form_errors, :max_participants)
-       )
+       |> Validation.clear_error(:max_participants)
+       |> Autosave.maybe_run()}
+    end
+  end
+
+  @impl Phoenix.LiveComponent
+  def handle_event("toggle_requires_email_verification", _params, socket) do
+    # Guard: verification excludes payments and series. The control renders
+    # disabled while either is on, so a stale or forged event must not turn
+    # it on; turning it off is always allowed.
+    %{requires_email_verification: on?, series: series} = socket.assigns
+
+    if not on? and (socket.assigns.payment_required or series.series_mode != nil) do
+      {:noreply, socket}
+    else
+      {:noreply,
+       socket
+       |> assign(:requires_email_verification, not on?)
+       |> Validation.clear_error(:requires_email_verification)
        |> Autosave.maybe_run()}
     end
   end
@@ -308,13 +347,7 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
         {:noreply,
          socket
          |> assign(:approval_window_hours, hours)
-         |> assign(
-           :form_errors,
-           FormValidationHelpers.delete_field_error(
-             socket.assigns.form_errors,
-             :approval_window_hours
-           )
-         )
+         |> Validation.clear_error(:approval_window_hours)
          |> Autosave.maybe_run()}
 
       # Leave the stored value and last successful save untouched: surfacing
@@ -364,6 +397,27 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
   end
 
   @impl Phoenix.LiveComponent
+  def handle_event("update_series", params, socket),
+    do: {:noreply, SeriesHandlers.apply_event(params, socket)}
+
+  @impl Phoenix.LiveComponent
+  def handle_event("update_scheduling_rules", params, socket) do
+    # Kept as typed: the mapper parses them, and an out-of-range value stays in
+    # the input next to the changeset's error rather than vanishing.
+    type_params = Map.get(params, "meeting_type", %{})
+
+    rules =
+      Map.new(socket.assigns.scheduling_rules, fn {key, current} ->
+        {key, Map.get(type_params, key, current)}
+      end)
+
+    {:noreply,
+     socket
+     |> assign(:scheduling_rules, rules)
+     |> Autosave.maybe_run()}
+  end
+
+  @impl Phoenix.LiveComponent
   def handle_event("toggle_show_as_free", _params, socket) do
     {:noreply,
      socket
@@ -379,10 +433,7 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
       {:noreply,
        socket
        |> assign(:payment_price, price)
-       |> assign(
-         :form_errors,
-         FormValidationHelpers.delete_field_error(socket.assigns.form_errors, :price_cents)
-       )
+       |> Validation.clear_error(:price_cents)
        |> Autosave.maybe_run()}
     else
       {:noreply, socket}
@@ -390,138 +441,27 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
   end
 
   @impl Phoenix.LiveComponent
-  def handle_event("toggle_group_bookings", _params, socket) do
-    # Guard: turning group bookings on is refused while anything stands in
-    # the way (`GroupRules.enable_blocker/1`: no plan access, payment or
-    # approval required, a location that is not fixed in advance). The
-    # control renders disabled with the reason, so this only stops a stale
-    # or forged event. Turning them off is always allowed.
-    #
-    # A host who has lost charge capability cannot reach the payments toggle,
-    # so a required payment does not block them; enabling clears
-    # `payment_required` instead, keeping the two mutually exclusive without
-    # a dead end.
-    if socket.assigns.group_bookings_enabled or GroupRules.enable_blocker(socket.assigns) == nil do
-      {:noreply,
-       socket
-       |> assign(:group_bookings_enabled, !socket.assigns.group_bookings_enabled)
-       |> assign(:payment_required, false)
-       |> assign(
-         :form_errors,
-         FormValidationHelpers.delete_field_error(socket.assigns.form_errors, :max_participants)
-       )
-       |> Autosave.maybe_run()}
-    else
-      {:noreply, socket}
-    end
-  end
+  def handle_event(event, params, socket) when event in @group_events,
+    do: {:noreply, GroupHandlers.handle_event(event, params, socket)}
 
   @impl Phoenix.LiveComponent
-  def handle_event(
-        "change_max_participants",
-        %{"meeting_type" => %{"max_participants_input" => value}},
-        socket
-      ) do
-    metadata = Helpers.get_security_metadata(socket)
-
-    case InputValidation.validate_field(:group_participants, value, metadata) do
-      {:ok, sanitized} ->
-        {:noreply,
-         socket
-         |> assign(:max_participants, sanitized)
-         |> assign(
-           :form_errors,
-           FormValidationHelpers.delete_field_error(
-             socket.assigns.form_errors,
-             :max_participants
-           )
-         )
-         |> Autosave.maybe_run()}
-
-      {:error, %{max_participants: message}} ->
-        # Keep the raw value so the input shows what was typed; skip the
-        # autosave — persisting a known-invalid limit is pointless. The
-        # indicator must not keep claiming the form is saved meanwhile.
-        {:noreply,
-         socket
-         |> assign(:max_participants, value)
-         |> assign(:save_status, :unsaved)
-         |> assign(
-           :form_errors,
-           Map.put(socket.assigns.form_errors, :max_participants, message)
-         )}
-    end
-  end
+  def handle_event(event, params, socket) when event in @session_events,
+    do: {:noreply, SessionHandlers.handle_event(event, params, socket)}
 
   @impl Phoenix.LiveComponent
-  def handle_event("toggle_seat_availability", _params, socket) do
-    {:noreply,
-     socket
-     |> assign(:show_seat_availability, !socket.assigns.show_seat_availability)
-     |> Autosave.maybe_run()}
-  end
+  def handle_event("toggle_guest_limit", _params, socket),
+    do: {:noreply, GuestLimit.toggle(socket)}
 
   @impl Phoenix.LiveComponent
-  def handle_event("toggle_last_spots", _params, socket) do
-    threshold = if is_nil(socket.assigns.last_spots_threshold), do: Init.default_last_spots()
+  def handle_event("change_guest_limit", params, socket),
+    do: {:noreply, GuestLimit.change(params, socket)}
 
-    {:noreply,
-     socket
-     |> assign(:last_spots_threshold, threshold)
-     |> Autosave.maybe_run()}
-  end
-
-  # The input is bounded by its own min and max, so a value outside them is
-  # clamped rather than refused, and one that is not a number is ignored.
-  @impl Phoenix.LiveComponent
-  def handle_event(
-        "change_last_spots_threshold",
-        %{"meeting_type" => %{"last_spots_threshold_input" => value}},
-        socket
-      ) do
-    case Integer.parse(value) do
-      {count, ""} ->
-        range = Constraints.last_spots_threshold_range()
-
-        {:noreply,
-         socket
-         |> assign(:last_spots_threshold, count |> max(range.first) |> min(range.last))
-         |> Autosave.maybe_run()}
-
-      _not_a_number ->
-        {:noreply, socket}
-    end
-  end
+  # The reminder picker's events, all handled by `ReminderHandlers`.
+  @reminder_events ReminderHandlers.events()
 
   @impl Phoenix.LiveComponent
-  def handle_event("update_reminder_input", params, socket) do
-    socket |> picker_state() |> ReminderPickerState.update_input(params) |> apply_picker(socket)
-  end
-
-  @impl Phoenix.LiveComponent
-  def handle_event("toggle_custom_reminder", _params, socket) do
-    socket |> picker_state() |> ReminderPickerState.toggle_custom() |> apply_picker(socket)
-  end
-
-  @impl Phoenix.LiveComponent
-  def handle_event("add_quick_reminder", params, socket) do
-    socket |> picker_state() |> ReminderPickerState.add_quick(params) |> apply_picker(socket)
-  end
-
-  @impl Phoenix.LiveComponent
-  def handle_event("add_reminder", _params, socket) do
-    socket |> picker_state() |> ReminderPickerState.add_custom() |> apply_picker(socket)
-  end
-
-  @impl Phoenix.LiveComponent
-  def handle_event("commit_custom_reminder", params, socket) do
-    socket |> picker_state() |> ReminderPickerState.commit_pending(params) |> apply_picker(socket)
-  end
-
-  @impl Phoenix.LiveComponent
-  def handle_event("remove_reminder", params, socket) do
-    socket |> picker_state() |> ReminderPickerState.remove(params) |> apply_picker(socket)
-  end
+  def handle_event(event, params, socket) when event in @reminder_events,
+    do: {:noreply, ReminderHandlers.handle_event(event, params, socket)}
 
   @impl Phoenix.LiveComponent
   def handle_event("flush_autosave", _params, socket) do
@@ -610,29 +550,4 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm do
   end
 
   defp off_preset_interval?(_value), do: false
-
-  # The reminder picker's own state, as the shared module keeps it. This form
-  # holds each field as an assign of its own, so it is lifted out for the
-  # picker to work on and written straight back.
-  defp picker_state(socket) do
-    Map.take(socket.assigns, [
-      :reminders,
-      :new_reminder_value,
-      :new_reminder_unit,
-      :reminder_error,
-      :show_custom_reminder,
-      :reminder_confirmation
-    ])
-  end
-
-  # A change to the list is worth saving, and starts the timer that takes the
-  # confirmation back down; anything else (a keystroke in the custom row, a
-  # rejected reminder) only updates what is on screen.
-  defp apply_picker({:ok, state}, socket) do
-    Process.send_after(self(), {:clear_reminder_confirmation, socket.assigns.id}, 3000)
-
-    {:noreply, socket |> assign(state) |> Autosave.maybe_run()}
-  end
-
-  defp apply_picker({:noop, state}, socket), do: {:noreply, assign(socket, state)}
 end

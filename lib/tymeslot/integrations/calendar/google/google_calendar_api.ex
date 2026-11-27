@@ -2,6 +2,10 @@ defmodule Tymeslot.Integrations.Calendar.Google.CalendarAPI do
   @moduledoc """
   Google Calendar API client using direct HTTP calls.
   Handles authentication, token refresh, and calendar CRUD operations.
+
+  Google's own notifications are suppressed on every write (`sendUpdates=none`),
+  because Tymeslot sends its own: without it a create, update or delete would
+  mail each attendee a second notice, a cancellation on delete.
   """
 
   @behaviour Tymeslot.Integrations.Calendar.Google.CalendarAPIBehaviour
@@ -16,9 +20,9 @@ defmodule Tymeslot.Integrations.Calendar.Google.CalendarAPI do
   alias Tymeslot.Integrations.Calendar.Google.EventMapper
   alias Tymeslot.Integrations.Calendar.Google.PushChannel
   alias Tymeslot.Integrations.Calendar.HTTP
-  alias Tymeslot.Integrations.Calendar.Shared.ApiResponse
   alias Tymeslot.Integrations.Calendar.Sync
   alias Tymeslot.Integrations.Calendar.Tokens
+  alias Tymeslot.Integrations.Shared.ApiResponse
   alias Tymeslot.Integrations.Shared.GoogleConfig
   alias Tymeslot.Integrations.Shared.OAuth.Refresh
   alias Tymeslot.Integrations.Shared.OAuth.TokenEndpoint
@@ -102,7 +106,7 @@ defmodule Tymeslot.Integrations.Calendar.Google.CalendarAPI do
     body =
       event_data
       |> EventMapper.format_new_event_data()
-      |> EventMapper.add_tymeslot_fingerprint()
+      |> EventMapper.put_provenance(event_data)
 
     params = write_params(event_data)
     conference_requested? = EventMapper.requires_conference_data_version?(event_data)
@@ -168,7 +172,8 @@ defmodule Tymeslot.Integrations.Calendar.Google.CalendarAPI do
     body =
       event_data
       |> EventMapper.format_event_data()
-      |> EventMapper.add_tymeslot_fingerprint()
+      |> EventMapper.carry_unmodelled_fields(event_data)
+      |> EventMapper.put_provenance(event_data)
 
     google_event_id = EventMapper.uuid_to_google_event_id(event_id)
 
@@ -189,13 +194,19 @@ defmodule Tymeslot.Integrations.Calendar.Google.CalendarAPI do
   never touched. Uses `PATCH` (not `PUT`), which Google only applies to the
   fields present in the request body.
 
-  Returns `:ok` without making a request when `colour` does not map to a
-  known Google `colorId` (see `EventColour.google_color_id/1`) — nothing to
-  patch, matching the outbound-mapper convention of leaving Google's default
-  colour untouched for unrecognised values.
+  A `nil` colour sends `colorId: null`, which gives the event its calendar's
+  colour again. Returns `:ok` without making a request when `colour` does not
+  map to a known Google `colorId` (see `EventColour.google_color_id/1`):
+  nothing to patch, matching the outbound-mapper convention of leaving
+  Google's default colour untouched for unrecognised values.
   """
   @impl CalendarAPIBehaviour
-  @spec patch_event_colour(CalendarIntegrationSchema.t(), String.t(), String.t(), String.t()) ::
+  @spec patch_event_colour(
+          CalendarIntegrationSchema.t(),
+          String.t(),
+          String.t(),
+          String.t() | nil
+        ) ::
           {:ok, calendar_event()} | :ok | api_error()
   def patch_event_colour(
         %CalendarIntegrationSchema{} = integration,
@@ -203,7 +214,7 @@ defmodule Tymeslot.Integrations.Calendar.Google.CalendarAPI do
         event_id,
         colour
       ) do
-    case EventColour.google_color_id(colour) do
+    case colour_patch(colour) do
       nil ->
         :ok
 
@@ -215,7 +226,7 @@ defmodule Tymeslot.Integrations.Calendar.Google.CalendarAPI do
             :patch,
             event_path(calendar_id, google_event_id),
             token,
-            %{"colorId" => color_id},
+            %{"colorId" => color_id(color_id)},
             params: %{"sendUpdates" => "none"}
           )
         end)
@@ -226,7 +237,6 @@ defmodule Tymeslot.Integrations.Calendar.Google.CalendarAPI do
   Patches `event_id` with `body`, a Google event body carrying only the keys
   to change: Google applies a `PATCH` to the fields present and leaves every
   other one as it is, where `update_event/4`'s `PUT` replaces the event.
-  Google's own notifications are suppressed, as on every write here.
   """
   @impl CalendarAPIBehaviour
   @spec patch_event(CalendarIntegrationSchema.t(), String.t(), String.t(), map()) ::
@@ -250,7 +260,6 @@ defmodule Tymeslot.Integrations.Calendar.Google.CalendarAPI do
   Unlike `create_event/3`, nothing is mapped or added. A body carrying
   `conferenceData` is sent with `conferenceDataVersion=1`, which copies the
   conference it names (and would make a new one only for a `createRequest`).
-  Google's own notifications are suppressed, as on every write here.
   """
   @impl CalendarAPIBehaviour
   @spec insert_event(CalendarIntegrationSchema.t(), String.t(), map()) ::
@@ -357,7 +366,9 @@ defmodule Tymeslot.Integrations.Calendar.Google.CalendarAPI do
     Tokens.with_access_token(integration, &__MODULE__.refresh_token/1, fn token ->
       google_event_id = EventMapper.uuid_to_google_event_id(event_id)
 
-      case make_request(:delete, event_path(calendar_id, google_event_id), token) do
+      case make_request(:delete, event_path(calendar_id, google_event_id), token, %{
+             "sendUpdates" => "none"
+           }) do
         {:ok, _response} -> :ok
         {:error, :gone, _message} -> :ok
         error -> error
@@ -370,8 +381,7 @@ defmodule Tymeslot.Integrations.Calendar.Google.CalendarAPI do
   of the same account (`events.move`). The event keeps its id and
   `iCalUID`, and a recurring event's master takes every instance with it,
   instances edited on their own and exceptions included, and its
-  conference. Answers the event as it now is on the destination. Google's
-  own notifications are suppressed, as on every write here.
+  conference. Answers the event as it is on the destination.
   """
   @impl CalendarAPIBehaviour
   @spec move_event(CalendarIntegrationSchema.t(), String.t(), String.t(), String.t()) ::
@@ -539,4 +549,11 @@ defmodule Tymeslot.Integrations.Calendar.Google.CalendarAPI do
   defp handle_http_response(response, path) do
     ApiResponse.handle(response, path, label: "Google Calendar", custom: &ApiStatus.classify/1)
   end
+
+  # A colour to patch: the Google id of a palette key, `:clear` for none.
+  defp colour_patch(nil), do: :clear
+  defp colour_patch(colour), do: EventColour.google_color_id(colour)
+
+  defp color_id(:clear), do: nil
+  defp color_id(color_id), do: color_id
 end

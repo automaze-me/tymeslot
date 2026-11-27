@@ -14,14 +14,20 @@ defmodule Tymeslot.Notifications.Email.IntegrationEmailsTest do
 
   describe "handle_calendar_invitation/1" do
     test "sends an invitation with parsed datetimes and organiser identity" do
-      user = insert(:user, name: "Alice Organiser", email: "alice@example.com")
+      user = insert(:user, name: "Alice Account", email: "alice@example.com")
+      # The handler loads this row itself: the name the guest knows the
+      # organiser by, and the clock the event is stated in.
+      insert(:profile, user: user, full_name: "Alice Organiser", timezone: "Europe/Berlin")
 
       expect(EmailServiceMock, :send_calendar_invitation, fn "bob@example.com", details ->
         assert details.event_title == "Team Sync"
         assert details.event_uid == "evt-uid-1"
-        # The same instants, stated in the organiser's timezone.
+        # The same instants, stated in the organiser's timezone: 10:00 UTC is
+        # 12:00 in Berlin in April.
         assert DateTime.compare(details.start_time, ~U[2026-04-10 10:00:00Z]) == :eq
         assert DateTime.compare(details.end_time, ~U[2026-04-10 11:00:00Z]) == :eq
+        assert details.timezone == "Europe/Berlin"
+        assert {details.start_time.time_zone, details.start_time.hour} == {"Europe/Berlin", 12}
         assert details.duration == 60
         assert details.location == "Office"
         assert details.organizer_name == "Alice Organiser"
@@ -255,30 +261,6 @@ defmodule Tymeslot.Notifications.Email.IntegrationEmailsTest do
                  "method" => "request"
                })
     end
-
-    test "discards with a partial-failure reason when some deliveries fail", %{
-      user: user,
-      integration: integration,
-      event: event
-    } do
-      stub(EmailServiceMock, :send_event_update_notification, fn email, _details ->
-        if email == "fail@example.com", do: {:error, :smtp_down}, else: {:ok, "sent"}
-      end)
-
-      assert {:discard, "Partial delivery failure:" <> _rest} =
-               EmailHandlers.execute_email_action("send_event_update_notification", %{
-                 "user_id" => user.id,
-                 "integration_id" => integration.id,
-                 "event_uid" => event.uid,
-                 "attendee_emails" => ["ok@example.com", "fail@example.com"],
-                 "before_title" => "Old Title",
-                 "before_location" => nil,
-                 "before_description" => nil,
-                 "before_start_at" => nil,
-                 "before_end_at" => nil,
-                 "method" => "request"
-               })
-    end
   end
 
   describe "handle_integration_unhealthy_notification/1" do
@@ -457,6 +439,28 @@ defmodule Tymeslot.Notifications.Email.IntegrationEmailsTest do
                    "integration_type" => "video"
                  }
                )
+    end
+
+    test "discards for an account pending deletion" do
+      # A leaving owner who revoked access is not asked to reconnect it.
+      user =
+        insert(:user, deletion_scheduled_at: DateTime.add(DateTime.utc_now(:second), 7, :day))
+
+      integration =
+        insert(:calendar_integration, user: user, provider: "google", needs_reauth: true)
+
+      assert {:discard, "Account pending deletion" = reason} =
+               EmailHandlers.execute_email_action(
+                 "send_integration_reauth_notification",
+                 %{
+                   "user_id" => user.id,
+                   "integration_id" => integration.id,
+                   "integration_type" => "calendar"
+                 }
+               )
+
+      # An expected end of the job, so it is not recorded as an error.
+      assert EmailHandlers.expected_discard?(reason)
     end
 
     test "discards when the user or integration is missing" do

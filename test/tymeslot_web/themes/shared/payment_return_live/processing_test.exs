@@ -28,6 +28,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
 
   alias Ecto.Changeset
   alias Phoenix.PubSub
+  alias Tymeslot.Invitations
   alias Tymeslot.MeetingPayments.BookingPaymentQueries
   alias Tymeslot.MeetingPayments.Webhooks.FailAndExpire
   alias Tymeslot.Meetings.MeetingQueries
@@ -44,7 +45,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
   end
 
   test "renders processing UI when payment still pending", %{conn: conn, user: user} do
-    meeting = insert(:meeting, organizer_user_id: user.id, status: "awaiting_payment")
+    meeting = insert(:meeting, organizer_user_id: user.id, status: :awaiting_payment)
 
     insert(:booking_payment,
       meeting: meeting,
@@ -56,16 +57,17 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
       live(conn, ~p"/themes/quill/payment-processing/#{meeting.id}?session_id=cs_TEST")
 
     assert html =~ "Confirming your payment"
+    refute html =~ ~s(data-testid="payment-paid-amount")
   end
 
   test "flips to confirmation UI when broadcast says paid", %{conn: conn, user: user} do
-    meeting = insert(:meeting, organizer_user_id: user.id, status: "awaiting_payment")
+    meeting = insert(:meeting, organizer_user_id: user.id, status: :awaiting_payment)
 
     bp =
       insert(:booking_payment,
         meeting: meeting,
         host_user_id: user.id,
-        status: "pending",
+        status: :pending,
         stripe_checkout_session_id: "cs_TEST"
       )
 
@@ -75,12 +77,12 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     # Flip the row to paid (simulating the webhook side effect) and broadcast
     {:ok, _bp} =
       BookingPaymentQueries.update(bp, %{
-        status: "paid",
+        status: :paid,
         paid_at: DateTime.utc_now(:second)
       })
 
     # The webhook confirms the meeting in the same transaction.
-    {:ok, _meeting} = MeetingQueries.update_meeting(meeting, %{status: "confirmed"})
+    {:ok, _meeting} = MeetingQueries.update_meeting(meeting, %{status: :confirmed})
 
     PubSub.broadcast(Tymeslot.PubSub, "meeting_payment:#{meeting.id}", :paid)
 
@@ -91,13 +93,13 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     conn: conn,
     user: user
   } do
-    meeting = insert(:meeting, organizer_user_id: user.id, status: "awaiting_payment")
+    meeting = insert(:meeting, organizer_user_id: user.id, status: :awaiting_payment)
 
     bp =
       insert(:booking_payment,
         meeting: meeting,
         host_user_id: user.id,
-        status: "pending",
+        status: :pending,
         stripe_checkout_session_id: "cs_TEST"
       )
 
@@ -119,9 +121,9 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
           :telemetry.detach(handler_id)
 
           {:ok, _bp} =
-            BookingPaymentQueries.update(bp, %{status: "paid", paid_at: DateTime.utc_now(:second)})
+            BookingPaymentQueries.update(bp, %{status: :paid, paid_at: DateTime.utc_now(:second)})
 
-          {:ok, _meeting} = MeetingQueries.update_meeting(meeting, %{status: "confirmed"})
+          {:ok, _meeting} = MeetingQueries.update_meeting(meeting, %{status: :confirmed})
 
           PubSub.broadcast(Tymeslot.PubSub, "meeting_payment:#{meeting.id}", :paid)
         end
@@ -142,7 +144,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     meeting =
       insert(:meeting,
         organizer_user_id: user.id,
-        status: "awaiting_payment",
+        status: :awaiting_payment,
         start_time: ~U[2026-06-15 14:00:00Z],
         attendee_timezone: "America/New_York"
       )
@@ -151,7 +153,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
       insert(:booking_payment,
         meeting: meeting,
         host_user_id: user.id,
-        status: "pending",
+        status: :pending,
         stripe_checkout_session_id: "cs_TEST"
       )
 
@@ -159,10 +161,10 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
       live(conn, ~p"/themes/quill/payment-processing/#{meeting.id}?session_id=cs_TEST")
 
     {:ok, _bp} =
-      BookingPaymentQueries.update(bp, %{status: "paid", paid_at: DateTime.utc_now(:second)})
+      BookingPaymentQueries.update(bp, %{status: :paid, paid_at: DateTime.utc_now(:second)})
 
     # The webhook confirms the meeting in the same transaction.
-    {:ok, _meeting} = MeetingQueries.update_meeting(meeting, %{status: "confirmed"})
+    {:ok, _meeting} = MeetingQueries.update_meeting(meeting, %{status: :confirmed})
 
     PubSub.broadcast(Tymeslot.PubSub, "meeting_payment:#{meeting.id}", :paid)
 
@@ -178,14 +180,14 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     meeting =
       insert(:meeting,
         organizer_user_id: user.id,
-        status: "awaiting_approval",
+        status: :awaiting_approval,
         approval_deadline_at: deadline
       )
 
     insert(:booking_payment,
       meeting: meeting,
       host_user_id: user.id,
-      status: "paid",
+      status: :paid,
       paid_at: DateTime.utc_now(:second),
       stripe_checkout_session_id: "cs_TEST"
     )
@@ -194,7 +196,34 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
       live(conn, ~p"/themes/quill/payment-processing/#{meeting.id}?session_id=cs_TEST")
 
     assert html =~ "Payment received"
+    assert html =~ ~s(data-testid="payment-paid-amount")
     refute html =~ "Booking confirmed"
+  end
+
+  test "the confirmation says what was paid, in the guest's locale", %{conn: conn, user: user} do
+    meeting = insert(:meeting, organizer_user_id: user.id, status: :confirmed)
+
+    insert(:booking_payment,
+      meeting: meeting,
+      host_user_id: user.id,
+      status: :paid,
+      paid_at: DateTime.utc_now(:second),
+      amount_cents: 4550,
+      currency: "eur",
+      stripe_checkout_session_id: "cs_TEST"
+    )
+
+    {:ok, view, _html} =
+      live(conn, ~p"/themes/quill/payment-processing/#{meeting.id}?session_id=cs_TEST")
+
+    assert has_element?(view, "h1", "Booking confirmed")
+    assert has_element?(view, "[data-testid='payment-paid-amount']", "Paid: €45.50")
+
+    {:ok, view, _html} =
+      live(conn, ~p"/themes/quill/payment-processing/#{meeting.id}?session_id=cs_TEST&locale=de")
+
+    # The amount is set off from the symbol by a non-breaking space.
+    assert has_element?(view, "[data-testid='payment-paid-amount']", "Bezahlt: 45,50\u00A0€")
   end
 
   test "renders the declined wording and mentions the refund for a declined gated booking", %{
@@ -206,7 +235,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     meeting =
       insert(:meeting,
         organizer_user_id: user.id,
-        status: "cancelled",
+        status: :cancelled,
         approval_resolved_at: now,
         approval_declined_at: now,
         decline_reason: "Can't make this time"
@@ -215,7 +244,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     insert(:booking_payment,
       meeting: meeting,
       host_user_id: user.id,
-      status: "refunded",
+      status: :refunded,
       paid_at: now,
       refunded_amount_cents: 5000,
       stripe_checkout_session_id: "cs_TEST"
@@ -239,14 +268,14 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     meeting =
       insert(:meeting,
         organizer_user_id: user.id,
-        status: "expired",
+        status: :expired,
         approval_resolved_at: now
       )
 
     insert(:booking_payment,
       meeting: meeting,
       host_user_id: user.id,
-      status: "refunded",
+      status: :refunded,
       paid_at: now,
       refunded_amount_cents: 5000,
       stripe_checkout_session_id: "cs_TEST"
@@ -268,7 +297,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     meeting =
       insert(:meeting,
         organizer_user_id: user.id,
-        status: "cancelled",
+        status: :cancelled,
         approval_resolved_at: now,
         approval_declined_at: now
       )
@@ -276,7 +305,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     insert(:booking_payment,
       meeting: meeting,
       host_user_id: user.id,
-      status: "paid",
+      status: :paid,
       paid_at: now,
       stripe_checkout_session_id: "cs_TEST"
     )
@@ -292,12 +321,12 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     conn: conn,
     user: user
   } do
-    meeting = insert(:meeting, organizer_user_id: user.id, status: "awaiting_payment")
+    meeting = insert(:meeting, organizer_user_id: user.id, status: :awaiting_payment)
 
     insert(:booking_payment,
       meeting: meeting,
       host_user_id: user.id,
-      status: "pending",
+      status: :pending,
       stripe_account_id: "acct_TEST",
       stripe_checkout_session_id: "cs_TEST"
     )
@@ -327,16 +356,65 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     refute html =~ "Confirming your payment"
   end
 
-  test "returning after a failed payment shows the failed outcome instead of spinning", %{
+  test "a failed payment through an invitation offers the way back with the invitation", %{
     conn: conn,
-    user: user
+    user: user,
+    profile: profile
   } do
-    meeting = insert(:meeting, organizer_user_id: user.id, status: "expired")
+    {:ok, _profile} = Profiles.change_username(profile, "payhost")
+    type = insert(:meeting_type, user: user, slug: "coaching", invitation_only: true)
+    {:ok, invitation} = Invitations.create(user.id, type, %{})
+
+    meeting =
+      insert(:meeting,
+        organizer_user_id: user.id,
+        meeting_type_id: type.id,
+        invitation_id: invitation.id,
+        status: :awaiting_payment
+      )
 
     insert(:booking_payment,
       meeting: meeting,
       host_user_id: user.id,
-      status: "failed",
+      status: :pending,
+      stripe_account_id: "acct_TEST",
+      stripe_checkout_session_id: "cs_TEST"
+    )
+
+    {:ok, view, _html} =
+      live(conn, ~p"/themes/quill/payment-processing/#{meeting.id}?session_id=cs_TEST")
+
+    # Mounted while the meeting still held the invitation; the failure frees
+    # it, and the page asks again where the guest can go back to.
+    assert :ok =
+             FailAndExpire.handle(
+               %{
+                 "id" => "evt_async_failed_#{System.unique_integer([:positive])}",
+                 "account" => "acct_TEST",
+                 "data" => %{
+                   "object" => %{"id" => "cs_TEST", "client_reference_id" => meeting.id}
+                 }
+               },
+               "checkout.session.async_payment_failed",
+               :async_payment_failed
+             )
+
+    html = render(view)
+    assert html =~ "Payment not completed"
+    token = URI.encode_www_form(invitation.token)
+    assert html =~ ~s(href="/payhost/coaching?invite=#{token}")
+  end
+
+  test "returning after a failed payment shows the failed outcome instead of spinning", %{
+    conn: conn,
+    user: user
+  } do
+    meeting = insert(:meeting, organizer_user_id: user.id, status: :expired)
+
+    insert(:booking_payment,
+      meeting: meeting,
+      host_user_id: user.id,
+      status: :failed,
       stripe_checkout_session_id: "cs_TEST"
     )
 
@@ -358,7 +436,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     meeting =
       insert(:meeting,
         organizer_user_id: user.id,
-        status: "cancelled",
+        status: :cancelled,
         cancelled_at: now,
         approval_requested_at: now
       )
@@ -366,7 +444,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     insert(:booking_payment,
       meeting: meeting,
       host_user_id: user.id,
-      status: "refunded",
+      status: :refunded,
       paid_at: now,
       refunded_amount_cents: 5000,
       stripe_checkout_session_id: "cs_TEST"
@@ -390,7 +468,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     meeting =
       insert(:meeting,
         organizer_user_id: user.id,
-        status: "cancelled",
+        status: :cancelled,
         first_announced_at: now,
         approval_resolved_at: now,
         approval_declined_at: now
@@ -399,7 +477,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     insert(:booking_payment,
       meeting: meeting,
       host_user_id: user.id,
-      status: "paid",
+      status: :paid,
       paid_at: now,
       stripe_checkout_session_id: "cs_TEST"
     )
@@ -420,7 +498,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     meeting =
       insert(:meeting,
         organizer_user_id: user.id,
-        status: "awaiting_approval",
+        status: :awaiting_approval,
         first_announced_at: now,
         approval_deadline_at: DateTime.add(now, 3600, :second)
       )
@@ -428,7 +506,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     insert(:booking_payment,
       meeting: meeting,
       host_user_id: user.id,
-      status: "paid",
+      status: :paid,
       paid_at: now,
       stripe_checkout_session_id: "cs_TEST"
     )
@@ -442,7 +520,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
   end
 
   test "rejects mismatched session_id", %{conn: conn, user: user} do
-    meeting = insert(:meeting, organizer_user_id: user.id, status: "awaiting_payment")
+    meeting = insert(:meeting, organizer_user_id: user.id, status: :awaiting_payment)
 
     insert(:booking_payment,
       meeting: meeting,
@@ -458,7 +536,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     {:ok, profile} = Profiles.get_profile_by_user_id(user.id)
     {:ok, _profile} = Profiles.update_booking_theme(profile, "2")
 
-    meeting = insert(:meeting, organizer_user_id: user.id, status: "awaiting_payment")
+    meeting = insert(:meeting, organizer_user_id: user.id, status: :awaiting_payment)
 
     insert(:booking_payment,
       meeting: meeting,
@@ -479,7 +557,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
   } do
     profile |> Changeset.change(booking_theme: "42") |> Repo.update!()
 
-    meeting = insert(:meeting, organizer_user_id: user.id, status: "awaiting_payment")
+    meeting = insert(:meeting, organizer_user_id: user.id, status: :awaiting_payment)
 
     insert(:booking_payment,
       meeting: meeting,
@@ -495,8 +573,11 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     assert html =~ "Confirming your payment"
   end
 
-  test "dead render does not load page data", %{conn: conn, user: user} do
-    meeting = insert(:meeting, organizer_user_id: user.id, status: "awaiting_payment")
+  # The dead render reads the meeting and its organiser for the page's
+  # language alone (`PaymentReturn.assign_dead_render_language/3`); the
+  # payment is the connected mount's, once the visitor is authorised.
+  test "dead render does not load the payment", %{conn: conn, user: user} do
+    meeting = insert(:meeting, organizer_user_id: user.id, status: :awaiting_payment)
 
     insert(:booking_payment,
       meeting: meeting,
@@ -507,7 +588,7 @@ defmodule TymeslotWeb.Themes.Shared.PaymentReturnLive.ProcessingTest do
     ref = make_ref()
     parent = self()
     handler_id = "quill-payment-processing-dead-render-#{inspect(ref)}"
-    data_sources = ~w(meetings booking_payments)
+    data_sources = ~w(booking_payments)
 
     :telemetry.attach(
       handler_id,

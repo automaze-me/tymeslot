@@ -1,7 +1,7 @@
 defmodule Tymeslot.Auth.AccountDeletionCascadeTest do
   @moduledoc """
   Enumerates every database-level association that a user owns and pins
-  the intended outcome of `Auth.delete_account/1` for each. The
+  the intended outcome of `AccountDeletion.delete_account/1` for each. The
   cascades are set in migrations (`on_delete: :delete_all` or
   `:nilify_all`), so any reversal — an accidental `:restrict`, a new
   table wired in without an FK cascade, a `nilify_all` silently
@@ -27,7 +27,7 @@ defmodule Tymeslot.Auth.AccountDeletionCascadeTest do
   @moduletag :auth
 
   alias Tymeslot.Announcements.UserSeenAnnouncementSchema
-  alias Tymeslot.Auth
+  alias Tymeslot.Auth.AccountDeletion
   alias Tymeslot.Auth.UserSchema
   alias Tymeslot.Auth.UserSessionSchema
   alias Tymeslot.Availability.AvailabilityBreakSchema
@@ -40,6 +40,8 @@ defmodule Tymeslot.Auth.AccountDeletionCascadeTest do
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventSchema
   alias Tymeslot.Integrations.HealthCheck.IntegrationHealthStateSchema
   alias Tymeslot.Integrations.Video.VideoIntegrationSchema
+  alias Tymeslot.Invitations
+  alias Tymeslot.Invitations.InvitationSchema
   alias Tymeslot.MeetingPayments.BookingPaymentSchema
   alias Tymeslot.MeetingPayments.ConnectAccountSchema
   alias Tymeslot.Meetings.MeetingSchema
@@ -85,7 +87,7 @@ defmodule Tymeslot.Auth.AccountDeletionCascadeTest do
           meeting_type_name: "Consult"
         )
 
-      connect_account = insert(:connect_account, user: user, status: "active")
+      connect_account = insert(:connect_account, user: user, status: :active)
 
       # Transitive cascade via webhook_id -> delete_all
       webhook_delivery = insert(:webhook_delivery, webhook: webhook)
@@ -126,10 +128,10 @@ defmodule Tymeslot.Auth.AccountDeletionCascadeTest do
       {:ok, health_state} =
         %IntegrationHealthStateSchema{}
         |> IntegrationHealthStateSchema.changeset(%{
-          integration_type: "calendar",
+          integration_type: :calendar,
           integration_id: calendar_integration.id,
           user_id: user.id,
-          status: "healthy",
+          status: :healthy,
           backoff_ms: 1_800_000
         })
         |> Repo.insert()
@@ -171,7 +173,7 @@ defmodule Tymeslot.Auth.AccountDeletionCascadeTest do
       assert Repo.get(TelegramDeliverySchema, telegram_delivery.id)
       assert Repo.get(AvailabilityBreakSchema, availability_break.id)
 
-      assert {:ok, _deleted} = Auth.delete_account(user)
+      assert {:ok, _deleted} = AccountDeletion.delete_account(user)
 
       # User row gone.
       refute Repo.get(UserSchema, user.id)
@@ -241,7 +243,7 @@ defmodule Tymeslot.Auth.AccountDeletionCascadeTest do
       assert retained_connect, "connect_account: expected retention (soft-delete only)"
       assert retained_connect.user_id == nil, "connect_account.user_id should be nilified"
       assert retained_connect.deleted_at != nil, "connect_account.deleted_at must be set"
-      assert retained_connect.status == "deleted"
+      assert retained_connect.status == :deleted
       refute retained_connect.charges_enabled
 
       refute Repo.get(MeetingSchema, meeting.id),
@@ -315,6 +317,32 @@ defmodule Tymeslot.Auth.AccountDeletionCascadeTest do
       assert survived.user_id == nil, "user_id must be nilified by the FK, not the row deleted"
     end
 
+    test "deletes an invitation-only type's invitations with the meeting booked through one" do
+      # Pins the cascade for invitation links. Deleted:
+      # meeting_type_invitations -> users and -> meeting_types are both
+      # :delete_all, and the meeting booked through the invitation goes with
+      # its organiser. Deleting only the meeting type takes another path,
+      # whose regression test (the meeting is kept, its links nilified) is in
+      # test/tymeslot/invitations_test.exs.
+      user = insert(:user)
+      type = insert(:meeting_type, user: user, invitation_only: true)
+      {:ok, invitation} = Invitations.create(user.id, type, %{email: "ada@example.com"})
+
+      meeting =
+        insert(:meeting,
+          organizer_user: user,
+          meeting_type_id: type.id,
+          invitation_id: invitation.id,
+          status: :completed
+        )
+
+      assert {:ok, _deleted} = AccountDeletion.delete_account(user)
+
+      assert Repo.aggregate(where(InvitationSchema, user_id: ^user.id), :count) == 0
+      refute Repo.get(MeetingSchema, meeting.id)
+      refute Repo.get(MeetingTypeSchema, type.id)
+    end
+
     test "does not touch rows belonging to another user" do
       # Co-tenant isolation: deleting user A must only cascade to
       # associations that point at user A. A concurrent user B's
@@ -327,7 +355,7 @@ defmodule Tymeslot.Auth.AccountDeletionCascadeTest do
       calendar_b = insert(:calendar_integration, user: user_b)
       theme_b = insert(:theme_customization, profile: profile_b)
 
-      assert {:ok, _deleted} = Auth.delete_account(user_a)
+      assert {:ok, _deleted} = AccountDeletion.delete_account(user_a)
 
       assert Repo.get(UserSchema, user_b.id)
       assert Repo.get(MeetingSchema, meeting_b.id)

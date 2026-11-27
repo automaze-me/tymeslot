@@ -13,7 +13,7 @@ defmodule Tymeslot.Notifications.Email.GroupMeetingEmails do
   already went out. Instead, the meeting-level job here is a dispatcher: it
   enqueues one independently-retryable per-seat job per participant (unique
   per seat and per logical email, see
-  `Tymeslot.Emails.EmailScheduler.MeetingScheduler.schedule_seat_email/5`)
+  `Tymeslot.Emails.EmailScheduler.SeatScheduler.schedule_seat_email/5`)
   plus sends the single organiser email inline, and returns `:ok`. A failed
   organiser send retries the whole dispatch, which is safe because
   re-enqueuing an already-unique per-seat job is a no-op.
@@ -37,10 +37,17 @@ defmodule Tymeslot.Notifications.Email.GroupMeetingEmails do
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Infrastructure.Tasks
   alias Tymeslot.Meetings
+  alias Tymeslot.Meetings.Cancellation
+  alias Tymeslot.Meetings.GuestQueries
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Meetings.Recipient
   alias Tymeslot.Notifications.Email.DeliveryOutcome
+  alias Tymeslot.Notifications.Email.RescheduleRequestEmails
   alias Tymeslot.Notifications.Email.SeatJobs
+  alias Tymeslot.Notifications.GuestNotifications
+  alias Tymeslot.Notifications.Relevance
+  alias Tymeslot.Utils.DateTimeUtils
+  alias Tymeslot.Workers.DeliveryClaims
 
   # Bounds how many per-seat `Oban.insert/1` calls `dispatch_seat_jobs/2` runs
   # concurrently. Sequential inserts for a meeting near `max_participants` (in
@@ -126,7 +133,8 @@ defmodule Tymeslot.Notifications.Email.GroupMeetingEmails do
   @doc """
   One live participant's reschedule request. Dispatched by
   `send_group_reschedule_requests/2` so a failure sending to one participant
-  cannot block or discard the rest.
+  cannot block or discard the rest, and sent only while the request can
+  still be answered (`RescheduleRequestEmails.check_answerable/1`).
   """
   @spec handle_seat_reschedule_request(%{String.t() => term()}) ::
           :ok | {:error, term()} | {:discard, String.t()}
@@ -139,7 +147,32 @@ defmodule Tymeslot.Notifications.Email.GroupMeetingEmails do
       participant_id,
       "seat reschedule request",
       {:not_cancelled, :live},
-      &send_seat_reschedule_request/2
+      fn meeting, participant ->
+        with :ok <- RescheduleRequestEmails.check_answerable(meeting),
+             do: send_seat_reschedule_request(meeting, participant)
+      end
+    )
+  end
+
+  @doc """
+  One live participant's notice that the host moved their planned session
+  (`Tymeslot.Meetings.SessionMove`): the reschedule email with an updated
+  entry for their seat's calendar event, and the same for each of their
+  guests. `"from"` is the previous start, which the email names. Sent only
+  while the session still holds and the seat is still theirs.
+  """
+  @spec handle_seat_session_moved(%{String.t() => term()}, DeliveryClaims.job_id()) ::
+          :ok | {:error, term()} | {:discard, String.t()}
+  def handle_seat_session_moved(
+        %{"meeting_id" => meeting_id, "participant_id" => participant_id, "from" => from},
+        job_id
+      ) do
+    SeatJobs.with_seat(
+      meeting_id,
+      participant_id,
+      "seat session moved email",
+      {:live_slot, :live},
+      &send_session_moved(&1, &2, from, job_id)
     )
   end
 
@@ -147,10 +180,19 @@ defmodule Tymeslot.Notifications.Email.GroupMeetingEmails do
   Dispatches one cancellation job per live participant plus one organiser
   email sent inline (there is only ever one organiser, so a job buys it no
   independent retry benefit).
+
+  `seat_refund` is what the host's cancellation did with the money of the
+  seats that were paid for (`Tymeslot.Meetings.Cancellation.seat_refund/0`,
+  fixed when it settled them), or `nil` when no seat was paid: the
+  organiser's copy says so, and only the organiser's. A participant is never
+  told of a refund, which the host may yet decline.
   """
-  @spec send_group_cancellation_emails(MeetingSchema.t(), [Recipient.t()]) ::
-          :ok | {:error, term()}
-  def send_group_cancellation_emails(meeting, participants) do
+  @spec send_group_cancellation_emails(
+          MeetingSchema.t(),
+          [Recipient.t()],
+          Cancellation.seat_refund() | nil
+        ) :: :ok | {:error, term()}
+  def send_group_cancellation_emails(meeting, participants, seat_refund) do
     with :ok <-
            dispatch_seat_jobs(participants, fn recipient ->
              EmailScheduler.schedule_seat_meeting_cancellation_email(
@@ -159,7 +201,9 @@ defmodule Tymeslot.Notifications.Email.GroupMeetingEmails do
              )
            end) do
       organizer_details =
-        AppointmentBuilder.for_organizer_of_group(meeting, length(participants))
+        meeting
+        |> AppointmentBuilder.for_organizer_of_group(length(participants))
+        |> Map.put(:seat_money, seat_refund)
 
       meeting.organizer_email
       |> Config.email_service_module().send_cancellation_email_to_organizer(organizer_details)
@@ -169,10 +213,14 @@ defmodule Tymeslot.Notifications.Email.GroupMeetingEmails do
 
   @doc """
   Dispatches one reminder job per live participant plus one organiser
-  reminder sent inline.
+  reminder sent inline. A session the host planned that nobody has signed
+  up for has no one to remind, so it sends nothing: the host heard about it
+  when registration closed.
   """
   @spec send_group_reminder_emails(MeetingSchema.t(), [Recipient.t()], pos_integer(), String.t()) ::
           :ok | {:error, term()}
+  def send_group_reminder_emails(%MeetingSchema{planned: true}, [], _value, _unit), do: :ok
+
   def send_group_reminder_emails(meeting, participants, reminder_value, reminder_unit) do
     with :ok <-
            dispatch_seat_jobs(participants, fn recipient ->
@@ -180,7 +228,8 @@ defmodule Tymeslot.Notifications.Email.GroupMeetingEmails do
                meeting.id,
                recipient.participant_id,
                reminder_value,
-               reminder_unit
+               reminder_unit,
+               Relevance.meeting_start(meeting)
              )
            end) do
       reminder = %{value: reminder_value, unit: reminder_unit}
@@ -250,6 +299,59 @@ defmodule Tymeslot.Notifications.Email.GroupMeetingEmails do
     |> Meetings.meeting_as_seen_by(Recipient.from_participant(participant))
     |> Config.email_service_module().send_reschedule_request()
     |> SeatJobs.send_result("reschedule request", seat_metadata(meeting, participant))
+  end
+
+  defp send_session_moved(meeting, participant, from, job_id) do
+    {:ok, previous, _offset} = DateTime.from_iso8601(from)
+
+    # Moves that fold into one pending notice can end where they began, and
+    # then there is nothing to tell.
+    if DateTime.compare(previous, meeting.start_time) == :eq,
+      do: :ok,
+      else: send_session_moved(meeting, participant, previous, from, job_id)
+  end
+
+  defp send_session_moved(meeting, participant, previous, from, job_id) do
+    recipient = Recipient.from_participant(participant)
+    details = AppointmentBuilder.from_meeting(meeting, recipient, nil)
+
+    details =
+      Map.merge(details, %{
+        original_start_time: previous,
+        original_start_time_attendee_tz:
+          DateTimeUtils.convert_to_timezone(previous, details.attendee_timezone)
+      })
+
+    email_service = Config.email_service_module()
+    metadata = seat_metadata(meeting, participant)
+
+    # Claims name the time announced as well: a later move that folds into
+    # this job after a copy went out (a partial send awaiting its retry) is
+    # news that copy did not carry, so the retry sends it.
+    claim = "session_moved:#{from}>#{DateTime.to_iso8601(meeting.start_time)}"
+
+    attendee =
+      job_id
+      |> DeliveryClaims.once("#{claim}:participant", fn ->
+        email_service.send_reschedule_email_to_attendee(recipient.email, details)
+      end)
+      |> SeatJobs.send_result("session moved", metadata)
+
+    guest_results =
+      for guest <- GuestQueries.list_notified_for_participant(participant.id) do
+        DeliveryClaims.once(job_id, "#{claim}:guest:#{guest.id}", fn ->
+          email_service.send_guest_reschedule(
+            guest.email,
+            GuestNotifications.guest_details(details, guest)
+          )
+        end)
+      end
+
+    guests = DeliveryOutcome.from_results("session moved guest", metadata, guest_results)
+
+    # Every copy is claimed as it goes out, so a retry writes only to whoever
+    # was missed, and a guest's failed copy retries like the participant's.
+    DeliveryOutcome.combine("session moved", metadata, [attendee, guests])
   end
 
   defp seat_metadata(meeting, participant),

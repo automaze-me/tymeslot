@@ -67,21 +67,39 @@ defmodule TymeslotWeb.DashboardRoutesTest do
     end
   end
 
+  # The booking pages screen was the Theme screen; bookmarks and sent emails
+  # still carry its old addresses.
+  describe "the Theme screen's old addresses" do
+    setup %{conn: conn} do
+      {:ok, setup_authenticated_user(conn)}
+    end
+
+    test "forward to the booking pages screen, keeping the selected page", %{conn: conn} do
+      assert conn |> get("/dashboard/theme") |> redirected_to() == "/dashboard/pages"
+
+      assert conn |> get("/dashboard/theme?page=7") |> redirected_to() ==
+               "/dashboard/pages?page=7"
+
+      assert conn |> get("/dashboard/theme/customize/2?page=7") |> redirected_to() ==
+               "/dashboard/pages/customize/2?page=7"
+    end
+  end
+
   describe "dashboard pages" do
     setup %{conn: conn} do
       {:ok, setup_authenticated_user(conn)}
     end
 
     @routes [
-      {"/dashboard", "calendar-grid"},
+      {"/dashboard", "calendar-surface"},
       {"/dashboard/overview", "Welcome back"},
       {"/dashboard/settings", "Basic Information"},
       {"/dashboard/availability", "Availability"},
       {"/dashboard/meeting-settings", "Meeting Types"},
       {"/dashboard/locations", "Locations"},
-      {"/dashboard/calendar", "calendar-grid"},
+      {"/dashboard/calendar", "calendar-surface"},
       {"/dashboard/integrations", "Integrations"},
-      {"/dashboard/theme", "Booking Page Text"},
+      {"/dashboard/pages", "Booking Page Text"},
       {"/dashboard/meetings", "Meetings"},
       {"/dashboard/automation", "Automation"},
       {"/dashboard/polls", "Polls"}
@@ -105,8 +123,8 @@ defmodule TymeslotWeb.DashboardRoutesTest do
       {"/dashboard/locations", "Locations"},
       {"/dashboard/availability", "Availability"},
       {"/dashboard/polls", "Polls"},
-      {"/dashboard/theme", "Theme"},
-      {"/dashboard/theme/customize/1", "Theme"},
+      {"/dashboard/pages", "Booking pages"},
+      {"/dashboard/pages/customize/1", "Booking pages"},
       {"/dashboard/integrations", "Integrations"},
       {"/dashboard/integrations?tab=video", "Integrations"},
       {"/dashboard/embed", "Embed & Share"},
@@ -183,13 +201,13 @@ defmodule TymeslotWeb.DashboardRoutesTest do
     end
 
     test "theme customization can be opened and browsed", %{conn: conn} do
-      {:ok, view, _html} = live(conn, "/dashboard/theme")
+      {:ok, view, _html} = live(conn, "/dashboard/pages")
 
       view
       |> element("button[phx-click='show_customization'][phx-value-theme='1']")
       |> render_click()
 
-      assert render(view) =~ "Customise Style"
+      assert render(view) =~ "Customise Quill"
       assert has_element?(view, "#theme-customization-uploads")
 
       view
@@ -348,7 +366,7 @@ defmodule TymeslotWeb.DashboardRoutesTest do
     test "the mode tab bar is gone", %{conn: conn} do
       {:ok, _view, html} = live(conn, ~p"/dashboard")
       refute html =~ "mode-tab-bar"
-      refute html =~ "calendar-rail"
+      refute html =~ ~s(data-testid="calendar-rail")
     end
   end
 
@@ -538,7 +556,7 @@ defmodule TymeslotWeb.DashboardRoutesTest do
       send(view.pid, {:completely_unknown_message, "some data"})
 
       # Should not crash, should still render the dashboard
-      assert render(view) =~ "calendar-grid"
+      assert render(view) =~ "calendar-surface"
     end
   end
 

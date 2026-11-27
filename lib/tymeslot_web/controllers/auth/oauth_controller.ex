@@ -16,6 +16,7 @@ defmodule TymeslotWeb.OAuthController do
   alias TymeslotWeb.AuthControllerHelpers
   alias TymeslotWeb.EmailLinkConfirmHTML
   alias TymeslotWeb.Helpers.ClientIP
+  alias TymeslotWeb.OAuthController.InvitationResponse
   alias TymeslotWeb.OAuthFlow
   alias TymeslotWeb.Plugs.ReturnTo
 
@@ -38,7 +39,10 @@ defmodule TymeslotWeb.OAuthController do
 
   def request(conn, _params) do
     conn
-    |> put_flash(:error, dgettext("auth", "OAuth authentication failed - missing provider."))
+    |> put_flash(
+      :error,
+      dgettext("auth_oauth", "OAuth authentication failed - missing provider.")
+    )
     |> redirect(to: ~p"/auth/login")
   end
 
@@ -53,7 +57,11 @@ defmodule TymeslotWeb.OAuthController do
   defp social_auth_enabled?(provider), do: Providers.enabled?(provider)
 
   defp do_provider_auth(conn, provider) do
-    {updated_conn, authorize_url} = OAuthFlow.authorize(conn, provider)
+    {updated_conn, authorize_url} =
+      conn
+      |> OAuthFlow.forget_invitation()
+      |> OAuthFlow.authorize(provider)
+
     redirect(updated_conn, external: authorize_url)
   end
 
@@ -61,7 +69,7 @@ defmodule TymeslotWeb.OAuthController do
     conn
     |> put_flash(
       :error,
-      dgettext("auth", "Unsupported OAuth provider: %{provider}", provider: provider)
+      dgettext("auth_oauth", "Unsupported OAuth provider: %{provider}", provider: provider)
     )
     |> redirect(to: redirect_path)
   end
@@ -80,23 +88,24 @@ defmodule TymeslotWeb.OAuthController do
   end
 
   defp rate_limited_reply(:initiation, _conn) do
-    {dgettext("auth", "Too many OAuth attempts. Please try again later."), ~p"/auth/login"}
+    {dgettext("auth_oauth", "Too many OAuth attempts. Please try again later."), ~p"/auth/login"}
   end
 
   defp rate_limited_reply(:callback, conn) do
-    {dgettext("auth", "Too many authentication attempts. Please try again later."),
+    {dgettext("auth_oauth", "Too many authentication attempts. Please try again later."),
      get_login_path(conn)}
   end
 
   defp rate_limited_reply(:completion, _conn) do
-    {dgettext("auth", "Too many registration attempts. Please try again later."), ~p"/auth/login"}
+    {dgettext("auth_oauth", "Too many registration attempts. Please try again later."),
+     ~p"/auth/login"}
   end
 
   defp disabled_redirect(conn, provider_atom) do
     conn
     |> put_flash(
       :error,
-      dgettext("auth", "%{provider} authentication is not available",
+      dgettext("auth_oauth", "%{provider} authentication is not available",
         provider: provider_name(provider_atom)
       )
     )
@@ -133,7 +142,7 @@ defmodule TymeslotWeb.OAuthController do
         |> put_flash(
           :error,
           dgettext(
-            "auth",
+            "auth_oauth",
             "%{provider} authentication failed - missing authorisation code or security token.",
             provider: provider_name(provider_atom)
           )
@@ -147,7 +156,10 @@ defmodule TymeslotWeb.OAuthController do
 
   def callback(conn, _params) do
     conn
-    |> put_flash(:error, dgettext("auth", "OAuth authentication failed - missing provider."))
+    |> put_flash(
+      :error,
+      dgettext("auth_oauth", "OAuth authentication failed - missing provider.")
+    )
     |> redirect(to: get_login_path(conn))
   end
 
@@ -161,16 +173,22 @@ defmodule TymeslotWeb.OAuthController do
 
   # Private helper functions
 
+  # A flow started from an invitation page accepts that invitation; every
+  # other flow signs in or registers.
   defp handle_provider_callback(conn, provider, code, state) do
-    paths = get_redirect_paths(conn)
+    params = %{code: code, state: state, provider: provider}
 
-    conn
-    |> OAuthFlow.handle_oauth_callback(%{
-      code: code,
-      state: state,
-      provider: provider
-    })
-    |> respond_to_oauth_result(paths)
+    case OAuthFlow.pop_invitation(conn) do
+      {nil, conn} ->
+        conn
+        |> OAuthFlow.handle_oauth_callback(params)
+        |> respond_to_oauth_result(get_redirect_paths(conn))
+
+      {token, conn} ->
+        conn
+        |> OAuthFlow.handle_invitation_callback(params, token)
+        |> InvitationResponse.respond(token)
+    end
   end
 
   defp process_oauth_completion(conn, params) do
@@ -208,14 +226,14 @@ defmodule TymeslotWeb.OAuthController do
       case delivery do
         :sent ->
           dgettext(
-            "auth",
+            "auth_oauth",
             "Check your email: we've sent a link to finish signing up with %{provider}.",
             provider: provider_name(provider)
           )
 
         :rate_limited ->
           dgettext(
-            "auth",
+            "auth_oauth",
             "We couldn't send the link to finish signing up just now. Please try again later."
           )
       end
@@ -238,13 +256,13 @@ defmodule TymeslotWeb.OAuthController do
     |> render(:confirm,
       action: ~p"/auth/oauth/confirm/#{token}",
       icon: "hero-envelope",
-      title: dgettext("auth", "Finish signing up"),
+      title: dgettext("auth_oauth", "Finish signing up"),
       body:
         dgettext(
-          "auth",
+          "auth_oauth",
           "Press the button below to confirm your email address and create your account."
         ),
-      button: dgettext("auth", "Create my account")
+      button: dgettext("auth_oauth", "Create my account")
     )
   end
 
@@ -265,7 +283,7 @@ defmodule TymeslotWeb.OAuthController do
           conn
           |> put_flash(
             :error,
-            dgettext("auth", "This link is no longer valid. Please sign in to continue.")
+            dgettext("auth_oauth", "This link is no longer valid. Please sign in to continue.")
           )
           |> redirect(to: ~p"/auth/login")
       end
@@ -282,13 +300,13 @@ defmodule TymeslotWeb.OAuthController do
 
   defp respond_to_completion({:error, :session_failed, _provider, conn}) do
     conn
-    |> put_flash(:error, dgettext("auth", "Failed to create session. Please try again."))
+    |> put_flash(:error, dgettext("auth_oauth", "Failed to create session. Please try again."))
     |> redirect(to: ~p"/auth/login")
   end
 
-  # Only an account created with an unproved email awaits verification, and
-  # neither completion path creates one any more; one made before that change
-  # is answered as a provider sign-in to it would be.
+  # Only an account created with an unproved email awaits verification. Neither
+  # completion path creates one, but an existing one is answered as a provider
+  # sign-in to it would be.
   defp respond_to_completion({:verification_required, _conn, _provider, _delivery} = result),
     do: respond_to_oauth_result(result, success_path: ~p"/dashboard", login_path: ~p"/auth/login")
 
@@ -306,7 +324,7 @@ defmodule TymeslotWeb.OAuthController do
     conn
     |> put_flash(
       :error,
-      dgettext("auth", "Missing OAuth provider information. Please try again.")
+      dgettext("auth_oauth", "Missing OAuth provider information. Please try again.")
     )
     |> redirect(to: ~p"/auth/login")
   end
@@ -316,7 +334,7 @@ defmodule TymeslotWeb.OAuthController do
 
     conn
     |> delete_session(:pending_oauth_registration)
-    |> put_flash(:error, dgettext("auth", "Unsupported OAuth provider."))
+    |> put_flash(:error, dgettext("auth_oauth", "Unsupported OAuth provider."))
     |> redirect(to: ~p"/auth/login")
   end
 
@@ -335,7 +353,7 @@ defmodule TymeslotWeb.OAuthController do
     |> delete_session(:pending_oauth_registration)
     |> put_flash(
       :error,
-      dgettext("auth", "Your sign-up session has expired. Please sign in again.")
+      dgettext("auth_oauth", "Your sign-up session has expired. Please sign in again.")
     )
     |> redirect(to: ~p"/auth/login")
   end
@@ -387,12 +405,30 @@ defmodule TymeslotWeb.OAuthController do
 
     conn
     |> put_flash(:error, AuthControllerHelpers.format_oauth_error_for_flash(error))
+    |> put_flash(:completion_draft, completion_draft(conn.params))
     |> redirect(to: ~p"/auth/complete-registration?#{query_params}")
+  end
+
+  # What the visitor filled in, kept across the redirect back to the form.
+  # Capped because the flash travels in the session cookie.
+  defp completion_draft(params) do
+    %{
+      "email" => draft_value(params, "auth", "email"),
+      "full_name" => draft_value(params, "profile", "full_name"),
+      "terms" => draft_value(params, "auth", "terms_accepted") != ""
+    }
+  end
+
+  defp draft_value(params, section, field) do
+    case params do
+      %{^section => %{^field => value}} when is_binary(value) -> String.slice(value, 0, 254)
+      _missing_or_malformed -> ""
+    end
   end
 
   @spec get_welcome_message(provider()) :: String.t()
   defp get_welcome_message(provider) do
-    dgettext("auth", "Welcome! You've successfully signed up with %{provider}.",
+    dgettext("auth_oauth", "Welcome! You've successfully signed up with %{provider}.",
       provider: provider_name(provider)
     )
   end
@@ -409,7 +445,7 @@ defmodule TymeslotWeb.OAuthController do
     authed_conn
     |> put_flash(
       :info,
-      dgettext("auth", "Successfully signed in with %{provider}.",
+      dgettext("auth_oauth", "Successfully signed in with %{provider}.",
         provider: provider_name(provider)
       )
     )
@@ -422,17 +458,18 @@ defmodule TymeslotWeb.OAuthController do
         :sent ->
           {:info,
            dgettext(
-             "auth",
+             "auth_oauth",
              "Please verify your email address before signing in. We've sent you a new verification link."
            )}
 
         :rate_limited ->
-          {:error, dgettext("auth", "Too many verification attempts. Please try again later.")}
+          {:error,
+           dgettext("auth_oauth", "Too many verification attempts. Please try again later.")}
 
         :failed ->
           {:error,
            dgettext(
-             "auth",
+             "auth_oauth",
              "Please verify your email address before signing in. We could not send a new verification link; please try again later."
            )}
       end
@@ -450,7 +487,7 @@ defmodule TymeslotWeb.OAuthController do
 
   defp respond_to_oauth_result({:error, :invalid_state, flow_conn}, paths) do
     flow_conn
-    |> put_flash(:error, dgettext("auth", "Security validation failed. Please try again."))
+    |> put_flash(:error, dgettext("auth_oauth", "Security validation failed. Please try again."))
     |> redirect(to: paths[:login_path])
   end
 
@@ -458,7 +495,7 @@ defmodule TymeslotWeb.OAuthController do
     flow_conn
     |> put_flash(
       :error,
-      dgettext("auth", "Failed to authenticate with %{provider}.",
+      dgettext("auth_oauth", "Failed to authenticate with %{provider}.",
         provider: provider_name(provider)
       )
     )
@@ -469,7 +506,7 @@ defmodule TymeslotWeb.OAuthController do
     flow_conn
     |> put_flash(
       :error,
-      dgettext("auth", "An error occurred during %{provider} authentication.",
+      dgettext("auth_oauth", "An error occurred during %{provider} authentication.",
         provider: provider_name(provider)
       )
     )
@@ -481,7 +518,7 @@ defmodule TymeslotWeb.OAuthController do
     |> put_flash(
       :error,
       dgettext(
-        "auth",
+        "auth_oauth",
         "%{provider} authentication succeeded but session creation failed.",
         provider: provider_name(provider)
       )
@@ -501,6 +538,20 @@ defmodule TymeslotWeb.OAuthController do
       :email_already_taken,
       paths[:login_path]
     )
+  end
+
+  # The invitee is signing in before accepting: the invitation link is where
+  # they choose how they will sign in.
+  defp respond_to_oauth_result({:error, :invitation_pending, _provider, flow_conn}, paths) do
+    flow_conn
+    |> put_flash(
+      :info,
+      dgettext(
+        "auth_invitation",
+        "You have been invited to Tymeslot with this email address. Open the invitation link we emailed you to choose how you will sign in. If the link has expired, ask your administrator to send a new one."
+      )
+    )
+    |> redirect(to: paths[:login_path])
   end
 
   @spec provider_name(provider() | String.t()) :: String.t()

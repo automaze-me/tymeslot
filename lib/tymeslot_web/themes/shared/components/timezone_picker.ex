@@ -53,6 +53,7 @@ defmodule TymeslotWeb.Themes.Shared.Components.TimezonePicker do
         </:trigger>
         <:panel>
           <div class="tz-picker__search-wrapper">
+            <%!-- raw-input: search box of the timezone picker panel, styled per theme by .tz-picker__search, which <.input> would move to the wrapper --%>
             <input
               id={"#{@id}-search"}
               type="text"
@@ -77,7 +78,11 @@ defmodule TymeslotWeb.Themes.Shared.Components.TimezonePicker do
               phx-target={@target}
             >
               <div class="tz-picker__option-content">
-                <.timezone_flag timezone={value} class="tz-picker__option-flag" fallback_icon="🌐" />
+                <.timezone_flag
+                  timezone={value}
+                  class="tz-picker__option-flag"
+                  fallback_icon="hero-globe-alt"
+                />
                 <div class="tz-picker__option-text">
                   <div class="tz-picker__option-label">{label}</div>
                   <div class="tz-picker__option-offset">{offset}</div>

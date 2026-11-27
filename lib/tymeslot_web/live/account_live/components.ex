@@ -9,6 +9,7 @@ defmodule TymeslotWeb.AccountLive.Components do
   import TymeslotWeb.AccountLive.Forms
   import TymeslotWeb.Components.CoreComponents.Buttons
   import TymeslotWeb.Components.CoreComponents.Icons
+  import TymeslotWeb.Components.CoreComponents.Tooltip
   import TymeslotWeb.Components.FlagHelpers
   alias TymeslotWeb.AccountLive.Helpers
   alias TymeslotWeb.Helpers.TimeAgo
@@ -22,14 +23,7 @@ defmodule TymeslotWeb.AccountLive.Components do
     ~H"""
     <div class="flex items-center mb-8">
       <div class="text-tymeslot-600 mr-3">
-        <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            stroke-width="2"
-            d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.031 9-11.622 0-1.042-.133-2.052-.382-3.016z"
-          />
-        </svg>
+        <.icon name="hero-shield-check" class="w-8 h-8" />
       </div>
       <h1 class="text-3xl font-bold text-tymeslot-800">{dgettext("account", "Account Security")}</h1>
     </div>
@@ -156,22 +150,28 @@ defmodule TymeslotWeb.AccountLive.Components do
         role="group"
         aria-label={dgettext("account", "Interface language")}
       >
-        <button
-          type="button"
-          phx-click="change_language"
-          phx-value-locale=""
-          aria-pressed={is_nil(@current_user.locale)}
-          title={
+        <.tooltip
+          :let={tip}
+          id="language-automatic-tip"
+          text={
             dgettext("account", "Follow your browser's language setting instead of a fixed choice.")
           }
-          class={[
-            "btn-tag-selector btn-tag-selector-primary inline-flex items-center gap-2",
-            is_nil(@current_user.locale) && "btn-tag-selector-primary--active"
-          ]}
         >
-          <.icon name="hero-globe-alt" class="w-4 h-4" />
-          {dgettext("account", "Automatic")}
-        </button>
+          <button
+            type="button"
+            phx-click="change_language"
+            phx-value-locale=""
+            aria-pressed={is_nil(@current_user.locale)}
+            aria-describedby={tip}
+            class={[
+              "btn-tag-selector btn-tag-selector-primary inline-flex items-center gap-2",
+              is_nil(@current_user.locale) && "btn-tag-selector-primary--active"
+            ]}
+          >
+            <.icon name="hero-globe-alt" class="w-4 h-4" />
+            {dgettext("account", "Automatic")}
+          </button>
+        </.tooltip>
         <button
           :for={locale <- @supported_locales}
           type="button"
@@ -251,28 +251,19 @@ defmodule TymeslotWeb.AccountLive.Components do
   @spec card_toggle_button(map) :: Phoenix.LiveView.Rendered.t()
   def card_toggle_button(assigns) do
     ~H"""
-    <div class="relative group shrink-0">
-      <.action_button phx-click={@toggle_event} size={:sm} disabled={@is_social}>
+    <div class="shrink-0">
+      <.action_button
+        id={"#{@toggle_event}-button"}
+        phx-click={@toggle_event}
+        size={:sm}
+        disabled={@is_social}
+        tooltip={
+          @is_social &&
+            dgettext("account", "Managed by %{provider}", provider: String.capitalize(@provider))
+        }
+      >
         {@button_text}
       </.action_button>
-      <%= if @is_social do %>
-        <.social_tooltip provider={@provider} />
-      <% end %>
-    </div>
-    """
-  end
-
-  attr :provider, :string, required: true
-
-  @spec social_tooltip(map) :: Phoenix.LiveView.Rendered.t()
-  defp social_tooltip(assigns) do
-    ~H"""
-    <div class="absolute bottom-full right-0 mb-2 hidden group-hover:block z-10">
-      <div class="bg-tymeslot-900 text-white text-xs rounded-lg py-2 px-3 whitespace-nowrap">
-        {dgettext("account", "Managed by %{provider}", provider: String.capitalize(@provider))}
-        <div class="absolute top-full right-4 w-0 h-0 border-l-[6px] border-l-transparent border-t-[6px] border-t-tymeslot-900 border-r-[6px] border-r-transparent">
-        </div>
-      </div>
     </div>
     """
   end
@@ -286,13 +277,7 @@ defmodule TymeslotWeb.AccountLive.Components do
     <div class="bg-amber-50 border border-amber-200 rounded-lg p-4 mb-4">
       <div class="flex items-start">
         <div class="shrink-0">
-          <svg class="h-5 w-5 text-amber-400" fill="currentColor" viewBox="0 0 20 20">
-            <path
-              fill-rule="evenodd"
-              d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z"
-              clip-rule="evenodd"
-            />
-          </svg>
+          <.icon name="hero-exclamation-triangle-mini" class="h-5 w-5 text-amber-400" />
         </div>
         <div class="ml-3 flex-1 min-w-0">
           <h3 class="text-sm font-medium text-amber-800">

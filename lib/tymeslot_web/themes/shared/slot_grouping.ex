@@ -3,12 +3,12 @@ defmodule TymeslotWeb.Themes.Shared.SlotGrouping do
   Decides how a day's slots are presented, and groups them accordingly.
 
   A meeting type may offer starts on a grid finer than its own duration, which
-  turns a working day into around a hundred slots. Both themes already group
-  slots into parts of the day; at that density the grouping stops helping, so
+  turns a working day into around a hundred slots. Every theme's slot list
+  already groups slots into parts of the day; at that density the grouping stops helping, so
   the slots are nested one level deeper, under the hour they fall in, and the
   booker opens one hour at a time.
 
-  The decision is made here rather than in either theme so the two cannot
+  The decision is made here rather than in any one theme so no two can
   disagree, and so a theme renders whichever shape it is handed without
   knowing why.
   """
@@ -43,7 +43,16 @@ defmodule TymeslotWeb.Themes.Shared.SlotGrouping do
   # A fixed interval bound rather than a slot count, because the count varies
   # with how booked up a day is: the same page would then render differently
   # from one day to the next. Slots per hour is `60 / interval`, so this rule
-  # is a property of the meeting type alone and the organiser can predict it.
+  # is a property of the meeting type and the length being booked, and the
+  # organiser can predict it.
+  #
+  # On a type that offers several lengths the picker may therefore change
+  # shape when the booker picks another one: `duration` here is the length
+  # being booked, not the type's primary. That is intended — the picker
+  # follows the grid it is picking from. Only a type left on the default
+  # interval can shift at all, because an interval the organiser has set
+  # explicitly is the same for every length; the meeting type form points
+  # that out where the interval is chosen.
   @max_two_tier_interval 20
 
   @doc """

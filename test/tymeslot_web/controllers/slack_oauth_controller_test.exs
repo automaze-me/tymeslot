@@ -133,7 +133,7 @@ defmodule TymeslotWeb.SlackOAuthControllerTest do
 
       [integration] = Repo.all(SlackIntegrationSchema)
       assert integration.user_id == user.id
-      assert integration.app_mode == "oauth"
+      assert integration.app_mode == :oauth
       assert integration.team_id == "T7"
       assert integration.team_name == "Acme"
       assert integration.name == "Acme"
@@ -211,7 +211,7 @@ defmodule TymeslotWeb.SlackOAuthControllerTest do
       conn = %{conn | remote_ip: {203, 0, 113, 77}}
 
       for _attempt <- 1..20 do
-        assert :ok = RateLimiter.check(:oauth_callback, "203.0.113.77")
+        assert :ok = RateLimiter.check(:integration_oauth_callback, "203.0.113.77")
       end
 
       # No HTTP expectation is set: an exchange with Slack would fail Mox.

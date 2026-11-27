@@ -17,11 +17,8 @@ defmodule Tymeslot.Jobs do
 
   @doc """
   Returns the args currently stored on a job's row, or `nil` when no row exists.
-
-  A worker whose uniqueness covers `:executing` with `replace: [:args]` can have
-  its row's args rewritten by a conflicting insert while it runs; the running
-  process only ever sees the args it started with. Rereading the row is how such
-  a worker notices the replacement before it finishes.
+  See `Tymeslot.Jobs.ObanJobQueries.get_current_args/1` for why a running worker
+  rereads them.
   """
   defdelegate get_current_args(job), to: ObanJobQueries
 
@@ -92,9 +89,28 @@ defmodule Tymeslot.Jobs do
   defdelegate delete_poll_jobs(poll_id, worker_module), to: ObanJobQueries
 
   @doc """
+  Deletes the pending jobs a worker holds for one poll whose args also contain
+  `args_match`, such as one action's jobs, on the emails queue.
+  """
+  defdelegate delete_poll_jobs_matching(poll_id, worker_module, args_match), to: ObanJobQueries
+
+  @doc """
+  Deletes a poll's still-scheduled deadline reminders from before reminders
+  carried their deadline, so the ones scheduled now replace them.
+  """
+  defdelegate delete_legacy_poll_reminders(poll_id, worker_module), to: ObanJobQueries
+
+  @doc """
   Deletes the pending job a meeting holds for one action, on the emails queue.
   """
   defdelegate delete_jobs_by_action(worker_module, action, meeting_id), to: ObanJobQueries
+
+  @doc """
+  Deletes the pending jobs a job with `args` replaces: the same action for the
+  same meeting, on the emails queue, with any other args. See
+  `Tymeslot.Jobs.ObanJobQueries.delete_superseded_jobs/2`.
+  """
+  defdelegate delete_superseded_jobs(worker_module, args), to: ObanJobQueries
 
   @doc """
   Deletes every pending job a worker holds for one meeting, on any queue.
@@ -102,11 +118,24 @@ defmodule Tymeslot.Jobs do
   defdelegate delete_meeting_jobs(worker_module, meeting_id), to: ObanJobQueries
 
   @doc """
+  Deletes every pending job a worker holds for one group-meeting seat, on any
+  queue.
+  """
+  defdelegate delete_participant_jobs(worker_module, participant_id), to: ObanJobQueries
+
+  @doc """
   Whether a job of `worker` for one meeting has not finished yet: it is queued,
   scheduled, running, waiting to retry or suspended. Lets a caller tell that a
   write the worker was queued to make has yet to land.
   """
   defdelegate pending_meeting_job?(worker, meeting_id), to: ObanJobQueries
+
+  @doc """
+  Whether a job of `worker` for one meeting is still pending, or completed at
+  or after `since`. Lets a caller holding a copy of what the worker writes, read
+  from `since` on, tell that the copy may predate the worker's latest write.
+  """
+  defdelegate meeting_job_since?(worker, meeting_id, since), to: ObanJobQueries
 
   @doc """
   Deletes every pending job naming the user id or one of the meeting ids. See

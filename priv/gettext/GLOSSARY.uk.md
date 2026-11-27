@@ -102,6 +102,44 @@ Instructions and prompts take the **2nd-person-plural imperative** (`Вибер�
 | staff | **працівники** |
 | Agenda (calendar view) | **Розклад** |
 | Weekly Schedule (availability) | **Тижневий розклад** |
+| **bookable times** (the hatched layer on the organiser's calendar) | **час для бронювання**; the short band label *Bookable* → **Можна забронювати**. Never `доступний час` (that is *availability*) or `вільний час` (the opposite of *busy*) |
+| **open for booking** (opening extra time for a meeting type) | **відкрити для бронювання** / **відкрито для бронювання**; *Just this once* → **Лише цього разу**, *Every week* → **Щотижня** |
+| **treat as busy / free** (a local setting on a read-only all-day event) | **для бронювань вважається зайнятим / вільним**; the label *Treat as* before the Busy/Free choice → **Для бронювань** |
+| **Layers** (calendar rail heading) | **Шари** |
+| **block this time** / **Blocked** | **заблокувати цей час** / **Заблоковано** |
+| **Request** (pill on a calendar block) / **booking request** | **Запит** / **запит на бронювання**; the *Expired* pill → **Протерміновано** |
+| **tell guests** (notify guests of a change to an event) | **повідомити гостей** **[DECIDED]**: *Tell guests* → **Повідомити гостей**, *Delete and tell guests* → **Видалити й повідомити гостей**; the update that is sent is **повідомлення про зміни** (*Guests will get an update* → **Гості отримають повідомлення про зміни**). *tell* is **повідомити**, keeping `сповістити` / `сповіщення` for English *notify* / *notification*; never `оновлення` for the message itself (that reads as a software update or a refresh) |
+| **Tymeslot meeting** (a booked meeting sent from the calendar, as opposed to a plain calendar event) | **зустріч Tymeslot** **[DECIDED]**: *Send as a Tymeslot meeting* → **Надіслати як зустріч Tymeslot**. Always **зустріч**, never **подія**; a plain calendar event stays **подія** |
+| **Syncing** (a calendar write not yet confirmed by the provider) | **Синхронізація** as the status label or tooltip; in a sentence **триває синхронізація** (*Syncing with your calendar* → **Триває синхронізація з вашим календарем**) |
+| translation (noun; booking-page languages) | **переклад** (pl. **переклади**); *%{language} translations* → **Переклади: %{language}**, *Your %{language} translations* → **Ваші переклади (%{language})**: `%{language}` is filled with the language's own name and can't be declined |
+| translate | **перекласти** / **перекладати**; *%{translated}/%{total} translated* → **Перекладено %{translated}/%{total}** |
+| original language (the language the host writes their texts in) | **мова оригіналу**; *in %{language}* → **мовою оригіналу (%{language})**; the original text is **оригінал** (*в оригіналі*), and the badge beside that language reads **оригінал** |
+| translation language (a language the host translates into) | **мова перекладу** (pl. **мови перекладу**: *вашими мовами перекладу*) |
+| language switcher (the visitor-facing control on the booking page) | **перемикач мови** |
+| Outdated (a translation whose original changed) | **Застаріло** as the status; attributive **застарілий** (*%{count} застарілий текст / застарілі тексти / застарілих текстів*) |
+| Missing (a text not translated yet) | **Бракує** as the status pill; attributive **відсутній** (*Лише відсутні або застарілі*) |
+| Translated (status) | **Перекладено** |
+| Review (the link to a language's review page) | **Перевірити** |
+
+### Booking series
+
+A **series** is several sessions of one meeting type that a booker books with a host in one go; each **session** is one meeting of that series. The terms below are the ones `emails_booking_series` uses; keep them in every series string.
+
+| English | uk |
+|---|---|
+| session (one meeting within a booking series) | **сесія** (`Сесія %{position} з %{count}`, `Керувати всіма сесіями`); this is the product term for a session of a booking series, separate from the marketing uses listed under *Sessions, lessons, no-shows* |
+| series (a booking series) | **серія** (`Нова серія`) |
+
+### Booking pages (a host's extra pages)
+
+A host has one **main page** at `/<username>` and may add extra **booking pages**, each at `/<username>/<page>` with its own theme and meeting types. An extra page is still a booking page, so it uses the same noun as the generic entry; the main page is told apart by its name, never by a different noun.
+
+| English | uk |
+|---|---|
+| booking page (any public page guests book through, extra or main) | **сторінка бронювання** (plural **сторінки бронювання**) |
+| main page (the host's own page at `/<username>`, as opposed to their extra booking pages) | **головна сторінка** (always with the qualifier; never the bare word for *home page*) |
+| draft (a booking page not public yet because it lists no meeting type) | **чернетка** (same word as the poll draft) |
+| address (the URL path of a page, `/<username>/<page>`) | **адреса** Ніколи `URL` чи `шлях`; адреса електронної пошти й адреса місця проведення є іншими поняттями зі своїм перекладом |
 
 ### Sessions, lessons, no-shows, deposits and other marketing terms
 
@@ -155,7 +193,7 @@ Tymeslot`.
 (`хостинг у ЄС`, `хостингом у ЄС`, `у Німеччині, у ЄС`), `в ЄС` after a vowel (`дані
 зберігаються в ЄС`, `розміщено в ЄС`).
 
-**Profession names mid-sentence.** `profession_in_text` in `priv/professions/uk/*.exs` is the
+**Profession names mid-sentence.** `profession_in_text` in `priv/professions/*/uk.exs` is the
 nominative plural (`психологи`, `інструктори з йоги`, `ІТ-консультанти`). Ukrainian cannot put a
 nominative after `для`, so every msgstr that interpolates it is built so the profession is the
 grammatical subject: `Усе, без чого не обходяться %{profession_in_text}.`, `Стартове
@@ -169,7 +207,7 @@ sample (see §5).
 Every figure on a Ukrainian page is in **гривнях**, written `1 200 грн` (non-breaking or plain
 space as the thousands separator, `грн` postfix, no full stop). Never `£`, `фунтів стерлінгів`,
 or a Ukrainian page quoting a UK price. The `/for` pages' prose figures must agree with that
-page's own calculator defaults (`calculator: %{hourly_rate: …}` in `priv/professions/uk/*.exs`,
+page's own calculator defaults (`calculator: %{hourly_rate: …}` in `priv/professions/*/uk.exs`,
 which is already in hryvnia), and every derived total must be arithmetic the reader could redo.
 Product prices (`29 $`, `9 €`) stay in the currency Tymeslot actually charges.
 
@@ -239,6 +277,19 @@ Latin-script `email` never appears inside a Ukrainian sentence, label, or subjec
   - as a **price value** (the big number slot on a card) → **`Безкоштовно`**.
 - `Self-Hosted` as a card title is descriptive, not a brand: **`На власному сервері`**.
 
+### Setup wizard (onboarding)
+
+| English | Ukrainian |
+|---|---|
+| **link** (the username field and the wizard's first step) | **посилання** (`Ваше посилання`, `Це посилання вже зайняте`) |
+| **booking link** | **посилання для бронювання**; never `посилання на бронювання` |
+| **keep** (your link: save it somewhere you'll find it) | **зберегти** (`Або збережіть на потім`, `Ваше посилання збережено`) |
+| **free/busy** | **зайнятість** / **статус зайнятості** (`фід статусу зайнятості`) |
+| **Live** (the wizard's last step and the badge on the page preview) | **Онлайн** |
+| **live** (a page that takes bookings), **go live** | **працює** / **запрацює** (`Ваша сторінка працює`, `щоб сторінка запрацювала`); never `вийти онлайн`, and never `Ви онлайн`, which reads as a chat presence status |
+| **look** (a theme, the wizard's step) | **оформлення**; never `вигляд` for *your look*, which reads as personal appearance |
+| a message the host sends to someone they know (`Hi %{name}, you can pick a time with me here`) | the informal **ти**, with **Привіт**: the host's own voice, the one exception to §1. Text addressed to anyone (the email-signature line) stays formal: `Запишіться до мене на зустріч: %{url}` |
+
 ### Calendar views
 
 `view` (a calendar display mode) → **подання**. One word, no synonyms.
@@ -256,9 +307,9 @@ Never `режим` for a calendar view (it means *mode* and is used for other th
 
 ### `+%{count} more`
 
-**`ще %{count}`** in all four catalogues that carry it (`dashboard_home`,
-`dashboard_calendar`, `dashboard_calendar_events`, `marketing_home`). `ще` already means
-"more"; the leading `+` was English-idiom noise.
+**`ще %{count}`** in both catalogues that carry it (`dashboard_home` and
+SaaS's `marketing_home`). `ще` already means "more"; the leading `+` was
+English-idiom noise.
 
 ---
 
@@ -332,11 +383,11 @@ When an instruction tells the user to click something inside another company's p
 label must match what that product actually shows in Ukrainian. Invent one and the user hunts
 for a menu item that does not exist.
 
-> **Open item.** `dashboard_calendar_providers.po` renders Apple's `Sign-In and Security →
-> App-Specific Passwords` as `Вхід і безпека → Паролі застосунків`. This follows *our* termbase
-> (`застосунок`), but it has **not** been verified against Apple's own Ukrainian surface on
-> `account.apple.com`, which may say `програма`. Check it against Apple's Ukrainian help pages
-> before treating it as settled.
+> **Settled.** Apple's own Ukrainian surface calls the feature **пароль для програми**
+> (plural **паролі для програм**), under **Вхід і безпека** in **Обліковий запис Apple**.
+> Apple-facing strings use Apple's wording (`Вхід і безпека → Паролі для програм`), even though
+> our own termbase says `застосунок`; this is the one place `програма` is right. A generic
+> CalDAV app password that is not Apple's keeps **пароль застосунку**.
 
 ---
 

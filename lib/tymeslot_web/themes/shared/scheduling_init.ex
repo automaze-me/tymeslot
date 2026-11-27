@@ -7,11 +7,13 @@ defmodule TymeslotWeb.Themes.Shared.SchedulingInit do
 
   alias Phoenix.LiveView
   alias Tymeslot.Integrations.Calendar.Management
+  alias TymeslotWeb.Components.Shared.PickerPreferences
   alias TymeslotWeb.Live.Scheduling.OrganizerHelpers
   alias TymeslotWeb.Live.Scheduling.WeekSlots
   alias TymeslotWeb.Themes.Shared.BookingLocation
   alias TymeslotWeb.Themes.Shared.CustomQuestions.Engine, as: QEngine
   alias TymeslotWeb.Themes.Shared.GuestBooking
+  alias TymeslotWeb.Themes.Shared.Journey.Facts.Series
 
   @spec assign_theme_state(LiveView.Socket.t()) :: LiveView.Socket.t()
   def assign_theme_state(socket) do
@@ -20,6 +22,9 @@ defmodule TymeslotWeb.Themes.Shared.SchedulingInit do
     |> assign(:duration, nil)
     |> assign(:meeting_type, nil)
     |> assign(:meeting_type_pinned, false)
+    # The invitation an invitation-only type was entered on, set by the
+    # entry gate (`StepEntry`); nil for every other booking.
+    |> assign(:invitation, nil)
     # Which day the calendar's weeks start on; `assign_week_start/1` settles
     # it once the organiser is resolved, and this keeps a socket that never
     # gets that far on a defined value. The calendar window (current_year,
@@ -56,6 +61,8 @@ defmodule TymeslotWeb.Themes.Shared.SchedulingInit do
       socket.assigns[:visitor_week_start] ||
         Management.get_week_start(socket.assigns[:organizer_user_id])
 
+    PickerPreferences.put_week_start(week_start)
+
     assign(socket, :week_start, week_start)
   end
 
@@ -80,6 +87,9 @@ defmodule TymeslotWeb.Themes.Shared.SchedulingInit do
     |> assign_new(:organizer_profile, fn -> nil end)
     |> assign_new(:organizer_user_id, fn -> nil end)
     |> assign(:selected_duration, nil)
+    # The length the booker picked when the meeting type offers several
+    # (`Tymeslot.MeetingTypes.Lengths`); nil means the type's own duration.
+    |> assign(:chosen_length_minutes, nil)
     |> assign(:selected_date, nil)
     |> assign(:selected_time, nil)
     |> assign(:available_slots, [])
@@ -122,6 +132,9 @@ defmodule TymeslotWeb.Themes.Shared.SchedulingInit do
     |> assign(:custom_field_answers, %{})
     |> GuestBooking.assign_defaults()
     |> BookingLocation.assign_defaults()
+    # The series the booker chooses on a type offering one, and whether it
+    # is offered (`Journey.Facts.Series`); settled with the meeting type.
+    |> Series.assign_defaults()
   end
 
   # `SchedulingLive` assigns the journey before it mounts the page.

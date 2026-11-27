@@ -41,6 +41,10 @@ config :tymeslot,
   logo_links_to_marketing: false,
   legal_terms_url: nil,
   legal_privacy_url: nil,
+  # Per-instance fallbacks for organisers' booking pages, distinct from the
+  # instance operator's own policy URLs above.
+  booking_legal_notice_url: nil,
+  booking_privacy_policy_url: nil,
 
   # Navigation: Where the logo/home link points to
   site_home_path: "/dashboard",
@@ -141,7 +145,7 @@ config :tymeslot,
     {"45 3 * * *", Tymeslot.Workers.OrphanedVideoRoomScanWorker},
     # Run daily at 04:15 UTC to delete video rooms that outlived their meeting
     {"15 4 * * *", Tymeslot.Workers.ExpiredVideoRoomCleanupWorker},
-    # Run daily at 03:15 UTC
+    # Run daily at 03:15 UTC to delete expired sessions
     {"15 3 * * *", Tymeslot.Workers.ExpiredSessionCleanupWorker},
     # Run daily at 02:00 UTC to renew expiring webhook channels
     {"0 2 * * *", Tymeslot.Workers.RenewWebhookChannelsWorker},
@@ -161,11 +165,20 @@ config :tymeslot,
     {"0 5 * * *", Tymeslot.Workers.IntegrationAutoPauseWorker},
     # Run every 15 min to reconcile awaiting_payment meetings whose webhook never arrived
     {"*/15 * * * *", Tymeslot.MeetingPayments.Workers.ReconcileAwaitingPayments},
+    # Run every 5 min to settle paid seat holds whose payment outcome never arrived
+    {"*/5 * * * *", Tymeslot.Meetings.Workers.ExpireSeatHolds},
+    # Run every 15 min to give refunds left pending without a job a new one
+    {"*/15 * * * *", Tymeslot.MeetingPayments.Workers.SweepPendingRefunds},
     # Run daily at 04:30 UTC to cross-check booking analytics against bookings
     {"30 4 * * *", Tymeslot.Workers.AnalyticsReconciliationWorker},
     # Run every 15 min to release approval requests whose deadline passed
     # and whose per-meeting expiry job never fired
     {"*/15 * * * *", Tymeslot.Meetings.Workers.ApprovalSweepWorker},
+    # Run every 15 min to expire reschedule requests the attendee never
+    # answered and whose per-meeting expiry job never fired
+    {"*/15 * * * *", Tymeslot.Bookings.Workers.RescheduleRequestSweepWorker},
+    # Run every 5 min to release unverified bookings whose expiry job never fired
+    {"*/5 * * * *", Tymeslot.Meetings.Workers.EmailVerificationSweepWorker},
     # Run daily at 03:05 UTC to resolve quiet errors and prune old ones
     {"5 3 * * *", Tymeslot.Workers.ErrorTrackerMaintenanceWorker},
     # Run daily at 07:00 UTC to email the digest of info-severity admin alerts
@@ -197,6 +210,9 @@ config :tymeslot,
   admin_alerts_impl: Tymeslot.Infrastructure.AdminAlerts.EmailNotifier,
   admin_alerts_enabled: false,
   admin_alert_email: nil,
+  # Modules implementing Tymeslot.Infrastructure.AdminAlerts.AlertTypeProvider,
+  # for a downstream overlay that raises alert types of its own.
+  admin_alert_type_providers: [],
 
   # Repos whose connection pool `PoolPressureMonitor` watches. A downstream
   # overlay with its own repo adds it here.
@@ -205,6 +221,13 @@ config :tymeslot,
   # Dashboard Extensions
   dashboard_sidebar_extensions: [],
   dashboard_action_components: %{},
+  # LiveComponents an overlay renders above the dashboard overview, each given
+  # `current_user`. Each owns its spacing; one with nothing to say renders an
+  # empty element, which leaves no gap.
+  dashboard_notice_components: [],
+  # LiveComponents an overlay appends to the Profile page's settings, each given
+  # `current_user` and rendered below Core's own sections with the same divider.
+  profile_section_components: [],
   # Gettext {backend, domain} used to localise extension sidebar labels. An
   # extension owns its labels' translations in its own catalogue, so SaaS
   # overrides this to point at its backend, keeping SaaS-only strings (and SaaS
@@ -223,7 +246,9 @@ config :tymeslot, :feature_assigns,
   automations_allowed: true,
   custom_questions_allowed: true,
   group_bookings_allowed: true,
+  recurring_bookings_allowed: true,
   analytics_allowed: true,
+  booking_pages_allowed: true,
   meeting_payments: false
 
 # Dashboard Feature Gates - Maps live_action atoms to feature flag assign keys.
@@ -246,7 +271,6 @@ config :tymeslot, :feature_access_checker, Tymeslot.Features.DefaultAccessChecke
 config :tymeslot, :oban_queues,
   default: 10,
   # Email sending (confirmations, reminders, auth emails)
-  # Concurrency increased from 5 to 10 to handle higher email volume
   # Note: Monitor SMTP provider rate limits. Most providers (Gmail, Postmark, etc.)
   # handle this concurrency well, but adjust if you encounter rate limiting.
   emails: 10,
@@ -307,7 +331,6 @@ config :tymeslot, :webhook_idempotency,
 # INTERNATIONALIZATION (I18N) CONFIGURATION
 # =============================================================================
 
-# Configure Gettext default locale
 config :tymeslot, TymeslotWeb.Gettext, default_locale: "en"
 
 # Locale configuration (single source of truth)
@@ -336,14 +359,16 @@ config :tymeslot, TymeslotWeb.Gettext, default_locale: "en"
 # priv/gettext/TRANSLATING.md for the translator-facing side.
 config :tymeslot, :locales,
   supported: [
-    %{code: "en", name: "English", country_code: :gbr},
+    # Listed by each language's own name, the order the pickers show them in.
+    %{code: "cs", name: "Čeština", country_code: :cze},
     %{code: "de", name: "Deutsch", country_code: :deu},
+    %{code: "en", name: "English", country_code: :gbr},
+    %{code: "es", name: "Español", country_code: :esp},
     %{code: "fr", name: "Français", country_code: :fra},
     %{code: "it", name: "Italiano", country_code: :ita},
-    %{code: "uk", name: "Українська", country_code: :ukr},
-    %{code: "cs", name: "Čeština", country_code: :cze},
     %{code: "pl", name: "Polski", country_code: :pol},
-    %{code: "pt", name: "Português (Brasil)", country_code: :bra}
+    %{code: "pt", name: "Português (Brasil)", country_code: :bra},
+    %{code: "uk", name: "Українська", country_code: :ukr}
   ],
   default: "en"
 
@@ -356,7 +381,6 @@ config :tymeslot, :pseudo_locale_enabled, false
 # SHARED INFRASTRUCTURE CONFIGURATION
 # =============================================================================
 
-# Configures the endpoint
 config :tymeslot, TymeslotWeb.Endpoint,
   url: [host: "localhost", scheme: "http"],
   adapter: Bandit.PhoenixAdapter,
@@ -369,8 +393,8 @@ config :tymeslot, TymeslotWeb.Endpoint,
 # Configures the mailer
 config :tymeslot, Tymeslot.Mailer, adapter: Swoosh.Adapters.Local
 
-# Configure Swoosh API client
-config :swoosh, :api_client, Swoosh.ApiClient.Hackney
+# Swoosh's API-based adapters send through the app's Finch pool, like Req.
+config :swoosh, api_client: Swoosh.ApiClient.Finch, finch_name: Tymeslot.Finch
 
 # Resolve the deps directory for esbuild's NODE_PATH.
 # config/ is at project_root/config/ and deps at project_root/deps/ → ../deps
@@ -381,7 +405,7 @@ config :esbuild,
   version: "0.17.11",
   tymeslot: [
     args:
-      ~w(js/app.js --bundle --target=es2017 --outdir=../priv/static/assets --external:/fonts/* --external:/images/*),
+      ~w(js/app.js js/stage_prefit.js --bundle --target=es2017 --outdir=../priv/static/assets --external:/fonts/* --external:/images/*),
     cd: Path.expand("../assets", __DIR__),
     env: %{"NODE_PATH" => esbuild_node_path}
   ],
@@ -406,7 +430,7 @@ config :esbuild,
 
 # Configure tailwind
 config :tailwind,
-  version: "4.3.3",
+  version: "4.3.5",
   tymeslot: [
     args: ~w(
       --input=css/app.css
@@ -457,6 +481,15 @@ config :phoenix, :json_library, Jason
 # and cannot be narrowed, so it is filtered wholesale; nothing this app logs
 # needs to read it.
 #
+# "redirect_to" carries the page a signed-out visitor asked for through
+# sign-in (`TymeslotWeb.Plugs.ReturnTo`), query and all, so a host signed out
+# when Stripe sends them back would otherwise log the OAuth callback's code and
+# state inside it.
+#
+# "series_uid" is the bearer of a booking series' page
+# (`/:username/series/:series_uid`): whoever holds it may cancel every
+# session of the series.
+#
 # This lives in compile-time config rather than runtime.exs so it holds at every
 # log level and in every environment. Production pins the level to :info, where
 # the "Parameters:" line is not emitted at all, but dev runs at :debug and a
@@ -469,7 +502,12 @@ config :phoenix, :filter_parameters, [
   "api_key",
   "webhook_url",
   "custom_meeting_url",
-  "value"
+  "invite",
+  "value",
+  "code",
+  "state",
+  "redirect_to",
+  "series_uid"
 ]
 
 # Precompressed siblings written by `mix phx.digest`, replacing the stock
@@ -501,7 +539,7 @@ config :elixir, :time_zone_database, Tz.TimeZoneDatabase
 # suite (test/tymeslot/timezones/iana_freshness_test.exs, run by the Excluded
 # suites workflow) fails once IANA publishes a release newer than this pin.
 config :tz, :data_dir, Path.expand("../priv/tz", __DIR__)
-config :tz, :iana_version, "2026e"
+config :tz, :iana_version, "2026f"
 
 # Authentication configuration
 config :tymeslot, :auth,
@@ -559,21 +597,25 @@ config :tymeslot, :calendar_providers, %{
   debug: [enabled: false]
 }
 
-# Pin the Stripe API version instead of inheriting stripity_stripe's built-in
-# default, which travels with the library: upgrading the dependency would move
-# the wire contract without any change here. This matches the version the
-# locked stripity_stripe generates its structs from; the consumers of the
+# Stripe API integration (`Tymeslot.Integrations.Stripe`), read at runtime.
+#
+# `api_version` pins the wire contract: every request names it, so Stripe never
+# moves the shape of what it returns behind our back. The consumers of the
 # fields that moved in 2025-03-31.basil (billing periods on subscription
-# items, invoice subscription reference under parent, charges without
-# invoice links) accept both the old and new shapes. Webhook payload shape
-# follows the endpoint version configured in the Stripe dashboard, not this
-# pin — keep the two in step.
-config :stripity_stripe, api_version: "2025-11-17.clover"
-
-# Default country code (ISO 3166-1 alpha-2) for Stripe Connect onboarding when
-# the host's profile carries no explicit country. Configurable via the
-# MEETING_PAYMENTS_DEFAULT_COUNTRY env var (read in runtime.exs).
-config :tymeslot, :meeting_payments_default_country, "ch"
+# items, invoice subscription reference under parent, charges without invoice
+# links) accept both the old and new shapes. Webhook payload shape follows the
+# endpoint version configured in the Stripe dashboard, not this pin; keep the
+# two in step.
+#
+# `retry_base_ms` is the first retry delay, `req_options` are merged into every
+# Req request, and `tag_requests` adds the operation name as a header for test
+# stubs.
+config :tymeslot, Tymeslot.Integrations.Stripe,
+  api_version: "2025-11-17.clover",
+  base_url: "https://api.stripe.com",
+  retry_base_ms: 250,
+  req_options: [],
+  tag_requests: false
 
 # Payment rate limiting configuration
 config :tymeslot, :payment_rate_limits,
@@ -581,6 +623,26 @@ config :tymeslot, :payment_rate_limits,
   max_attempts: 5,
   # Time window in milliseconds (10 minutes)
   window_ms: 600_000
+
+# Invitation links one host may create for invitation-only meeting types.
+# Read at compile time: set it in build config, never in config/runtime.exs.
+config :tymeslot, :invitation_limits,
+  per_host_hour: 60,
+  per_host_day: 300
+
+# Poll email rate limits, counted per address emailed (see
+# Tymeslot.Polls.EmailLimits). A deployment overrides any key in its own
+# config, e.g. `config :tymeslot, :poll_email_limits, per_recipient_day: 20`.
+# Read at compile time: set it in build config, never in config/runtime.exs.
+config :tymeslot, :poll_email_limits,
+  # Addresses one host may invite, across all their polls
+  invitations_per_host_hour: 100,
+  invitations_per_host_day: 300,
+  # Poll emails (invitations and voting links) to one address, across all polls
+  per_recipient_hour: 3,
+  per_recipient_day: 10,
+  # Voting-link requests on one poll, from anyone
+  link_requests_per_poll_hour: 30
 
 # Payment amount bounds in cents to prevent extreme charges
 config :tymeslot, :payment_amount_limits,
@@ -598,8 +660,7 @@ config :tymeslot,
 # Data retention windows for the cross-domain pruning worker
 # (Tymeslot.Workers.DataRetentionWorker), read via Application.compile_env. Because
 # compile_env requires identical compile-time and runtime values, this key must
-# have a single owner — keep only retention here. An external overlay that adds a
-# dunning schedule must use its own separate config key, never extend :payments.
+# have a single owner — keep only retention here.
 config :tymeslot, :payments,
   retention: [
     outgoing_webhook_days: 60,
@@ -610,6 +671,10 @@ config :tymeslot, :payments,
     # after their meeting or poll ends, before it is anonymised. The meeting
     # rows themselves stay for statistics. See Tymeslot.InviteeData.
     invitee_data_days: 730,
+    # What a booker gave while paying for a seat, kept for a month after the
+    # hold converted or lapsed, for payment questions. The participant row
+    # keeps a paid booker's details; see Tymeslot.InviteeData.
+    seat_hold_days: 30,
     # Statutory retention for financial records (booking payments, payment
     # transactions, subscription invoices), in years counted from the end of
     # the financial year a record belongs to. Ten is the longest period common
@@ -649,6 +714,13 @@ config :tymeslot, :hsts,
 # apart from a visitor, and everyone behind it still collapses onto the outer
 # proxy's address.
 config :tymeslot, :trust_private_client_ips, false
+
+# Public address ranges that are proxy hops rather than visitors, such as a
+# CDN's edges. Empty, because no public range can be assumed to be a proxy. Set
+# from TRUSTED_PROXIES by config/runtime.exs; TymeslotWeb.Helpers.ClientIP reads
+# it for the LiveView socket path and hands the endpoint's RemoteIp plug its
+# `proxies:` list from it for the conn path.
+config :tymeslot, :trusted_proxies, []
 
 # Slack notifications — credentials supplied via env at runtime
 config :tymeslot,

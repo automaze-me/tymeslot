@@ -16,8 +16,9 @@ defmodule TymeslotWeb.Dashboard.BookingsManagementCancelRaceTest do
   alias Ecto.Changeset
   alias Plug.Test
   alias Tymeslot.MeetingPayments.BookingPaymentQueries
-  alias Tymeslot.MeetingPayments.StripeAdapterMock
   alias Tymeslot.Repo
+  alias Tymeslot.StripeStub
+  alias Tymeslot.StripeStubResponses
 
   setup :verify_on_exit!
 
@@ -73,14 +74,15 @@ defmodule TymeslotWeb.Dashboard.BookingsManagementCancelRaceTest do
         amount_cents: 5000,
         application_fee_cents: 25,
         currency: "eur",
-        status: "paid",
+        status: :paid,
         paid_at: DateTime.utc_now(:second),
         refunded_amount_cents: 0
       )
 
-    expect(StripeAdapterMock, :create_refund, 0, fn _params, _opts ->
-      {:ok, %{id: "re_must_not_happen"}}
-    end)
+    StripeStub.stub(
+      :create_refund,
+      StripeStubResponses.refund("re_must_not_happen")
+    )
 
     {:ok, view, _html} = live(conn, ~p"/dashboard/meetings")
     view |> element("#cancel-meeting-#{meeting.id}") |> render_click()
@@ -96,13 +98,14 @@ defmodule TymeslotWeb.Dashboard.BookingsManagementCancelRaceTest do
     refute html =~ "Are you sure you want to cancel"
 
     reloaded = BookingPaymentQueries.get(payment.id)
-    assert reloaded.status == "paid"
+    assert reloaded.status == :paid
     assert reloaded.refunded_amount_cents == 0
+    assert StripeStub.requests(:create_refund) == []
   end
 
   defp cancel_behind_the_modal(meeting) do
     meeting
-    |> Changeset.change(status: "cancelled", cancelled_at: DateTime.utc_now(:second))
+    |> Changeset.change(status: :cancelled, cancelled_at: DateTime.utc_now(:second))
     |> Repo.update!()
   end
 end

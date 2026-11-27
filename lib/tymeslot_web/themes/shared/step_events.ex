@@ -13,11 +13,19 @@ defmodule TymeslotWeb.Themes.Shared.StepEvents do
   The custom-questions step has its own module,
   `Shared.CustomQuestions.Events`.
 
-  The canonical events: `select_duration`, `next_step` (overview);
+  The canonical events: `choose_duration` (the type, then the way on,
+  relayed as `select_duration` and `next_step`), `select_duration`,
+  `next_step` (overview); `select_length`, `next_step`, `back_step` (length);
   `select_date`, `select_time`, `toggle_hour`, `change_timezone`,
   `search_timezone`, `toggle_timezone_dropdown`, `close_timezone_dropdown`,
   `prev_month`, `next_month`, `prev_week`, `next_week`, `load_week`, `select_slot`, `first_available_week`, `back_step`,
-  `next_step` (schedule); `validate`, `field_blur`, `submit`, `back_step`,
+  `next_step` (schedule); `series_set_count`, `series_single` (just the
+  slot picked, then the way on, relayed as `series_single` and `next_step`),
+  `series_as_series`, `series_add_start`, `series_remove_start`,
+  `series_retry`, `series_picker_open`, `series_picker_close`,
+  `series_picker_week`, `series_picker_day`, `series_picker_retry`,
+  `next_step`, `back_step`
+  (series); `validate`, `field_blur`, `submit`, `back_step`,
   `select_location`, `select_video_provider`, `select_venue`,
   `location_phone_change`, `toggle_guests`, `close_guests`, `guest_input_change`, `add_guest`,
   `remove_guest` (booking); `answer`, `multi_toggle`, `next_step`, `back_step`
@@ -52,6 +60,23 @@ defmodule TymeslotWeb.Themes.Shared.StepEvents do
     socket
     |> assign(:submitting, BookingLocation.complete?(socket.assigns))
     |> relay(:submit, booking_params)
+  end
+
+  # A meeting type chosen where the choice itself is the way on (every
+  # shipped overview): the type, then Next, relayed in that order, so the
+  # LiveView holds the type before the navigator is asked to move on. A
+  # type it refuses (a locked link, an unknown slug) leaves Next to fail as
+  # the overview's Next always did.
+  def handle_event("choose_duration", %{"duration" => duration}, socket) do
+    {:noreply, socket} = relay(socket, :select_duration, duration)
+    relay(socket, :next_step, nil)
+  end
+
+  # A single session where the series is optional: the choice, then the way
+  # on, as `choose_duration` relays its pair.
+  def handle_event("series_single", _params, socket) do
+    {:noreply, socket} = relay(socket, :series_single, nil)
+    relay(socket, :next_step, nil)
   end
 
   # A theme's own event: relayed with its name and params untouched, for
@@ -117,6 +142,7 @@ defmodule TymeslotWeb.Themes.Shared.StepEvents do
   end
 
   defp message("select_duration", %{"duration" => duration}), do: {:select_duration, duration}
+  defp message("select_length", %{"minutes" => minutes}), do: {:select_length, minutes}
   defp message("next_step", _params), do: {:next_step, nil}
   defp message("back_step", _params), do: {:back_step, nil}
   defp message("select_date", %{"date" => date}), do: {:select_date, date}
@@ -148,5 +174,15 @@ defmodule TymeslotWeb.Themes.Shared.StepEvents do
   defp message("add_guest", params), do: {:add_guest, params["guest_email"] || ""}
   defp message("remove_guest", %{"email" => email}), do: {:remove_guest, email}
   defp message("schedule_another", _params), do: {:schedule_another, nil}
+  defp message("series_set_count", %{"count" => count}), do: {:series_set_count, count}
+  defp message("series_as_series", _params), do: {:series_as_series, nil}
+  defp message("series_add_start", %{"start" => start}), do: {:series_add_start, start}
+  defp message("series_remove_start", %{"start" => start}), do: {:series_remove_start, start}
+  defp message("series_retry", _params), do: {:series_retry, nil}
+  defp message("series_picker_open", _params), do: {:series_picker_open, nil}
+  defp message("series_picker_close", _params), do: {:series_picker_close, nil}
+  defp message("series_picker_week", %{"dir" => dir}), do: {:series_picker_week, dir}
+  defp message("series_picker_day", %{"date" => date}), do: {:series_picker_day, date}
+  defp message("series_picker_retry", _params), do: {:series_picker_retry, nil}
   defp message(_event, _params), do: :ignore
 end

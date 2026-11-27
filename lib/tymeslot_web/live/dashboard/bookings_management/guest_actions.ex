@@ -21,9 +21,11 @@ defmodule TymeslotWeb.Dashboard.BookingsManagement.GuestActions do
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Meetings
   alias Tymeslot.Meetings.Guests
+  alias Tymeslot.Meetings.HostManaged
   alias Tymeslot.Security.RateLimiter
   alias TymeslotWeb.Hooks.ModalHook
   alias TymeslotWeb.Live.Shared.Flash
+  alias TymeslotWeb.Live.Shared.RateLimit
 
   require Logger
 
@@ -67,6 +69,8 @@ defmodule TymeslotWeb.Dashboard.BookingsManagement.GuestActions do
       # as "none" — and so as a full meeting with no room left.
       socket
       |> assign(:staged_guests, [])
+      |> assign(:guest_stage_error, nil)
+      |> assign(:guest_stage_input, "")
       |> assign(:add_guests_existing, Guests.list_for_meeting(meeting.id))
       |> ModalHook.show_modal(:add_guests, meeting)
     else
@@ -112,14 +116,17 @@ defmodule TymeslotWeb.Dashboard.BookingsManagement.GuestActions do
         end
       end)
 
-    if refusals != [],
-      do: refusals |> Enum.reverse() |> Enum.uniq() |> Enum.join(" ") |> Flash.error()
-
-    assign(socket, :staged_guests, staged)
+    socket
+    |> assign(:staged_guests, staged)
+    |> assign(:guest_stage_error, refusal_message(refusals))
+    |> assign(:guest_stage_input, if(refusals == [], do: "", else: raw_email))
   end
 
+  defp refusal_message([]), do: nil
+  defp refusal_message(refusals), do: refusals |> Enum.reverse() |> Enum.uniq() |> Enum.join(" ")
+
   # The reasons, and their wording, follow Quick Add's
-  # (`CreateFormState.check_extra_guest/2`), so the host is told the same
+  # (`CreateFormState.check_extra_guest/3`), so the host is told the same
   # thing wherever they invite someone.
   defp check_guest(email, meeting, taken, room) do
     cond do
@@ -127,7 +134,9 @@ defmodule TymeslotWeb.Dashboard.BookingsManagement.GuestActions do
         {:error,
          dgettext("dashboard_bookings", "%{email} is not a valid email address.", email: email)}
 
-      email == normalize(meeting.attendee_email) ->
+      # On a meeting the host manages the attendee is only its first guest,
+      # who booked nothing: they are among the guests already invited below.
+      not HostManaged.managed?(meeting) and email == normalize(meeting.attendee_email) ->
         {:error,
          dgettext("dashboard_bookings", "%{email} booked this meeting and is already invited.",
            email: email
@@ -173,12 +182,10 @@ defmodule TymeslotWeb.Dashboard.BookingsManagement.GuestActions do
                                                        Phoenix.LiveView.Socket.t())) ::
           Phoenix.LiveView.Socket.t()
   def confirm(socket, meeting, reload) when is_function(reload, 1) do
-    case RateLimiter.check(:dashboard_add_guests, socket.assigns.current_user.id) do
-      {:error, :rate_limited, message} ->
-        Flash.error(message)
-        socket
-
-      :ok ->
+    RateLimit.with_rate_limit(
+      RateLimiter.check(:dashboard_add_guests, socket.assigns.current_user.id),
+      socket,
+      fn ->
         staged = staged(socket)
 
         socket
@@ -187,7 +194,9 @@ defmodule TymeslotWeb.Dashboard.BookingsManagement.GuestActions do
         |> assign(:add_guests_existing, [])
         |> invite(meeting, staged)
         |> reload.()
-    end
+      end,
+      reply: :socket
+    )
   end
 
   @doc """

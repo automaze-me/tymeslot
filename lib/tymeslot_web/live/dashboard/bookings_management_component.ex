@@ -5,29 +5,27 @@ defmodule TymeslotWeb.Dashboard.BookingsManagementComponent do
   use TymeslotWeb, :live_component
   use Gettext, backend: TymeslotWeb.Gettext
 
+  alias Tymeslot.BookingPages
   alias Tymeslot.Bookings.Policy
-  alias Tymeslot.Bookings.Refusal
-  alias Tymeslot.Infrastructure.Logging.LogFormat
-  alias Tymeslot.MeetingPayments
   alias Tymeslot.Meetings
-  alias Tymeslot.Meetings.Approval
   alias Tymeslot.Security.RateLimiter
 
   alias Phoenix.LiveView
 
+  alias TymeslotWeb.Components.Dashboard.Meetings.CancelSeriesModal
+  alias TymeslotWeb.Components.Dashboard.Meetings.Helpers
+  alias TymeslotWeb.Components.Dashboard.Meetings.HostMoveModal
   alias TymeslotWeb.Components.Dashboard.Meetings.MeetingListComponents
+  alias TymeslotWeb.Components.Dashboard.Meetings.SeriesModal
   alias TymeslotWeb.Dashboard.BookingsManagement.CalendarMove
   alias TymeslotWeb.Dashboard.BookingsManagement.Cancellation
   alias TymeslotWeb.Dashboard.BookingsManagement.GuestActions
-  alias TymeslotWeb.Dashboard.BookingsManagement.ModalMeeting
   alias TymeslotWeb.Dashboard.BookingsManagement.Modals
-
   alias TymeslotWeb.Dashboard.BookingsManagement.RequestActions
   alias TymeslotWeb.Dashboard.BookingsManagement.RescheduleRequest
+  alias TymeslotWeb.Dashboard.BookingsManagement.SeriesActions
   alias TymeslotWeb.Live.Shared.Flash
-
-  require Refusal
-  require Logger
+  alias TymeslotWeb.Live.Shared.RateLimit
 
   @impl Phoenix.LiveComponent
   def mount(socket) do
@@ -35,14 +33,16 @@ defmodule TymeslotWeb.Dashboard.BookingsManagementComponent do
      socket
      |> LiveView.stream(:meetings, [])
      |> assign(:filter, "upcoming")
+     |> assign(:booking_pages, [])
+     |> assign(:page_filter, nil)
      |> assign(:focus, nil)
      |> assign(:_last_focus_param, nil)
      |> assign(:loading, true)
      |> assign(:is_empty, true)
      |> assign(:cancelling_meeting, nil)
-     |> assign(:cancel_booking_payment, nil)
+     |> assign(Cancellation.dialog_assigns())
      |> assign(:sending_reschedule, nil)
-     |> assign(:answering_request, nil)
+     |> assign(:answering_request, MapSet.new())
      |> assign(:answering_opts, %{})
      |> assign(:move_offers, %{})
      |> assign(:awaiting_approval_count, 0)
@@ -63,12 +63,18 @@ defmodule TymeslotWeb.Dashboard.BookingsManagementComponent do
        add_guests: false
      )
      |> assign(:staged_guests, [])
-     |> assign(:add_guests_existing, [])}
+     |> assign(:guest_stage_error, nil)
+     |> assign(:guest_stage_input, "")
+     |> assign(:add_guests_existing, [])
+     |> assign(:host_move_meeting, nil)
+     |> SeriesActions.mount()}
   end
 
   @impl Phoenix.LiveComponent
+  def update(%{host_move: result}, socket),
+    do: {:ok, RescheduleRequest.close_host_move(socket, result, &load_meetings/1)}
+
   def update(assigns, socket) do
-    # Apply incoming assigns first
     socket = assign(socket, assigns)
 
     new_filter = socket.assigns.filter
@@ -104,6 +110,7 @@ defmodule TymeslotWeb.Dashboard.BookingsManagementComponent do
       |> assign(:_last_user_id, new_user_id)
       |> assign(:_last_per_page, new_per_page)
 
+    socket = if initialized?, do: socket, else: assign_booking_pages(socket)
     socket = if should_load, do: load_meetings(socket), else: socket
 
     {:ok, socket}
@@ -113,118 +120,68 @@ defmodule TymeslotWeb.Dashboard.BookingsManagementComponent do
   def handle_event("filter_meetings", %{"filter" => filter}, socket) do
     user_id = socket.assigns.current_user.id
 
-    case RateLimiter.check(:meeting_filter, user_id) do
-      :ok ->
-        case validate_filter(filter) do
-          {:ok, validated_filter} ->
-            :telemetry.execute(
-              [:tymeslot, :dashboard, :meetings, :filter],
-              %{},
-              %{user_id: user_id, filter: validated_filter}
-            )
+    RateLimit.with_rate_limit(RateLimiter.check(:meeting_filter, user_id), socket, fn ->
+      case validate_filter(filter) do
+        {:ok, validated_filter} ->
+          :telemetry.execute(
+            [:tymeslot, :dashboard, :meetings, :filter],
+            %{},
+            %{user_id: user_id, filter: validated_filter}
+          )
 
-            {:noreply,
-             socket
-             |> assign(:filter, validated_filter)
-             |> assign(:focus, nil)
-             |> assign(:next_cursor, nil)
-             |> assign(:has_more, false)
-             |> assign(:loading, true)
-             |> load_meetings()}
+          {:noreply,
+           socket
+           |> assign(:filter, validated_filter)
+           |> assign(:focus, nil)
+           |> assign(:next_cursor, nil)
+           |> assign(:has_more, false)
+           |> assign(:loading, true)
+           |> load_meetings()}
 
-          {:error, _errors} ->
-            {:noreply, socket}
-        end
-
-      {:error, :rate_limited, message} ->
-        Flash.error(message)
-        {:noreply, socket}
-    end
+        {:error, _errors} ->
+          {:noreply, socket}
+      end
+    end)
   end
 
-  def handle_event("show_cancel_modal", %{"id" => _meeting_id} = params, socket) do
-    case ModalMeeting.fetch(socket.assigns.current_user.id, params, &Policy.can_cancel_meeting?/1) do
-      {:ok, meeting} ->
-        user_id = socket.assigns.current_user.id
-        Cancellation.emit_open(user_id, meeting.id)
-
-        # Scoped to the signed-in host: only a payment they took offers
-        # refund options.
-        booking_payment = MeetingPayments.payment_for_meeting(meeting.id, user_id)
-
+  def handle_event("filter_booking_page", %{"page" => page}, socket) do
+    RateLimit.with_rate_limit(
+      RateLimiter.check(:meeting_filter, socket.assigns.current_user.id),
+      socket,
+      fn ->
         {:noreply,
          socket
-         |> assign(:cancel_booking_payment, booking_payment)
-         |> ModalHook.show_modal(:cancel_meeting, meeting)}
-
-      {:error, :validation_failed, reason} ->
-        Cancellation.emit_error(socket.assigns.current_user.id, reason, :validation_failed)
-        {:noreply, socket}
-
-      {:error, :policy_blocked, reason} ->
-        Cancellation.emit_error(socket.assigns.current_user.id, reason, :blocked)
-        Flash.error(ModalMeeting.refusal_message(reason))
-        {:noreply, socket}
-
-      {:error, :not_found, _reason} ->
-        {:noreply, socket}
-    end
+         |> assign(:page_filter, parse_page_filter(page, socket.assigns.booking_pages))
+         |> assign(:focus, nil)
+         |> assign(:next_cursor, nil)
+         |> assign(:has_more, false)
+         |> assign(:loading, true)
+         |> load_meetings()}
+      end
+    )
   end
 
-  def handle_event("hide_cancel_modal", _params, socket) do
-    {:noreply,
-     socket
-     |> assign(:cancel_booking_payment, nil)
-     |> ModalHook.hide_modal(:cancel_meeting)}
-  end
+  def handle_event("series:" <> _action = event, params, socket),
+    do: SeriesActions.handle_event(event, params, socket, &load_meetings/1)
+
+  def handle_event("show_cancel_modal", %{"id" => _meeting_id} = params, socket),
+    do: {:noreply, Cancellation.show(socket, params, &Policy.can_cancel_meeting?/1)}
+
+  def handle_event("hide_cancel_modal", _params, socket),
+    do: {:noreply, Cancellation.hide(socket)}
 
   def handle_event("confirm_cancel_meeting", params, socket) do
     user_id = socket.assigns.current_user.id
 
-    case RateLimiter.check(:dashboard_cancel, user_id) do
-      {:error, :rate_limited, message} ->
-        Flash.error(message)
-        {:noreply, socket}
-
-      :ok ->
-        ModalHook.with_modal_data(socket, :cancel_meeting, fn meeting ->
-          do_cancel_meeting(socket, meeting, params)
-        end)
-    end
+    RateLimit.with_rate_limit(RateLimiter.check(:dashboard_cancel, user_id), socket, fn ->
+      ModalHook.with_modal_data(socket, :cancel_meeting, fn meeting ->
+        {:noreply, Cancellation.confirm(socket, meeting, params, &load_meetings/1)}
+      end)
+    end)
   end
 
-  def handle_event("show_reschedule_modal", %{"id" => _id} = params, socket) do
-    case ModalMeeting.fetch(
-           socket.assigns.current_user.id,
-           params,
-           &Policy.can_reschedule_meeting?/1
-         ) do
-      {:ok, meeting} ->
-        :telemetry.execute(
-          [:tymeslot, :dashboard, :meetings, :reschedule, :open],
-          %{},
-          %{user_id: socket.assigns.current_user.id, meeting_id: meeting.id}
-        )
-
-        {:noreply, ModalHook.show_modal(socket, :reschedule_request, meeting)}
-
-      {:error, :validation_failed, _error} ->
-        {:noreply, socket}
-
-      {:error, :policy_blocked, reason} ->
-        :telemetry.execute(
-          [:tymeslot, :dashboard, :meetings, :reschedule, :blocked],
-          %{},
-          %{user_id: socket.assigns.current_user.id, reason: inspect(reason)}
-        )
-
-        Flash.error(ModalMeeting.refusal_message(reason))
-        {:noreply, socket}
-
-      {:error, :not_found, _reason} ->
-        {:noreply, socket}
-    end
-  end
+  def handle_event("show_reschedule_modal", %{"id" => _id} = params, socket),
+    do: {:noreply, RescheduleRequest.show(socket, params, &Policy.can_host_change_time?/1)}
 
   def handle_event("hide_reschedule_modal", _params, socket) do
     {:noreply, ModalHook.hide_modal(socket, :reschedule_request)}
@@ -233,25 +190,23 @@ defmodule TymeslotWeb.Dashboard.BookingsManagementComponent do
   def handle_event("confirm_reschedule_request", _params, socket) do
     user_id = socket.assigns.current_user.id
 
-    case RateLimiter.check(:dashboard_reschedule, user_id) do
-      {:error, :rate_limited, message} ->
-        Flash.error(message)
-        {:noreply, socket}
-
-      :ok ->
-        ModalHook.with_modal_data(socket, :reschedule_request, fn meeting ->
-          {:noreply, RescheduleRequest.send(socket, meeting, &load_meetings/1)}
-        end)
-    end
+    RateLimit.with_rate_limit(RateLimiter.check(:dashboard_reschedule, user_id), socket, fn ->
+      ModalHook.with_modal_data(socket, :reschedule_request, fn meeting ->
+        {:noreply, RescheduleRequest.send(socket, meeting, &load_meetings/1)}
+      end)
+    end)
   end
 
+  # The card is redrawn from the meeting as the list loads it, so it keeps its
+  # guests, participants and badges once the banner is gone.
   def handle_event("dismiss_calendar_sync_banner", %{"id" => meeting_id}, socket) do
-    case Meetings.dismiss_calendar_sync_status(meeting_id, socket.assigns.current_user.id) do
-      {:ok, updated_meeting} ->
-        {:noreply, LiveView.stream_insert(socket, :meetings, updated_meeting)}
+    user_id = socket.assigns.current_user.id
 
-      {:error, _reason} ->
-        {:noreply, socket}
+    with {:ok, _dismissed} <- Meetings.dismiss_calendar_sync_status(meeting_id, user_id),
+         {:ok, %{items: [meeting]}} <- Meetings.list_user_meeting(user_id, meeting_id) do
+      {:noreply, LiveView.stream_insert(socket, :meetings, meeting)}
+    else
+      _not_dismissed -> {:noreply, socket}
     end
   end
 
@@ -284,7 +239,8 @@ defmodule TymeslotWeb.Dashboard.BookingsManagementComponent do
 
     case Meetings.list_user_meetings_by_filter(current_user.id, filter,
            per_page: per_page,
-           after: after_cursor
+           after: after_cursor,
+           booking_page: socket.assigns.page_filter
          ) do
       {:ok, page} ->
         socket =
@@ -329,19 +285,11 @@ defmodule TymeslotWeb.Dashboard.BookingsManagementComponent do
   # Gated on the same per-answer limiter the emailed link uses, so this is
   # not the one write handler in the module a click loop can drive unbounded.
   def handle_event("approve_request", %{"id" => _id} = params, socket) do
-    case RateLimiter.check(:meeting_approval, dashboard_approval_key(socket)) do
-      :ok ->
-        RequestActions.answer(socket, params, &Approval.approve/1,
-          success:
-            dgettext("dashboard_bookings", "Booking confirmed. The invitee has been told."),
-          failure: dgettext("dashboard_bookings", "That request could not be approved."),
-          reload: &load_meetings/1
-        )
-
-      {:error, :rate_limited, message} ->
-        Flash.error(message)
-        {:noreply, socket}
-    end
+    RateLimit.with_rate_limit(
+      RateLimiter.check(:dashboard_meeting_approval, socket.assigns.current_user.id),
+      socket,
+      fn -> RequestActions.approve(socket, params, &load_meetings/1) end
+    )
   end
 
   def handle_event("show_decline_modal", %{"id" => _id} = params, socket) do
@@ -386,24 +334,19 @@ defmodule TymeslotWeb.Dashboard.BookingsManagementComponent do
   end
 
   def handle_event("confirm_decline_request", params, socket) do
-    case RateLimiter.check(:meeting_approval, dashboard_approval_key(socket)) do
-      :ok ->
-        reason = sanitize_decline_reason(Map.get(params, "reason"))
+    RateLimit.with_rate_limit(
+      RateLimiter.check(:dashboard_meeting_approval, socket.assigns.current_user.id),
+      socket,
+      fn ->
+        reason = RequestActions.decline_reason(Map.get(params, "reason"))
 
         ModalHook.with_modal_data(socket, :decline_request, fn meeting ->
           socket
           |> ModalHook.hide_modal(:decline_request)
-          |> RequestActions.answer(%{"id" => meeting.id}, &Approval.decline(&1, reason),
-            success: dgettext("dashboard_bookings", "Request declined. The slot is free again."),
-            failure: dgettext("dashboard_bookings", "That request could not be declined."),
-            reload: &load_meetings/1
-          )
+          |> RequestActions.decline(meeting, reason, &load_meetings/1)
         end)
-
-      {:error, :rate_limited, message} ->
-        Flash.error(message)
-        {:noreply, socket}
-    end
+      end
+    )
   end
 
   # The other half of `RequestActions.answer/4`'s `start_async/3` call: the
@@ -419,11 +362,17 @@ defmodule TymeslotWeb.Dashboard.BookingsManagementComponent do
     ~H"""
     <div id="bookings-management">
       <.dashboard_page icon="hero-clock" title={dgettext("dashboard_common", "Meetings")}>
-        <div class="mb-10">
+        <div class="mb-10 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <%!-- No tab is current while the list shows one linked booking. --%>
           <MeetingListComponents.filter_tabs
             active={if @focus, do: nil, else: @filter}
             awaiting_approval_count={@awaiting_approval_count}
+            target={@myself}
+          />
+          <MeetingListComponents.page_filter
+            :if={@booking_pages != []}
+            pages={@booking_pages}
+            selected={@page_filter}
             target={@myself}
           />
         </div>
@@ -456,10 +405,16 @@ defmodule TymeslotWeb.Dashboard.BookingsManagementComponent do
         cancel_meeting={@cancel_meeting_modal_data}
         show_cancel={@show_cancel_meeting_modal || false}
         cancel_booking_payment={@cancel_booking_payment}
+        cancel_seat_payments={@cancel_seat_payments}
+        cancel_refund_error={@cancel_refund_error}
+        cancel_refund_form={@cancel_refund_form}
         cancelling={@cancelling_meeting != nil}
         decline_request={@decline_request_modal_data}
         show_decline={@show_decline_request_modal || false}
-        declining={@answering_request != nil}
+        declining={
+          @decline_request_modal_data != nil and
+            RequestActions.answering?(@answering_request, @decline_request_modal_data.id)
+        }
         reschedule_request={@reschedule_request_modal_data}
         show_reschedule={@show_reschedule_request_modal || false}
         sending_reschedule={@sending_reschedule}
@@ -468,100 +423,45 @@ defmodule TymeslotWeb.Dashboard.BookingsManagementComponent do
         add_guests={@add_guests_modal_data}
         show_add_guests={@show_add_guests_modal || false}
         staged_guests={@staged_guests}
+        guest_stage_error={@guest_stage_error}
+        guest_stage_input={@guest_stage_input}
         existing_guests={@add_guests_existing}
         profile={@profile}
         time_format={@time_format}
         target={@myself}
+      />
+
+      <SeriesModal.series_modal
+        id="series-modal"
+        show={@show_series_modal}
+        overview={@series_modal_data}
+        timezone={Helpers.get_meeting_timezone(nil, @profile)}
+        time_format={@time_format}
+        target={@myself}
+      />
+      <CancelSeriesModal.cancel_series_modal
+        id="cancel-series-modal"
+        show={@show_cancel_series_modal}
+        data={@cancel_series_modal_data}
+        target={@myself}
+      />
+
+      <.live_component
+        :if={@host_move_meeting}
+        module={HostMoveModal}
+        id="host-move-modal"
+        meeting={@host_move_meeting}
+        timezone={Helpers.get_meeting_timezone(@host_move_meeting, @profile)}
+        time_format={@time_format}
+        user_id={@current_user.id}
+        parent_module={__MODULE__}
+        parent_id={@id}
       />
     </div>
     """
   end
 
   # Private functions
-
-  defp do_cancel_meeting(socket, meeting, params) do
-    booking_payment = socket.assigns.cancel_booking_payment
-
-    case Meetings.resolve_cancellation_refund(booking_payment, params) do
-      {:ok, refund_action} ->
-        socket
-        |> assign(:cancelling_meeting, meeting.id)
-        |> run_cancellation(meeting, refund_action)
-
-      {:error, reason} ->
-        Flash.error(Cancellation.refund_error_message(reason))
-        {:noreply, socket}
-    end
-  end
-
-  defp run_cancellation(socket, meeting, refund_action) do
-    result =
-      Meetings.cancel_meeting_with_refund(
-        meeting,
-        socket.assigns.current_user.id,
-        refund_action
-      )
-
-    Cancellation.emit_confirm(socket.assigns.current_user.id, meeting.id, result)
-    handle_cancellation(socket, meeting, refund_action, result)
-  end
-
-  defp handle_cancellation(socket, _meeting, refund_action, {:ok, _cancelled}) do
-    Flash.info(Cancellation.success_message(refund_action))
-    {:noreply, close_cancel_modal(socket)}
-  end
-
-  # The meeting is cancelled; only the money is outstanding. The modal closes
-  # and the list refreshes as on success, because the cancellation itself did
-  # happen and leaving the dialog open would suggest otherwise.
-  defp handle_cancellation(socket, _meeting, _refund_action, {:error, {:refund_failed, _reason}}) do
-    Flash.error(
-      dgettext(
-        "dashboard_bookings",
-        "Meeting cancelled but refund could not be issued. Please issue the refund manually from your Stripe dashboard."
-      )
-    )
-
-    {:noreply, close_cancel_modal(socket)}
-  end
-
-  # The attendee (or a calendar sync) cancelled the meeting while the modal
-  # was open. Nothing is left to do: the cancellation stopped before the
-  # refund step, so the host is told no refund came from this action.
-  defp handle_cancellation(socket, _meeting, refund_action, {:error, :already_cancelled}) do
-    Flash.info(Cancellation.already_cancelled_message(refund_action))
-    {:noreply, close_cancel_modal(socket)}
-  end
-
-  # The meeting started or ended while the modal was open: retrying cannot
-  # help, so the host is told why. Nothing changed, so the list stands.
-  defp handle_cancellation(socket, _meeting, _refund_action, {:error, reason})
-       when Refusal.is_refusal(reason) do
-    Flash.error(ModalMeeting.refusal_message(reason))
-
-    {:noreply,
-     socket
-     |> assign(cancelling_meeting: nil, cancel_booking_payment: nil)
-     |> ModalHook.hide_modal(:cancel_meeting)}
-  end
-
-  defp handle_cancellation(socket, meeting, _refund_action, {:error, reason}) do
-    Logger.error("cancel_meeting_failed",
-      reason: LogFormat.reason(reason),
-      meeting_id: meeting.id
-    )
-
-    Flash.error(dgettext("dashboard_bookings", "Failed to cancel meeting. Please try again."))
-    {:noreply, assign(socket, :cancelling_meeting, nil)}
-  end
-
-  defp close_cancel_modal(socket) do
-    socket
-    |> assign(:cancelling_meeting, nil)
-    |> assign(:cancel_booking_payment, nil)
-    |> load_meetings()
-    |> ModalHook.hide_modal(:cancel_meeting)
-  end
 
   defp assign_awaiting_approval_count(socket) do
     assign(
@@ -582,7 +482,10 @@ defmodule TymeslotWeb.Dashboard.BookingsManagementComponent do
       %{user_id: current_user.id, filter: filter}
     )
 
-    case fetch_page(socket.assigns.focus, current_user.id, filter, per_page) do
+    case fetch_page(socket.assigns.focus, current_user.id, filter,
+           per_page: per_page,
+           booking_page: socket.assigns.page_filter
+         ) do
       {:ok, page} ->
         :telemetry.execute(
           [:tymeslot, :dashboard, :meetings, :load, :stop],
@@ -620,30 +523,30 @@ defmodule TymeslotWeb.Dashboard.BookingsManagementComponent do
   defp focus_param(param) when is_binary(param) and param != "", do: param
   defp focus_param(_none), do: nil
 
-  defp fetch_page(nil, user_id, filter, per_page),
-    do: Meetings.list_user_meetings_by_filter(user_id, filter, per_page: per_page)
+  defp fetch_page(nil, user_id, filter, opts),
+    do: Meetings.list_user_meetings_by_filter(user_id, filter, opts)
 
-  defp fetch_page(focus, user_id, _filter, _per_page),
+  defp fetch_page(focus, user_id, _filter, _opts),
     do: Meetings.list_user_meeting(user_id, focus)
+
+  # The host's booking pages, for the page filter; none without a profile.
+  defp assign_booking_pages(%{assigns: %{profile: %{id: profile_id}}} = socket),
+    do: assign(socket, :booking_pages, BookingPages.list(profile_id))
+
+  defp assign_booking_pages(socket), do: socket
+
+  # "main" is the host's own page; an id must be one of their pages, so a
+  # crafted value narrows to nothing it should not. Anything else is all pages.
+  defp parse_page_filter("main", _pages), do: :main
+
+  defp parse_page_filter(page, pages) when is_binary(page) do
+    Enum.find_value(pages, fn %{id: id} -> if Integer.to_string(id) == page, do: id end)
+  end
+
+  defp parse_page_filter(_page, _pages), do: nil
 
   @valid_filters ["upcoming", "past", "cancelled", "awaiting_approval"]
 
   defp validate_filter(filter) when filter in @valid_filters, do: {:ok, filter}
   defp validate_filter(_filter), do: {:error, "Invalid filter option"}
-
-  # Shares the emailed link's per-answer limiter (`meeting_approval:...`) but
-  # under a `"dashboard:"`-prefixed identifier keyed on the host, since the
-  # dashboard has an authenticated user and no client IP: the two surfaces
-  # cannot exhaust each other's budget.
-  defp dashboard_approval_key(socket), do: "dashboard:#{socket.assigns.current_user.id}"
-
-  # A crafted socket frame can send a non-binary `reason` (e.g. a
-  # `reason[x]=y` payload arrives as a map, not a string) or one containing a
-  # null byte, which PostgreSQL rejects even though it is valid UTF-8.
-  # Anything but a clean string is treated as no reason given rather than
-  # reaching `Approval.decline/2` and crashing the LiveView.
-  defp sanitize_decline_reason(reason) when is_binary(reason),
-    do: String.replace(reason, "\x00", "")
-
-  defp sanitize_decline_reason(_reason), do: nil
 end

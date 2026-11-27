@@ -5,6 +5,10 @@ defmodule Tymeslot.Factory do
 
   use ExMachina.Ecto, repo: Tymeslot.Repo
   use Tymeslot.Factory.Fork
+  use Tymeslot.Factory.IntegrationDeliveryFactories
+  use Tymeslot.Factory.MeetingPaymentFactories
+  use Tymeslot.Factory.PollFactories
+  use Tymeslot.Factory.VideoIntegrationFactories
 
   alias Ecto.UUID
   alias Tymeslot.Auth.{UserSchema, UserSessionSchema}
@@ -13,33 +17,24 @@ defmodule Tymeslot.Factory do
   alias Tymeslot.Availability.AvailabilityScheduleSchema
   alias Tymeslot.Availability.TimeOffPeriodSchema
   alias Tymeslot.Availability.WeeklyAvailabilitySchema
+  alias Tymeslot.BookingPages.BookingPageMeetingTypeSchema
+  alias Tymeslot.BookingPages.BookingPageSchema
+  alias Tymeslot.BookingSeries.SeriesSchema
+  alias Tymeslot.Factory.TokenHash
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventSchema
-  alias Tymeslot.Integrations.Video.VideoIntegrationSchema
-  alias Tymeslot.MeetingPayments.BookingPaymentSchema
-  alias Tymeslot.MeetingPayments.ConnectAccountSchema
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Meetings.ParticipantSchema
   alias Tymeslot.MeetingTypes.LocationOption
   alias Tymeslot.MeetingTypes.MeetingTypeSchema
   alias Tymeslot.Payments.PaymentTransactionSchema
-  alias Tymeslot.Polls.PollParticipantSchema
-  alias Tymeslot.Polls.PollSchema
-  alias Tymeslot.Polls.PollTimeSlotSchema
-  alias Tymeslot.Polls.PollVoteSchema
   alias Tymeslot.Profiles
   alias Tymeslot.Profiles.ProfileSchema
   alias Tymeslot.Security.Encryption
   alias Tymeslot.Security.Password
   alias Tymeslot.Security.Token
-  alias Tymeslot.Slack.SlackDeliverySchema
-  alias Tymeslot.Slack.SlackIntegrationSchema
-  alias Tymeslot.Telegram.TelegramDeliverySchema
-  alias Tymeslot.Telegram.TelegramIntegrationSchema
   alias Tymeslot.ThemeCustomizations.ThemeCustomizationSchema
   alias Tymeslot.Venues.VenueSchema
-  alias Tymeslot.Webhooks.WebhookDeliverySchema
-  alias Tymeslot.Webhooks.WebhookSchema
 
   # Every factory user carries the same password, so hashing it per insert buys
   # nothing: bcrypt is deliberately slow, and the suite builds users in the
@@ -77,7 +72,7 @@ defmodule Tymeslot.Factory do
       attendee_timezone: "America/New_York",
       attendee_locale: "en",
       reschedule_url: sequence(:reschedule_url, &"https://example.com/reschedule/token#{&1}"),
-      status: "confirmed",
+      status: :confirmed,
       ical_sequence: 0,
       last_notified_state: %{}
     }
@@ -95,6 +90,20 @@ defmodule Tymeslot.Factory do
     build(:meeting, status: status)
   end
 
+  @doc """
+  A booking held for email verification, its 30-minute hold just begun.
+  Pass `verification_deadline_at` to place the deadline elsewhere.
+  """
+  @spec awaiting_verification_meeting_factory(map()) :: Tymeslot.Meetings.MeetingSchema.t()
+  def awaiting_verification_meeting_factory(attrs) do
+    %{
+      status: :awaiting_verification,
+      verification_deadline_at: DateTime.add(DateTime.utc_now(:second), 30, :minute)
+    }
+    |> Map.merge(Map.new(attrs))
+    |> meeting_factory()
+  end
+
   @spec past_meeting_factory() :: Tymeslot.Meetings.MeetingSchema.t()
   def past_meeting_factory do
     start_time = DateTime.utc_now() |> DateTime.add(-1, :day) |> DateTime.truncate(:second)
@@ -103,7 +112,7 @@ defmodule Tymeslot.Factory do
     build(:meeting,
       start_time: start_time,
       end_time: end_time,
-      status: "completed"
+      status: :completed
     )
   end
 
@@ -115,18 +124,18 @@ defmodule Tymeslot.Factory do
     build(:meeting,
       start_time: start_time,
       end_time: end_time,
-      status: "confirmed"
+      status: :confirmed
     )
   end
 
   @spec cancelled_meeting_factory() :: Tymeslot.Meetings.MeetingSchema.t()
   def cancelled_meeting_factory do
-    build(:meeting, status: "cancelled")
+    build(:meeting, status: :cancelled)
   end
 
   @spec pending_meeting_factory() :: Tymeslot.Meetings.MeetingSchema.t()
   def pending_meeting_factory do
-    build(:meeting, status: "pending")
+    build(:meeting, status: :pending)
   end
 
   @spec group_meeting_factory() :: Tymeslot.Meetings.MeetingSchema.t()
@@ -156,7 +165,24 @@ defmodule Tymeslot.Factory do
     }
     |> merge_attributes(attrs)
     |> evaluate_lazy_attributes()
-    |> put_token_hash(:management_token, :management_token_hash)
+    |> TokenHash.put(:management_token, :management_token_hash)
+  end
+
+  @doc "A weekly two-session booking series without its sessions; pass `organizer_user`."
+  @spec booking_series_factory() :: SeriesSchema.t()
+  def booking_series_factory do
+    %SeriesSchema{
+      uid: UUID.generate(),
+      organizer_user: build(:user),
+      mode: :recurring,
+      frequency: :weekly,
+      interval: 1,
+      occurrences_count: 2,
+      attendee_name: "Ada Lovelace",
+      attendee_email: "ada@example.com",
+      attendee_timezone: "Etc/UTC",
+      attendee_locale: "en"
+    }
   end
 
   @spec user_factory() :: Tymeslot.Auth.UserSchema.t()
@@ -224,7 +250,7 @@ defmodule Tymeslot.Factory do
     struct!(
       %LocationOption{
         id: UUID.generate(),
-        kind: "video",
+        kind: :video,
         label: "Video call",
         video_integration_ids: integrations |> List.wrap() |> Enum.map(& &1.id),
         position: 0
@@ -245,7 +271,7 @@ defmodule Tymeslot.Factory do
     struct!(
       %LocationOption{
         id: UUID.generate(),
-        kind: "in_person",
+        kind: :in_person,
         label: "In person",
         venue_ids: Enum.map(venues, & &1.id),
         position: 0
@@ -304,28 +330,6 @@ defmodule Tymeslot.Factory do
     }
   end
 
-  @spec video_integration_factory() :: Tymeslot.Integrations.Video.VideoIntegrationSchema.t()
-  def video_integration_factory do
-    api_key = sequence(:api_key, &"api_key_#{&1}")
-
-    %VideoIntegrationSchema{
-      name: sequence(:video_name, &"Video #{&1}"),
-      provider: "mirotalk",
-      base_url: "https://video.example.com",
-      api_key_encrypted: Encryption.encrypt(api_key),
-      tenant_id_encrypted: Encryption.encrypt("test-tenant-id"),
-      client_id_encrypted: Encryption.encrypt("test-client-id"),
-      client_secret_encrypted: Encryption.encrypt("test-client-secret"),
-      teams_user_id_encrypted: Encryption.encrypt("test-teams-user-id"),
-      access_token_encrypted: Encryption.encrypt("test-access-token"),
-      refresh_token_encrypted: Encryption.encrypt("test-refresh-token"),
-      provider_account_id: sequence(:video_account_id, &"video-account-#{&1}"),
-      is_active: true,
-      settings: %{},
-      user: build(:user)
-    }
-  end
-
   @spec availability_schedule_factory() ::
           Tymeslot.Availability.AvailabilityScheduleSchema.t()
   def availability_schedule_factory do
@@ -364,7 +368,7 @@ defmodule Tymeslot.Factory do
   def availability_override_factory do
     %AvailabilityOverrideSchema{
       date: Date.add(Date.utc_today(), 1),
-      override_type: "unavailable",
+      override_type: :unavailable,
       reason: "Out of office",
       schedule: build(:availability_schedule)
     }
@@ -415,85 +419,22 @@ defmodule Tymeslot.Factory do
     |> evaluate_lazy_attributes()
   end
 
-  @spec webhook_factory() :: Tymeslot.Webhooks.WebhookSchema.t()
-  def webhook_factory do
-    %WebhookSchema{
-      name: sequence(:webhook_name, &"Webhook #{&1}"),
-      url: sequence(:webhook_url, &"https://example.com/webhook/#{&1}"),
-      events: ["meeting.created", "meeting.cancelled"],
-      is_active: true,
-      webhook_token_encrypted: <<1, 2, 3>>,
-      user: build(:user)
+  @spec booking_page_factory() :: Tymeslot.BookingPages.BookingPageSchema.t()
+  def booking_page_factory do
+    %BookingPageSchema{
+      name: sequence(:booking_page_name, &"Page #{&1}"),
+      slug: sequence(:booking_page_slug, &"page-#{&1}"),
+      booking_theme: "1",
+      profile: build(:profile)
     }
   end
 
-  # Takes the attrs so a `link_token` given to the factory is stored as the
-  # hash the row is looked up by, as the changeset would store it.
-  @spec telegram_integration_factory(map()) :: TelegramIntegrationSchema.t()
-  def telegram_integration_factory(attrs) do
-    %TelegramIntegrationSchema{
-      name: sequence(:telegram_name, &"Telegram #{&1}"),
-      bot_mode: "own",
-      bot_token_encrypted: Encryption.encrypt("1234567890:ABCdefGHIjklMNOpqrSTUvwxyz123456789"),
-      chat_id: sequence(:telegram_chat_id, &"#{&1 + 100_000}"),
-      events: ["meeting.created", "meeting.cancelled"],
-      is_active: true,
-      user: build(:user)
-    }
-    |> merge_attributes(attrs)
-    |> evaluate_lazy_attributes()
-    |> put_token_hash(:link_token, :link_token_hash)
-  end
-
-  @spec slack_integration_factory() :: SlackIntegrationSchema.t()
-  def slack_integration_factory do
-    %SlackIntegrationSchema{
-      name: sequence(:slack_name, &"Slack #{&1}"),
-      app_mode: "oauth",
-      bot_token_encrypted: Encryption.encrypt("xoxb-test-token"),
-      team_id: sequence(:slack_team_id, &"T#{&1 + 100_000}"),
-      team_name: "Test Workspace",
-      channel_id: sequence(:slack_channel_id, &"C#{&1 + 100_000}"),
-      channel_name: "#bookings",
-      events: ["meeting.created", "meeting.cancelled", "meeting.rescheduled"],
-      is_active: true,
-      user: build(:user)
-    }
-  end
-
-  @spec telegram_delivery_factory() :: TelegramDeliverySchema.t()
-  def telegram_delivery_factory do
-    %TelegramDeliverySchema{
-      integration: build(:telegram_integration),
-      event_type: "meeting.created",
-      message_text: "Test message",
-      response_status: 200,
-      attempt_count: 1,
-      inserted_at: DateTime.utc_now()
-    }
-  end
-
-  @spec slack_delivery_factory() :: SlackDeliverySchema.t()
-  def slack_delivery_factory do
-    %SlackDeliverySchema{
-      integration: build(:slack_integration),
-      event_type: "meeting.created",
-      message_blocks: %{"blocks" => []},
-      response_status: 200,
-      attempt_count: 1,
-      inserted_at: DateTime.utc_now()
-    }
-  end
-
-  @spec webhook_delivery_factory() :: Tymeslot.Webhooks.WebhookDeliverySchema.t()
-  def webhook_delivery_factory do
-    %WebhookDeliverySchema{
-      webhook: build(:webhook),
-      event_type: "meeting.created",
-      payload: %{"test" => true},
-      response_status: 200,
-      attempt_count: 1,
-      inserted_at: DateTime.utc_now()
+  @spec booking_page_meeting_type_factory() ::
+          Tymeslot.BookingPages.BookingPageMeetingTypeSchema.t()
+  def booking_page_meeting_type_factory do
+    %BookingPageMeetingTypeSchema{
+      booking_page: build(:booking_page),
+      meeting_type: build(:meeting_type)
     }
   end
 
@@ -503,112 +444,9 @@ defmodule Tymeslot.Factory do
       user: build(:user),
       amount: 1000,
       product_identifier: "pro_plan",
-      status: "pending",
+      status: :pending,
       metadata: %{},
       stripe_id: sequence(:stripe_id, &"sess_#{&1}")
     }
-  end
-
-  @spec connect_account_factory() :: Tymeslot.MeetingPayments.ConnectAccountSchema.t()
-  def connect_account_factory do
-    %ConnectAccountSchema{
-      stripe_account_id: sequence(:stripe_account_id, &"acct_#{&1}"),
-      country: "ch",
-      default_currency: "chf",
-      charges_enabled: false,
-      payouts_enabled: false,
-      details_submitted: false,
-      status: "active",
-      user: build(:user)
-    }
-  end
-
-  @spec booking_payment_factory() :: Tymeslot.MeetingPayments.BookingPaymentSchema.t()
-  def booking_payment_factory do
-    %BookingPaymentSchema{
-      stripe_account_id: sequence(:bp_stripe_account_id, &"acct_#{&1}"),
-      host_user_id: sequence(:bp_host_user_id, & &1),
-      host_email: sequence(:bp_host_email, &"host#{&1}@test.com"),
-      host_name: "Host",
-      attendee_email: sequence(:bp_attendee_email, &"attendee#{&1}@test.com"),
-      attendee_name: "Attendee",
-      meeting_type_name: "Consult",
-      booking_theme_id: "1",
-      amount_cents: 5000,
-      currency: "eur",
-      application_fee_cents: 25,
-      status: "pending",
-      refunded_amount_cents: 0
-    }
-  end
-
-  # A settled charge, which is what the refund flow acts on.
-  @spec paid_booking_payment_factory() :: Tymeslot.MeetingPayments.BookingPaymentSchema.t()
-  def paid_booking_payment_factory do
-    struct!(booking_payment_factory(),
-      stripe_charge_id: sequence(:bp_stripe_charge_id, &"ch_#{&1}"),
-      status: "paid",
-      paid_at: DateTime.utc_now(:second)
-    )
-  end
-
-  @spec poll_factory(map()) :: Tymeslot.Polls.PollSchema.t()
-  def poll_factory(attrs) do
-    %PollSchema{
-      title: "Team sync",
-      duration_minutes: 30,
-      timezone: "Etc/UTC",
-      status: :open,
-      token: Token.generate(24),
-      user: build(:user)
-    }
-    |> merge_attributes(attrs)
-    |> evaluate_lazy_attributes()
-    |> put_token_hash(:token, :token_hash)
-  end
-
-  @spec poll_time_slot_factory() :: Tymeslot.Polls.PollTimeSlotSchema.t()
-  def poll_time_slot_factory do
-    start_time = DateTime.utc_now() |> DateTime.add(1, :day) |> DateTime.truncate(:second)
-    end_time = DateTime.add(start_time, 1, :hour)
-
-    %PollTimeSlotSchema{
-      start_time: start_time,
-      end_time: end_time,
-      position: sequence(:poll_slot_position, & &1),
-      poll: build(:poll)
-    }
-  end
-
-  @spec poll_participant_factory(map()) :: Tymeslot.Polls.PollParticipantSchema.t()
-  def poll_participant_factory(attrs) do
-    %PollParticipantSchema{
-      name: sequence(:poll_participant_name, &"Participant #{&1}"),
-      email: sequence(:poll_participant_email, &"participant#{&1}@example.com"),
-      token: Token.generate(24),
-      locale: "en",
-      poll: build(:poll)
-    }
-    |> merge_attributes(attrs)
-    |> evaluate_lazy_attributes()
-    |> put_token_hash(:token, :token_hash)
-  end
-
-  @spec poll_vote_factory() :: Tymeslot.Polls.PollVoteSchema.t()
-  def poll_vote_factory do
-    %PollVoteSchema{
-      response: :yes,
-      participant: build(:poll_participant),
-      time_slot: build(:poll_time_slot)
-    }
-  end
-
-  # A token is looked up by its hash, which factories bypassing the changeset
-  # have to store themselves. An explicit hash in the attrs wins.
-  defp put_token_hash(record, field, hash_field) do
-    case {Map.fetch!(record, field), Map.fetch!(record, hash_field)} do
-      {token, nil} when is_binary(token) -> Map.put(record, hash_field, Token.hash_token(token))
-      _no_token_or_hash_given -> record
-    end
   end
 end

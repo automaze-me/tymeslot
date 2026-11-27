@@ -10,29 +10,39 @@ defmodule Tymeslot.Notifications.EmailHandlers do
 
   alias Tymeslot.Emails.EmailActions
   alias Tymeslot.Notifications.Email.AuthEmails
+  alias Tymeslot.Notifications.Email.BookingVerificationEmails
+  alias Tymeslot.Notifications.Email.CancellationEmails
   alias Tymeslot.Notifications.Email.EndChangeEmails
   alias Tymeslot.Notifications.Email.GroupMeetingEmails
   alias Tymeslot.Notifications.Email.GuestEmails
   alias Tymeslot.Notifications.Email.IntegrationEmails
   alias Tymeslot.Notifications.Email.MeetingEmails
+  alias Tymeslot.Notifications.Email.OnboardingEmails
+  alias Tymeslot.Notifications.Email.PlannedSessionEmails
   alias Tymeslot.Notifications.Email.PollEmails
   alias Tymeslot.Notifications.Email.RescheduleEmails
   alias Tymeslot.Notifications.Email.RescheduleRequestEmails
   alias Tymeslot.Notifications.Email.SeatJobs
+  alias Tymeslot.Notifications.Email.SeriesEmails
 
   # The handlers that declare some of their discards an expected end of the
   # job. `AdminEmails` discards nothing of its own.
   @declaring_handlers [
     AuthEmails,
+    BookingVerificationEmails,
+    CancellationEmails,
     EndChangeEmails,
     GroupMeetingEmails,
     GuestEmails,
     IntegrationEmails,
     MeetingEmails,
+    OnboardingEmails,
+    PlannedSessionEmails,
     PollEmails,
     RescheduleEmails,
     RescheduleRequestEmails,
-    SeatJobs
+    SeatJobs,
+    SeriesEmails
   ]
 
   @doc """

@@ -67,6 +67,7 @@ Genitive singular and genitive plural are given wherever a translator will need 
 | backups (of data) | **zálohování dat** **[DECIDED]**, never bare *zálohy*, which on our site always means deposits: *aktualizace a zálohování dat*, *s automatickým zálohováním dat* | n. | zálohování dat | n/a | n/a |
 | payment | **platba** | f. | platby | platby | plateb |
 | refund | **vrácení platby**; *Refunded* → **Vráceno** | n. | vrácení | n/a | n/a |
+| dispute / chargeback (a cardholder contesting a payment) | **spor** **[DECIDED]**, never *reklamace* (a complaint to the seller) and never the verb *sporovat*: *Byl zahájen spor*, *Držitel karty zahájil spor o …*; *Disputed* (status) → **Ve sporu**, as an adjective **sporný** (*Sporná částka*); *under dispute* → *k platbě probíhá spor*; *lost in a dispute* → *strženo po prohraném sporu* (in a sentence); as a label, *Lost in a dispute:* → **Strženo po prohraném sporu:** | m.i. | sporu | spory | sporů |
 | subscription | **předplatné** (adjectival declension: gen. **předplatného**, dat. předplatnému) | n. | předplatného | n/a | n/a |
 | plan (pricing tier) | **tarif** | m.i. | tarifu | tarify | tarifů |
 | trial | **zkušební období** | n. | zkušebního období | n/a | n/a |
@@ -105,6 +106,18 @@ Genitive singular and genitive plural are given wherever a translator will need 
 | break (in the availability grid) | **přestávka** (f., gen. pl. přestávek), kept distinct from *časová rezerva* |
 | booking page / link / flow | **rezervační stránka** / **rezervační odkaz** / **průběh rezervace** |
 | available times | **Volné termíny** |
+| bookable times (the hatched calendar layer for one meeting type) | **termíny k rezervaci**; the pill *Bookable* → **K rezervaci**. Never *volné termíny* here: *free* is the opposite of *busy* |
+| Layers (calendar rail heading) | **Vrstvy** |
+| open for booking (organiser opens extra time) | **otevřít pro rezervace** (button and kind label); the draft title and toasts use a colon frame: *Open for %{name}* → **Otevřeno pro: %{name}**. *Just this once* → **Jen tentokrát**, *Every week* → **Každý týden** |
+| Treat as (Busy / Free on a read-only all-day event) | **Považovat za** + **Obsazeno** / **Volno**; *Treated as busy for bookings* → **Pro rezervace se počítá jako obsazeno** |
+| block this time / Blocked | **zablokovat tento čas** (button, toasts *Zablokováno*); the default event title *Blocked* → **Blokováno**; *Unblocked* → **Odblokováno** |
+| Request / Expired (pills on a booking request) | **Žádost** / **Vypršeno** (as in *dashboard_bookings*); screen-reader fragments: **žádost čeká na vaši odpověď**, **žádost vypršela bez odpovědi** |
+| tell guests (notify guests of a change to an event) | **informovat hosty**: *Tell guests* → **Informovat hosty**, *Delete and tell guests* → **Smazat a informovat hosty**, *Couldn't tell guests* → **Hosty se nepodařilo informovat**, *Guests won't be told* → **Hosté nebudou informováni**; *without telling them* → **bez upozornění**. `hosty` here is the accusative plural of **host** (guest), never **hostitel** (host), which is the organiser |
+| update (the message guests get about a change) | **oznámení o změnách** (n., so *toto oznámení … nečeká*); where the string says guests receive it by e-mail, **e-mail o změnách** (*Guests will get an update.* → **Hosté dostanou e-mail o změnách.**). Never *aktualizace*, which reads as a software update |
+| Tymeslot meeting (a booked meeting sent from the calendar, with guests and an invitation) | **schůzka Tymeslot** (uninflected brand after the noun): *Send as a Tymeslot meeting* → **Odeslat jako schůzku Tymeslot**, *Add a guest to send a Tymeslot meeting.* → **Pro odeslání schůzky Tymeslot přidejte hosta.** A plain entry in the connected calendar stays **událost**; never call a Tymeslot meeting *událost Tymeslot* or a calendar event *schůzka* |
+| Syncing (status: a calendar write the provider has not confirmed yet) | **Probíhá synchronizace** as the tooltip and screen-reader label, no ellipsis; in a sentence **Probíhá synchronizace s vaším kalendářem.** The bare in-flight **Synchronizace…** (§ Verbs) is for a progress line with an ellipsis |
+| Preview / Live Preview | **náhled** (m.i.): *Theme Preview* → **Náhled motivu**, *No preview yet* → **Zatím žádný náhled**; *Live Preview* (the panel that updates as you edit) → **Živý náhled**, in running text lowercase **v živém náhledu**. Never *preview* or *živé zobrazení* |
+| hatched (times on the calendar) | **vyšrafovaný**: *ve vyšrafovaných časech* |
 | Available / Unavailable (a day or slot badge) | **K dispozici** / **Není k dispozici**: gender-neutral, so it is safe on *den*, *termín* and *schůzka* alike |
 | Unlisted | **Neveřejné** |
 | Default (badge / option label) | **Výchozí** |
@@ -123,6 +136,47 @@ Genitive singular and genitive plural are given wherever a translator will need 
 | ad trackers | **reklamní sledovací prvky** (*bez reklamních sledovacích prvků*); avoid *trackery* |
 | managed cloud / self-hosted version | **spravovaný cloud** / **verze pro vlastní server** |
 | `+%{count} more` | **`+%{count} dalších`** in all three plural forms: the elided noun differs per surface (událost f., účastník m., kalendář m.), so no agreeing form is right everywhere; the invariant genitive plural is the convention |
+| translation (noun; booking-page languages) | **překlad** (m.i., pl. **překlady**); *%{language} translations* → **Překlady: %{language}**, *Your %{language} translations* → **Vaše překlady (%{language})**: `%{language}` is filled with the language's own name and can't be declined |
+| translate | **přeložit** (pf.) / **překládat** (impf.); *%{translated}/%{total} translated* → **Přeloženo %{translated}/%{total}** |
+| original language (the language the host writes their texts in) | **původní jazyk** (m.i.); *in %{language}* → **v původním jazyce (%{language})**; the original text is **originál** (*v originále*); the badge beside that language is **původní**, agreeing with *jazyk* |
+| translation language (a language the host translates into) | **jazyk překladu** (pl. **jazyky překladu**) |
+| language switcher (the visitor-facing control on the booking page) | **přepínač jazyka** (m.i.) |
+| Outdated (a translation whose original changed) | **Neaktuální**, never *zastaralý*; counted **%{count} neaktuální text / neaktuální texty / neaktuálních textů** |
+| Missing (a text not translated yet) | **Chybí** as the status pill; attributive **chybějící** (*Jen chybějící nebo neaktuální*) |
+| Translated (status) | **Přeloženo** (impersonal neuter, safe for any text) |
+| Review (the link to a language's review page) | **Zkontrolovat** |
+
+### Booking series
+
+A **series** is several sessions of one meeting type that a booker books with a host in one go; each **session** is one meeting of that series. The terms below are the ones `emails_booking_series` uses; keep them in every series string.
+
+| English | cs |
+|---|---|
+| session (one meeting within a booking series) | **termín** (m. inanimate: *termín / termíny / termínů*; `Termín %{position} z %{count}`, `Zrušit termín`, `Spravovat všechny termíny`). Never `schůzka` for a session of a series, so it matches `booking_errors` |
+| series (a booking series) | **série** (`Nová série`) |
+
+### Booking pages (a host's extra pages)
+
+A host has one **main page** at `/<username>` and may add extra **booking pages**, each at `/<username>/<page>` with its own theme and meeting types. An extra page is still a booking page, so it uses the same noun as the generic entry; the main page is told apart by its name, never by a different noun.
+
+| English | cs |
+|---|---|
+| booking page (any public page guests book through, extra or main) | **rezervační stránka** (plural **rezervační stránky**) |
+| main page (the host's own page at `/<username>`, as opposed to their extra booking pages) | **Hlavní stránka** (always with the qualifier; never the bare word for *home page*) |
+| draft (a booking page not public yet because it lists no meeting type) | **Koncept** (same word as the poll draft) |
+| address (the URL path of a page, `/<username>/<page>`) | **Adresa** (nikdy `URL` ani `cesta`; e-mailová adresa a adresa místa konání jsou jiné věci a mají vlastní překlad) |
+
+### Setup wizard (`onboarding_wizard`)
+
+| English | cs |
+|---|---|
+| booking link | **rezervační odkaz** (the generic entry above); in the wizard, where the context is clear, plain **odkaz** |
+| link (the field that was *username*: the `/<link>` part of the booking page address) | **odkaz**: *Your link* → **Váš odkaz**, *Someone already has this link* → **Tento odkaz už někdo má**; never *uživatelské jméno* in the wizard |
+| keep (your link: save it somewhere you will find it again) | **uložit si**: *Or keep it for later* → **Nebo si ho uložte na později**, *Send or keep your link first* → **Nejdřív odkaz pošlete nebo si ho uložte**; never *ponechat*, which is *keep* as opposed to *remove* |
+| Live (the step name, the badge, and *go live* / *is live*) | **online** **[DECIDED]**: step and badge **Online**, *You're live* → **Jste online**, *Almost live* → **Téměř online**, *isn't live yet* → **zatím není online**, *goes live* → **bude online**. The dashboard's *goes live* for a draft booking page stays **zveřejní se** |
+| free/busy | **volno/obsazeno** (*Free/busy feed* → **Kanál volno/obsazeno**); *when you're busy* → **kdy máte obsazeno** (never *zaneprázdnění*, which forces a gender); *free times* → **volné termíny** |
+| app-specific password (Apple) | **heslo pro konkrétní aplikaci**, Apple's own term; the section is **Hesla pro konkrétní aplikace**. Apple ID / Apple Account → **účet Apple** (*Apple ID email* → **E-mail účtu Apple**, *Apple ID password* → **heslo k účtu Apple**) |
+| text the host sends to someone they know (the share message and its subject) | **tykání**, the one sanctioned exception to §1: *Hi %{name}, you can pick a time with me here: %{url}* → **Ahoj %{name}, tady si u mě můžeš vybrat termín: %{url}**. The e-mail signature line (*Book a time with me: %{url}*) addresses strangers and stays formal: **Rezervujte si u mě termín: %{url}** |
 
 ### Verbs: always give the aspect the string needs
 
@@ -244,7 +298,9 @@ Also verbatim, established by the other termbases and applying equally here: Qui
 
 When a setup instruction tells the user to click something inside another company's product, the label must match what that product actually shows in Czech. Invent one and the user hunts for a menu item that does not exist.
 
-> **Open items: verify before shipping.** `dashboard_calendar_providers` references Apple's `Sign-In and Security → App-Specific Passwords` and mailbox.org's `Settings → Security`. The plausible Czech renderings are **`Přihlášení a zabezpečení → Hesla pro aplikace`** and **`Nastavení → Zabezpečení`**, but neither has been checked against the vendor's own Czech surface. Apple's web (`account.apple.com`) and its iOS/macOS Settings wording differ from each other, as the German termbase records. Confirm on Apple's Czech support pages before treating these as settled; mailbox.org has no Czech UI at all, so keep its English label and add a Czech gloss in parentheses.
+> **Apple: verified [DECIDED].** Apple's Czech support page for app-specific passwords (support.apple.com/cs-cz/102654) reads *V části Přihlášení a zabezpečení vyberte Hesla pro konkrétní aplikace* and *Vygenerovat heslo pro konkrétní aplikaci*, and calls the account **účet Apple** (no *Apple ID*). Use exactly **`Přihlášení a zabezpečení → Hesla pro konkrétní aplikace`**, never *Hesla pro aplikace*. Apple's iOS/macOS Settings wording may still differ from the web, as the German termbase records.
+>
+> **Open item: mailbox.org** has no Czech UI at all, so keep its English label (`Settings → Security`) and add a Czech gloss in parentheses.
 
 ---
 

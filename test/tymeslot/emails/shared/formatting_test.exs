@@ -125,6 +125,11 @@ defmodule Tymeslot.Emails.Shared.FormattingTest do
       assert Formatting.format_date_short(~D[2024-01-05], "pt") == "5/1"
     end
 
+    test "Spanish locale uses slash-separated day/month format" do
+      assert Formatting.format_date_short(~D[2024-11-25], "es") == "25/11"
+      assert Formatting.format_date_short(~D[2024-01-05], "es") == "5/1"
+    end
+
     test "works with DateTime input" do
       assert Formatting.format_date_short(~U[2024-11-25 14:30:00Z], "en") == "25 Nov"
       assert Formatting.format_date_short(~U[2024-11-25 14:30:00Z], "de") == "25.11."
@@ -175,6 +180,17 @@ defmodule Tymeslot.Emails.Shared.FormattingTest do
       datetime = DateTime.from_naive!(~N[2024-11-25 14:30:00], "America/New_York")
 
       assert Formatting.format_time(datetime, "en") == "02:30 PM EST"
+    end
+  end
+
+  describe "format_reminder_label/2" do
+    # The label follows a preposition ("за 1 годину до початку"), so a case
+    # language takes the accusative, not a bare duration's nominative.
+    test "inflects the lead time for the sentence it goes into" do
+      assert Formatting.format_reminder_label(%{value: 1, unit: "hours"}, "uk") == "1 годину"
+      assert Formatting.format_duration(60, "uk") != "1 годину"
+      assert Formatting.format_reminder_label(%{value: 1, unit: "days"}, "uk") == "1 день"
+      assert Formatting.format_reminder_label(%{value: 30, unit: "minutes"}, "en") == "30 minutes"
     end
   end
 
@@ -360,8 +376,8 @@ defmodule Tymeslot.Emails.Shared.FormattingTest do
     end
 
     test "formats zero-decimal currencies without division" do
-      assert Formatting.format_currency(1500, "jpy") == "¥1500"
-      assert Formatting.format_currency(1000, "krw") == "₩1000"
+      assert Formatting.format_currency(1500, "jpy") == "¥1,500"
+      assert Formatting.format_currency(1000, "krw") == "₩1,000"
     end
 
     test "defaults to EUR when currency is nil" do
@@ -399,7 +415,7 @@ defmodule Tymeslot.Emails.Shared.FormattingTest do
     end
 
     test "9_999_999 cents formats without floating-point rounding errors" do
-      assert Formatting.format_currency(9_999_999, "eur") == "€99999.99"
+      assert Formatting.format_currency(9_999_999, "eur") == "€99,999.99"
     end
 
     test "-50 cents (partial refund display) formats with leading sign" do

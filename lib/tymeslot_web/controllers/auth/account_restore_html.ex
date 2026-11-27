@@ -12,6 +12,8 @@ defmodule TymeslotWeb.AccountRestoreHTML do
 
   import TymeslotWeb.Shared.Auth.LayoutComponents, only: [auth_card_layout: 1]
 
+  alias TymeslotWeb.Helpers.LocaleFormat
+
   attr :deletion_date, :string, required: true
   attr :error, :string, default: nil
 
@@ -24,14 +26,19 @@ defmodule TymeslotWeb.AccountRestoreHTML do
         <p class="text-center text-token-base text-tymeslot-600">
           {dgettext(
             "auth",
-            "Your account is in the process of being deleted (scheduled for %{date}). If you want to keep it, restore it here.",
-            date: @deletion_date
+            "Your account is in the process of being deleted (scheduled for %{for_date}). If you want to keep it, restore it here.",
+            for_date:
+              LocaleFormat.with_article(
+                @deletion_date,
+                :none,
+                Gettext.get_locale(TymeslotWeb.Gettext)
+              )
           )}
         </p>
 
         <.info_box :if={@error} variant={:error} class="mb-0 text-left">{@error}</.info_box>
 
-        <form method="post" action={~p"/auth/restore"}>
+        <form method="post" action={~p"/auth/restore"} novalidate>
           <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
           <.action_button type="submit" class="w-full">
             {dgettext("auth", "Restore my account")}
@@ -70,7 +77,7 @@ defmodule TymeslotWeb.AccountRestoreHTML do
 
   defp sign_out(assigns) do
     ~H"""
-    <form method="post" action={~p"/auth/logout"}>
+    <form method="post" action={~p"/auth/logout"} novalidate>
       <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
       <input type="hidden" name="_method" value="delete" />
       <.action_button type="submit" variant={:secondary} class="w-full">

@@ -33,27 +33,71 @@ defmodule Tymeslot.Meetings.Guests do
   alias Tymeslot.Meetings.Seats
   alias Tymeslot.Repo
   alias Tymeslot.Security.FieldValidators.EmailValidator
+  alias Tymeslot.Validation.Constraints
 
   @pubsub Tymeslot.PubSub
 
-  @max_guests 10
+  @max_guests Constraints.guests_per_booking_range().last
+  @default_booking_guests Constraints.default_guests_per_booking()
+
+  @typedoc """
+  A guest to insert: a bare address, or an address with the name its owner
+  gave, which their emails and the host's dashboard then use, and optionally
+  the guest's own `locale` and `timezone`, which their emails are then
+  written in rather than the attendee's.
+  """
+  @type entry ::
+          String.t()
+          | %{
+              required(:email) => String.t(),
+              required(:name) => String.t() | nil,
+              optional(:locale) => String.t() | nil,
+              optional(:timezone) => String.t() | nil
+            }
 
   @typedoc "Aggregate RSVP counts for a meeting's guest list."
   @type summary :: GuestSchema.summary()
 
-  @doc "The maximum number of guests allowed on a single booking."
+  @doc """
+  The most guests a single meeting can have: what the host may invite to
+  their own meetings, and the highest limit a meeting type can set for the
+  bookings on its public page (`limit_for/1`).
+  """
   @spec max_guests() :: pos_integer()
   def max_guests, do: @max_guests
+
+  @doc """
+  How many guests one booking on the public page may bring when its meeting
+  type sets no limit of its own: fewer than `max_guests/0`, since the booker
+  can be anyone and every guest is emailed.
+  """
+  @spec default_booking_limit() :: pos_integer()
+  def default_booking_limit, do: @default_booking_guests
+
+  @doc """
+  How many guests one booking of `meeting_type` may bring: the host's own
+  limit for the type (`max_guests_per_booking`, at most `max_guests/0`), or
+  `default_booking_limit/0` without one. A group booking is further bounded
+  by the seats left on its time.
+  """
+  @spec limit_for(map() | nil) :: pos_integer()
+  def limit_for(%{max_guests_per_booking: limit}) when is_integer(limit) and limit > 0,
+    do: min(limit, @max_guests)
+
+  def limit_for(_meeting_type), do: @default_booking_guests
 
   @doc """
   Sanitises a raw list of guest emails submitted with a booking.
 
   Trims and downcases each entry, drops blanks and anything that fails email
   validation, removes the primary attendee's own address, de-duplicates, and
-  caps the result at `max_guests/0`. Always returns a list — never raises.
+  caps the result at `limit`: `max_guests/0` for the host's own meetings,
+  `limit_for/1` for a booking from the public page. The limit has no default,
+  so a new caller has to choose, and a public path cannot inherit the host's
+  ceiling by leaving it out. Always returns a list — never raises.
   """
-  @spec sanitize_emails([String.t()] | nil, String.t() | nil) :: [String.t()]
-  def sanitize_emails(emails, primary_email) when is_list(emails) do
+  @spec sanitize_emails([String.t()] | nil, String.t() | nil, pos_integer()) :: [String.t()]
+  def sanitize_emails(emails, primary_email, limit) when is_list(emails) do
     primary = normalize(primary_email)
 
     emails
@@ -61,21 +105,22 @@ defmodule Tymeslot.Meetings.Guests do
     |> Enum.reject(&(&1 == "" or &1 == primary))
     |> Enum.filter(&valid_email?/1)
     |> Enum.uniq()
-    |> Enum.take(@max_guests)
+    |> Enum.take(limit)
   end
 
-  def sanitize_emails(_emails, _primary_email), do: []
+  def sanitize_emails(_emails, _primary_email, _limit), do: []
 
   @doc """
   Whether `email` is an address a guest can be invited at: the same rule
-  `sanitize_emails/2` applies, so a form that checks an address with this
+  `sanitize_emails/3` applies, so a form that checks an address with this
   never offers one the booking would then drop.
   """
   @spec valid_email?(term()) :: boolean()
   def valid_email?(email), do: EmailValidator.validate(email) == :ok
 
   @doc """
-  Inserts the given sanitised guest emails for a meeting.
+  Inserts the given sanitised guests for a meeting, each a bare address or an
+  address with a name (`t:entry/0`).
 
   `invited_by` records who is inviting them (`:booker` for the person booking
   on the public page, `:organizer` for the host), so their invitation names
@@ -85,7 +130,7 @@ defmodule Tymeslot.Meetings.Guests do
   failure rolls the whole booking back. Returns `{:ok, guests}` with the
   inserted rows, or `{:error, changeset}` on the first failure.
   """
-  @spec create_for_meeting(binary(), [String.t()], GuestSchema.inviter()) ::
+  @spec create_for_meeting(binary(), [entry()], GuestSchema.inviter()) ::
           {:ok, [GuestSchema.t()]} | {:error, Ecto.Changeset.t()}
   def create_for_meeting(meeting_id, emails, invited_by \\ :booker)
 
@@ -189,7 +234,7 @@ defmodule Tymeslot.Meetings.Guests do
 
     additions =
       emails
-      |> sanitize_emails(meeting.attendee_email)
+      |> sanitize_emails(meeting.attendee_email, @max_guests)
       |> Enum.reject(&MapSet.member?(known, &1))
 
     cond do
@@ -236,7 +281,7 @@ defmodule Tymeslot.Meetings.Guests do
   @doc """
   Records a guest's RSVP from their token and notifies the organiser.
 
-  `response` must be `"accepted"` or `"declined"`. Stamps `responded_at` with
+  `response` must be `:accepted` or `:declined`. Stamps `responded_at` with
   the current time and broadcasts `{:guest_rsvp_updated, meeting_id}` to the
   organiser's RSVP topic. Returns the updated guest with its `:meeting`
   preloaded, `{:error, :not_found}` for an unknown token,
@@ -249,11 +294,11 @@ defmodule Tymeslot.Meetings.Guests do
   then free for others. An answer that frees or takes a seat refreshes what
   the booking page offers at once.
   """
-  @spec record_rsvp(String.t(), String.t()) ::
+  @spec record_rsvp(String.t(), :accepted | :declined) ::
           {:ok, GuestSchema.t()}
           | {:error,
              :not_found | :meeting_closed | :full | :invalid_response | Ecto.Changeset.t()}
-  def record_rsvp(token, response) when response in ["accepted", "declined"] do
+  def record_rsvp(token, response) when response in [:accepted, :declined] do
     with {:ok, guest} <- get_open_invitation(token),
          {:ok, updated} <- update_response(guest, response) do
       broadcast_rsvp_update(updated.meeting)
@@ -271,7 +316,7 @@ defmodule Tymeslot.Meetings.Guests do
   `record_rsvp/2` decides under the slot's lock.
   """
   @spec can_accept?(GuestSchema.t()) :: boolean()
-  def can_accept?(%GuestSchema{status: "declined", participant_id: id, meeting: meeting})
+  def can_accept?(%GuestSchema{status: :declined, participant_id: id, meeting: meeting})
       when is_binary(id) and is_struct(meeting, MeetingSchema),
       do: Seats.seats_left(meeting, meeting.capacity) > 0
 
@@ -280,13 +325,13 @@ defmodule Tymeslot.Meetings.Guests do
   # A declined guest of a group booking answering yes takes a seat again, so
   # the seat is checked under the slot's lock, as a booking's are
   # (`GroupScheduling`): two such answers for the last seat cannot both win.
-  defp update_response(%{status: "declined", participant_id: id} = guest, "accepted")
+  defp update_response(%{status: :declined, participant_id: id} = guest, :accepted)
        when is_binary(id) do
     Repo.transaction(fn ->
       meeting = GroupMeetingQueries.lock_for_update(guest.meeting_id)
 
       with true <- seat_for_yes?(guest, meeting) || {:error, :full},
-           {:ok, updated} <- GuestQueries.update_rsvp(guest, rsvp_attrs("accepted")) do
+           {:ok, updated} <- GuestQueries.update_rsvp(guest, rsvp_attrs(:accepted)) do
         updated
       else
         {:error, reason} -> Repo.rollback(reason)
@@ -300,7 +345,7 @@ defmodule Tymeslot.Meetings.Guests do
   # seat the first submit took already its own, rather than none left.
   defp seat_for_yes?(guest, meeting),
     do:
-      GuestQueries.get_status(guest) != "declined" or
+      GuestQueries.get_status(guest) != :declined or
         Seats.seats_left(meeting, meeting.capacity) > 0
 
   defp rsvp_attrs(response), do: %{status: response, responded_at: now()}
@@ -309,7 +354,7 @@ defmodule Tymeslot.Meetings.Guests do
   # yes after a decline takes one.
   defp seat_changed?(%{participant_id: id, status: before}, %{status: now_status})
        when is_binary(id),
-       do: before == "declined" != (now_status == "declined")
+       do: before == :declined != (now_status == :declined)
 
   defp seat_changed?(_guest, _updated), do: false
 
@@ -346,14 +391,14 @@ defmodule Tymeslot.Meetings.Guests do
     Enum.reduce(guests, GuestSchema.empty_summary(), fn %GuestSchema{status: status}, acc ->
       acc
       |> Map.update!(:total, &(&1 + 1))
-      |> Map.update!(GuestSchema.status_key(status), &(&1 + 1))
+      |> Map.update!(status, &(&1 + 1))
     end)
   end
 
-  defp insert_guests(base_attrs, emails) do
+  defp insert_guests(base_attrs, entries) do
     result =
-      Enum.reduce_while(emails, {:ok, []}, fn email, {:ok, acc} ->
-        case GuestQueries.insert_guest(Map.put(base_attrs, :email, email)) do
+      Enum.reduce_while(entries, {:ok, []}, fn entry, {:ok, acc} ->
+        case GuestQueries.insert_guest(Map.merge(base_attrs, guest_attrs(entry))) do
           {:ok, guest} -> {:cont, {:ok, [guest | acc]}}
           {:error, changeset} -> {:halt, {:error, changeset}}
         end
@@ -364,6 +409,11 @@ defmodule Tymeslot.Meetings.Guests do
       error -> error
     end
   end
+
+  defp guest_attrs(%{email: _email, name: _name} = entry),
+    do: Map.take(entry, [:email, :name, :locale, :timezone])
+
+  defp guest_attrs(email) when is_binary(email), do: %{email: email}
 
   defp broadcast_rsvp_update(%{organizer_user_id: user_id, id: meeting_id})
        when is_integer(user_id) do

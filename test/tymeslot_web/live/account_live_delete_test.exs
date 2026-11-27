@@ -55,7 +55,11 @@ defmodule TymeslotWeb.AccountLiveDeleteTest do
   end
 
   defp submit(view, params) do
-    view |> form("#delete-account-form", delete_account: params) |> render_submit()
+    {select, fields} = Map.split(params, [:reason, "reason"])
+
+    view
+    |> form("#delete-account-form", delete_account: fields)
+    |> render_submit(delete_account: select)
   end
 
   # The redirect carries its flash as a signed token; the login page it lands
@@ -63,6 +67,16 @@ defmodule TymeslotWeb.AccountLiveDeleteTest do
   defp login_page_html(result, conn) do
     {:ok, conn} = follow_redirect(result, conn)
     html_response(conn, 200)
+  end
+
+  test "a refused submit keeps the feedback but never the password", %{conn: conn} do
+    with_config(:tymeslot, collect_deletion_feedback: true)
+    view = open_modal(conn)
+
+    submit(view, %{current_password: "wrong-password", comment: "Too expensive"})
+
+    assert has_element?(view, "#delete-account-comment", "Too expensive")
+    refute has_element?(view, "#delete-account-current-password[value='wrong-password']")
   end
 
   test "the modal asks for the password and says what happens to bookings", %{conn: conn} do
@@ -85,6 +99,36 @@ defmodule TymeslotWeb.AccountLiveDeleteTest do
 
     assert html =~ "Current password is incorrect"
     assert Repo.get(UserSchema, user.id).deletion_scheduled_at == nil
+  end
+
+  test "the dialog is a danger confirmation whose button submits the form", %{conn: conn} do
+    view = open_modal(conn)
+
+    assert has_element?(view, "#delete-account-modal-title .bg-red-50 svg")
+    assert has_element?(view, "#delete-account-modal-title", "Delete your account")
+
+    assert has_element?(
+             view,
+             ~s|#delete-account-modal .modal-footer button[type=submit][form=delete-account-form][phx-disable-with="Deleting..."]|,
+             "Schedule deletion"
+           )
+
+    assert has_element?(view, "#delete-account-modal .modal-footer button[type=button]", "Cancel")
+  end
+
+  test "a rejected submit asks the browser to scroll the first error into view",
+       %{conn: conn} do
+    view = open_modal(conn)
+
+    submit(view, %{current_password: "nope"})
+
+    assert_push_event(view, "scroll-to-error", %{id: "delete-account-modal"})
+
+    assert has_element?(
+             view,
+             "#delete-account-modal [role=alert]",
+             "Current password is incorrect"
+           )
   end
 
   test "the right password schedules the deletion and signs the user out",
@@ -162,7 +206,20 @@ defmodule TymeslotWeb.AccountLiveDeleteTest do
 
     assert html =~ "Your account could not be scheduled for deletion"
 
-    assert has_element?(view, "#delete-account-modal .bg-red-50")
+    assert has_element?(view, "#delete-account-modal [role=alert] .bg-red-50")
+  end
+
+  test "an error for the whole request is shown above the explanation" do
+    user = email_user()
+    view = email_view(user)
+    Repo.delete!(user)
+
+    submit(view, %{confirm_email: user.email})
+
+    modal = view |> element("#delete-account-form") |> render()
+    {error_at, _len} = :binary.match(modal, "could not be scheduled for deletion")
+    {explanation_at, _len} = :binary.match(modal, "Your account will be deleted on")
+    assert error_at < explanation_at
   end
 
   test "the chosen reason and comment reach the deletion hook" do
@@ -213,6 +270,18 @@ defmodule TymeslotWeb.AccountLiveDeleteTest do
     view |> element("#delete-account-modal button", "Cancel") |> render_click()
 
     refute has_element?(view, "#delete-account-modal")
+  end
+
+  test "reopening after cancel shows the deletion date and drops the old error", %{conn: conn} do
+    view = open_modal(conn)
+    assert submit(view, %{current_password: "nope"}) =~ "Current password is incorrect"
+
+    view |> element("#delete-account-modal button", "Cancel") |> render_click()
+    view |> element("#danger-zone button", "Delete account") |> render_click()
+
+    modal = view |> element("#delete-account-modal") |> render()
+    assert modal =~ "Your account will be deleted on"
+    refute modal =~ "Current password is incorrect"
   end
 
   test "repeated wrong passwords end in a rate-limit message", %{conn: conn} do

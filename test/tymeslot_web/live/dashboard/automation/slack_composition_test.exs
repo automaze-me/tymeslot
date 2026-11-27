@@ -92,7 +92,7 @@ defmodule TymeslotWeb.Dashboard.Automation.SlackCompositionTest do
       _integration =
         insert(:slack_integration,
           user: user,
-          app_mode: "webhook_url",
+          app_mode: :webhook_url,
           channel_id: nil,
           channel_name: nil,
           bot_token_encrypted: nil,
@@ -103,10 +103,10 @@ defmodule TymeslotWeb.Dashboard.Automation.SlackCompositionTest do
       view |> element("button", "Slack") |> render_click()
 
       # Open the edit form for the webhook integration via the card's Edit
-      # button (title="Edit"); its phx-click carries the JS push event.
+      # button (aria-label="Edit"); its phx-click carries the JS push event.
       html =
         view
-        |> element("button[title='Edit']")
+        |> element("button[aria-label='Edit']")
         |> render_click()
 
       # The edit form must render, but the stored secret must not appear in the

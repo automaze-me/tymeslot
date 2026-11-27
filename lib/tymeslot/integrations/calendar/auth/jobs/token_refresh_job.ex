@@ -41,6 +41,7 @@ defmodule Tymeslot.Integrations.Calendar.TokenRefreshJob do
   alias Tymeslot.Integrations.Calendar.Management
   alias Tymeslot.Integrations.Calendar.Tokens
   alias Tymeslot.Integrations.Shared.ReauthHandling
+  alias Tymeslot.Workers.Backoff
   alias Tymeslot.Workers.RetryHelpers
   alias Tymeslot.Workers.SnoozePolicy
 
@@ -64,24 +65,9 @@ defmodule Tymeslot.Integrations.Calendar.TokenRefreshJob do
   @impl Oban.Worker
   @spec backoff(Oban.Job.t()) :: non_neg_integer()
   def backoff(%Oban.Job{attempt: attempt}) do
-    case attempt do
-      # 1 second (network hiccup)
-      1 -> 1
-      # 3 seconds (quick retry)
-      2 -> 3
-      # 10 seconds (maybe temporary issue)
-      3 -> 10
-      # 5 minutes (avoid rate limits)
-      4 -> 300
-      # 15 minutes (longer cooldown)
-      5 -> 900
-      # 30 minutes (significant backoff)
-      6 -> 1800
-      # 1 hour (final attempt)
-      7 -> 3600
-      # Cap at 1 hour
-      _other -> 3600
-    end
+    # 1s and 3s for a network hiccup, 10s for a temporary issue, then 5, 15
+    # and 30 minutes to stay clear of rate limits, capped at an hour.
+    Backoff.ladder(attempt, [1, 3, 10, 300, 900, 1_800, 3_600])
   end
 
   @behaviour ExpectedJobOutcome
@@ -135,7 +121,7 @@ defmodule Tymeslot.Integrations.Calendar.TokenRefreshJob do
     refresh_expiring_tokens()
   end
 
-  @spec refresh_expiring_tokens() :: :ok | {:error, term()}
+  @spec refresh_expiring_tokens() :: :ok
   defp refresh_expiring_tokens do
     threshold = DateTime.add(DateTime.utc_now(), @refresh_threshold_hours, :hour)
 
@@ -302,9 +288,7 @@ defmodule Tymeslot.Integrations.Calendar.TokenRefreshJob do
   # integration card translates the stored English by looking it up as one: the
   # refresh reason (an OAuth error code or an exception's text) is for the log
   # line `log_failure/3` writes, not for the owner, and a sentence built from it
-  # could never be translated. The repair migration
-  # `ReactivateCalendarsDeactivatedByTokenRefresh` matched the earlier wording;
-  # it has run, so nothing reads the text back any more.
+  # could never be translated.
   defp refresh_failure_message do
     dgettext_noop(
       "integrations_calendar",

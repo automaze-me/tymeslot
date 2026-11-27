@@ -23,7 +23,7 @@ defmodule Tymeslot.Infrastructure.DatabaseConfig do
   though an explicit `DATABASE_SSL` always takes precedence over it.
   """
 
-  # Used directly by "cloudron", whose start.sh never exports DATABASE_POOL_SIZE.
+  # Used directly by "cloudron", whose package start.sh never exports DATABASE_POOL_SIZE.
   # "docker" never actually falls back to it: start-docker.sh always exports
   # DATABASE_POOL_SIZE (defaulting to 10) before invoking the release, so this
   # value is dead for that deployment type but kept as the documented default
@@ -76,6 +76,7 @@ defmodule Tymeslot.Infrastructure.DatabaseConfig do
   # honoured, because Ecto forwards that parameter to Postgrex, which ignores
   # it — so a pasted provider URL carrying sslmode=require would otherwise
   # connect in plaintext.
+  # sobelow_skip ["Config.TLSVerify"]
   defp ssl_opts(env, url) do
     mode =
       case env |> Map.get("DATABASE_SSL") |> blank_to_nil() do

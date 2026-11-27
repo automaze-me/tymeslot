@@ -10,7 +10,7 @@ defmodule Tymeslot.MeetingPayments.RefundsParseTest do
       amount_cents: 5000,
       currency: "eur",
       refunded_amount_cents: 0,
-      status: "paid",
+      status: :paid,
       paid_at: DateTime.utc_now(:second)
     }
 
@@ -21,6 +21,20 @@ defmodule Tymeslot.MeetingPayments.RefundsParseTest do
     test "full type returns the remaining refundable amount" do
       payment = payment_stub(%{amount_cents: 5000, refunded_amount_cents: 1000})
       assert {:ok, 4000} = Refunds.parse_refund_amount(payment, %{"refund_type" => "full"})
+    end
+
+    test "full type leaves what pending refunds hold, and says when they hold it all" do
+      payment = payment_stub(%{amount_cents: 5000, refunded_amount_cents: 1000})
+
+      assert {:ok, 3000} =
+               Refunds.parse_refund_amount(Map.put(payment, :pending_refund_cents, 1000), %{
+                 "refund_type" => "full"
+               })
+
+      assert {:error, :refund_in_progress} =
+               Refunds.parse_refund_amount(Map.put(payment, :pending_refund_cents, 4000), %{
+                 "refund_type" => "full"
+               })
     end
 
     test "partial type with valid decimal amount returns cents" do

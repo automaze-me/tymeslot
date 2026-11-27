@@ -27,7 +27,7 @@ defmodule TymeslotWeb.Live.Themes.MeetingLinkRedirectTest do
 
     insert(:meeting,
       organizer_user_id: user.id,
-      status: "confirmed",
+      status: :confirmed,
       start_time: start_time,
       end_time: DateTime.add(start_time, 3600)
     )
@@ -113,7 +113,7 @@ defmodule TymeslotWeb.Live.Themes.MeetingLinkRedirectTest do
       assert {:error,
               {:redirect,
                %{
-                 to: "/",
+                 to: "/claimed-before",
                  flash: %{
                    "error" => "This meeting could not be found. Please refresh and try again."
                  }

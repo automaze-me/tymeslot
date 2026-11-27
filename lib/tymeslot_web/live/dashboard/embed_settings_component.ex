@@ -15,12 +15,14 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettingsComponent do
   alias Tymeslot.Themes.Catalog
   alias Tymeslot.Utils.UrlBuilder
   alias TymeslotWeb.Components.CoreComponents.Navigation
+  alias TymeslotWeb.Dashboard.BookingLinkShare
   alias TymeslotWeb.Endpoint
   alias TymeslotWeb.Live.Dashboard.EmbedSettings.Helpers
   alias TymeslotWeb.Live.Dashboard.EmbedSettings.LivePreview
   alias TymeslotWeb.Live.Dashboard.EmbedSettings.OptionsGrid
   alias TymeslotWeb.Live.Dashboard.EmbedSettings.SecuritySection
   alias TymeslotWeb.Live.Scheduling.PreviewToken
+  alias TymeslotWeb.Live.Shared.RateLimit
 
   require Logger
 
@@ -29,7 +31,6 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettingsComponent do
 
   @impl Phoenix.LiveComponent
   def update(assigns, socket) do
-    # Extract props from parent
     profile = assigns.profile
     integration_status = assigns[:integration_status] || %{}
     base_url = Endpoint.url()
@@ -75,8 +76,7 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettingsComponent do
       # says so plainly rather than silently booking for real.
       |> assign_new(:preview_token, fn -> PreviewToken.sign(assigns.current_user.id) end)
       |> assign(:pages, BookingPages.list(profile.id))
-      |> assign_new(:selected_page_id, fn -> nil end)
-      |> assign_page_target()
+      |> select_page(assigns[:params]["page"])
 
     {:ok, socket}
   end
@@ -100,9 +100,10 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettingsComponent do
             id="embed-page-picker"
             phx-change="select_page"
             phx-target={@myself}
+            novalidate
           >
-            <.input
-              type="select"
+            <.select
+              id="embed-page-select"
               name="page"
               label={dgettext("dashboard_embed", "Booking page")}
               value={if(@selected_page_id, do: to_string(@selected_page_id), else: "profile")}
@@ -208,7 +209,9 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettingsComponent do
   def handle_event("copy_code", %{"type" => type}, socket) when type in @valid_embed_types do
     code = Helpers.embed_code(type, Helpers.snippet_options(socket.assigns))
 
+    socket = BookingLinkShare.record(socket, socket.assigns.profile, "embed")
     socket = push_event(socket, "copy-to-clipboard", %{text: code})
+
     Flash.info(dgettext("dashboard_embed", "Code copied to clipboard!"))
 
     {:noreply, socket}
@@ -312,18 +315,30 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettingsComponent do
     )
   end
 
+  # The choice goes into the URL (`?page=<id>`), so a reload keeps it; the
+  # patch comes back through `update/2`.
   def handle_event("select_page", %{"page" => "profile"}, socket),
-    do: {:noreply, socket |> assign(:selected_page_id, nil) |> assign_page_target()}
+    do: {:noreply, push_patch(socket, to: ~p"/dashboard/embed")}
 
   def handle_event("select_page", %{"page" => id}, socket) when is_binary(id) do
     case Enum.find_value(socket.assigns.pages, &(to_string(&1.id) == id && &1.id)) do
       nil -> reject_invalid_event("select_page", socket)
-      page_id -> {:noreply, socket |> assign(:selected_page_id, page_id) |> assign_page_target()}
+      page_id -> {:noreply, push_patch(socket, to: ~p"/dashboard/embed?#{[page: page_id]}")}
     end
   end
 
   def handle_event("select_page", _params, socket),
     do: reject_invalid_event("select_page", socket)
+
+  # A `page` the profile does not have (deleted since the link was copied)
+  # shows the main page.
+  defp select_page(socket, page_param) do
+    page_id = Enum.find_value(socket.assigns.pages, &(to_string(&1.id) == page_param && &1.id))
+
+    socket
+    |> assign(:selected_page_id, page_id)
+    |> assign_page_target()
+  end
 
   # The snippet, link and preview follow the chosen page: its address in place
   # of the username, and its theme. Allowed embed domains stay the profile's.
@@ -347,7 +362,7 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettingsComponent do
   defp page_options(profile, pages) do
     [
       {"/" <> (profile.username || ""), "profile"}
-      | Enum.map(pages, &{BookingPages.name_and_address(&1), to_string(&1.id)})
+      | Enum.map(pages, &{BookingPages.name_and_address(&1, profile.username), to_string(&1.id)})
     ]
   end
 
@@ -363,11 +378,13 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettingsComponent do
   defp perform_domain_update(socket, domains_payload, success_message) do
     user_id = socket.assigns.current_user.id
 
-    case RateLimiter.check(:embed_domain_update, user_id) do
-      :ok ->
+    # The limiter's own message is English; this one is translated.
+    RateLimit.with_rate_limit(
+      RateLimiter.check(:embed_domain_update, user_id),
+      socket,
+      fn ->
         case Profiles.update_allowed_embed_domains(socket.assigns.profile, domains_payload) do
           {:ok, updated_profile} ->
-            # Notify parent of profile update
             send(self(), {:profile_updated, updated_profile})
             Flash.info(success_message)
 
@@ -399,18 +416,9 @@ defmodule TymeslotWeb.Live.Dashboard.EmbedSettingsComponent do
             Flash.error(dgettext("dashboard_embed", "Failed to save: %{errors}", errors: errors))
             {:noreply, socket}
         end
-
-      # The limiter logs the rejection; the flash stays translated rather than
-      # showing its English message.
-      {:error, :rate_limited, _message} ->
-        Flash.error(
-          dgettext(
-            "dashboard_embed",
-            "Too many updates. Please wait a moment before trying again."
-          )
-        )
-
-        {:noreply, socket}
-    end
+      end,
+      message:
+        dgettext("dashboard_embed", "Too many updates. Please wait a moment before trying again.")
+    )
   end
 end

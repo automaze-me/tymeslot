@@ -161,6 +161,32 @@ defmodule Tymeslot.Announcements.CatalogIntegrityTest do
 
       assert long_expired(entries) == ["stale"]
     end
+
+    test "the catalogue announces poll invitations and management, linking to the polls guide",
+         %{entries: entries} do
+      entry = Enum.find(entries, &(&1.key == "meeting_polls"))
+
+      assert entry, "expected a meeting_polls announcement"
+      assert entry.cta_docs_slug == "meeting-polls"
+      assert entry.image_path == "/images/announcements/meeting-polls.svg"
+      assert DateTime.after?(entry.expires_at, entry.published_at)
+    end
+
+    test "the paid group sessions announcement is listed first", %{entries: entries} do
+      entry = hd(entries)
+
+      assert entry.key == "paid_group_sessions"
+      assert entry.cta_docs_slug == "payments"
+      assert DateTime.after?(entry.expires_at, entry.published_at)
+    end
+
+    test "the catalogue announces the Spanish translation", %{entries: entries} do
+      entry = Enum.find(entries, &(&1.key == "spanish_language"))
+
+      assert entry, "expected a spanish_language announcement"
+      assert entry.image_path == "/images/announcements/spanish.svg"
+      assert DateTime.after?(entry.expires_at, entry.published_at)
+    end
   end
 
   defp long_expired([]), do: []

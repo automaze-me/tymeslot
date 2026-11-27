@@ -13,8 +13,10 @@ defmodule TymeslotWeb.Dashboard.BookingsManagement.CalendarMoveTest do
   import Tymeslot.Factory
   import Tymeslot.AuthTestHelpers
   import Phoenix.LiveViewTest
+  import Tymeslot.RateLimiterTestHelpers, only: [exhaust_limit!: 2]
 
   alias Ecto.Changeset
+  alias Plug.HTML
   alias Plug.Test
   alias Tymeslot.Bookings.CalendarJobs
   alias Tymeslot.Meetings.MeetingQueries
@@ -33,9 +35,9 @@ defmodule TymeslotWeb.Dashboard.BookingsManagement.CalendarMoveTest do
       insert(:meeting,
         organizer_user_id: user.id,
         organizer_email: user.email,
-        status: "confirmed",
+        status: :confirmed,
         attendee_name: "Ada Attendee",
-        calendar_sync_status: "externally_modified",
+        calendar_sync_status: :externally_modified,
         calendar_integration_id: integration.id,
         provider_event_id: "evt-1"
       )
@@ -109,6 +111,25 @@ defmodule TymeslotWeb.Dashboard.BookingsManagement.CalendarMoveTest do
     refute render(view) =~ "rescheduled in your external calendar"
   end
 
+  test "a confirm past the reschedule limit says so and leaves the booking", %{
+    conn: conn,
+    user: user,
+    meeting: meeting
+  } do
+    {:ok, view, _html} = live(conn, ~p"/dashboard/meetings")
+    view |> element("[phx-click=show_calendar_move_modal]") |> render_click()
+
+    message = exhaust_limit!(:dashboard_reschedule, user.id)
+    view |> element("[data-testid=confirm-calendar-move]") |> render_click()
+
+    html = render(view)
+    assert html =~ HTML.html_escape(message)
+    refute html =~ "Booking moved to"
+    {:ok, unmoved} = MeetingQueries.get_meeting(meeting.id)
+    assert unmoved.start_time == meeting.start_time
+    assert unmoved.calendar_sync_status == :externally_modified
+  end
+
   test "a confirm refused after the modal opened says why and leaves the booking", %{
     conn: conn,
     meeting: meeting
@@ -131,7 +152,68 @@ defmodule TymeslotWeb.Dashboard.BookingsManagement.CalendarMoveTest do
 
     {:ok, unchanged} = MeetingQueries.get_meeting(meeting.id)
     assert unchanged.start_time == meeting.start_time
-    assert unchanged.calendar_sync_status == "externally_modified"
+    assert unchanged.calendar_sync_status == :externally_modified
+  end
+
+  test "a calendar time changed after the modal opened is offered again, not applied", %{
+    conn: conn,
+    profile: profile,
+    meeting: meeting,
+    event: event
+  } do
+    {:ok, view, _html} = live(conn, ~p"/dashboard/meetings")
+
+    view |> element("[phx-click=show_calendar_move_modal]") |> render_click()
+    assert render(view) =~ shown(profile, event.start_at, event.end_at)
+
+    later_start = DateTime.add(event.start_at, 1, :hour)
+    later_end = DateTime.add(event.end_at, 1, :hour)
+    event |> Changeset.change(start_at: later_start, end_at: later_end) |> Repo.update!()
+
+    view |> element("[data-testid=confirm-calendar-move]") |> render_click()
+
+    html = render(view)
+    assert html =~ "The meeting has moved again in your calendar."
+    assert html =~ "Your calendar now has this meeting at"
+    assert html =~ shown(profile, later_start, later_end)
+    refute html =~ shown(profile, event.start_at, event.end_at)
+
+    {:ok, unchanged} = MeetingQueries.get_meeting(meeting.id)
+    assert unchanged.start_time == meeting.start_time
+    assert unchanged.calendar_sync_status == :externally_modified
+
+    view |> element("[data-testid=confirm-calendar-move]") |> render_click()
+
+    assert render(view) =~ "Booking moved to"
+    {:ok, moved} = MeetingQueries.get_meeting(meeting.id)
+    assert moved.start_time == DateTime.truncate(later_start, :second)
+  end
+
+  test "a move onto another booking's start says that booking is in the way", %{
+    conn: conn,
+    user: user,
+    meeting: meeting,
+    event: event
+  } do
+    {:ok, view, _html} = live(conn, ~p"/dashboard/meetings")
+
+    view |> element("[phx-click=show_calendar_move_modal]") |> render_click()
+
+    insert(:meeting,
+      organizer_user_id: user.id,
+      status: :confirmed,
+      start_time: DateTime.truncate(event.start_at, :second),
+      end_time: DateTime.truncate(event.end_at, :second)
+    )
+
+    view |> element("[data-testid=confirm-calendar-move]") |> render_click()
+
+    html = render(view)
+    assert html =~ "This time is no longer available. Please choose another time."
+    refute html =~ "Another booking"
+
+    {:ok, unchanged} = MeetingQueries.get_meeting(meeting.id)
+    assert unchanged.start_time == meeting.start_time
   end
 
   test "a refused open refreshes the list so the stale Move button goes", %{
@@ -174,8 +256,8 @@ defmodule TymeslotWeb.Dashboard.BookingsManagement.CalendarMoveTest do
     foreign =
       insert(:meeting,
         organizer_user_id: other.id,
-        status: "confirmed",
-        calendar_sync_status: "externally_modified",
+        status: :confirmed,
+        calendar_sync_status: :externally_modified,
         calendar_integration_id: other_integration.id,
         provider_event_id: "evt-foreign"
       )
@@ -195,7 +277,7 @@ defmodule TymeslotWeb.Dashboard.BookingsManagement.CalendarMoveTest do
 
     {:ok, unchanged} = MeetingQueries.get_meeting(foreign.id)
     assert unchanged.start_time == foreign.start_time
-    assert unchanged.calendar_sync_status == "externally_modified"
+    assert unchanged.calendar_sync_status == :externally_modified
     refute render(view) =~ "Your calendar now has this meeting at"
   end
 

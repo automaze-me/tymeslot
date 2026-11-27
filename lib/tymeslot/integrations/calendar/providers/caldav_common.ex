@@ -15,12 +15,10 @@ defmodule Tymeslot.Integrations.Calendar.Providers.CaldavCommon do
     Client,
     Discovery,
     Events,
-    Family,
     Http,
     UrlBuilder
   }
 
-  alias Tymeslot.Integrations.Calendar.CalDAV.Provider, as: CalDAVProvider
   alias Tymeslot.Integrations.Calendar.CalendarEntry
   alias Tymeslot.Integrations.Calendar.CreatedEvent
   alias Tymeslot.Integrations.Calendar.ICalNormaliser
@@ -31,97 +29,17 @@ defmodule Tymeslot.Integrations.Calendar.Providers.CaldavCommon do
 
   @type caldav_client :: Client.t()
 
-  @spec normalize_url(String.t() | nil) :: String.t()
-  def normalize_url(nil), do: ""
+  @doc "See `CalDAV.Client.normalize_url/1`."
+  defdelegate normalize_url(url), to: Client
 
-  def normalize_url(url) when is_binary(url) do
-    url
-    |> String.trim()
-    |> String.trim_trailing("/")
-  end
+  @doc "See `CalDAV.Client.build_provider_client/4`."
+  defdelegate build_provider_client(config, provider, base_url, calendar_paths), to: Client
 
-  @doc """
-  Builds a provider's client from the config its `new/1` is given, with the
-  base URL and calendar paths already put into that provider's own form.
+  @doc "See `CalDAV.Client.build_client/2`."
+  defdelegate build_client(config, opts), to: Client
 
-  The credentials and `:writable_calendar_paths` are carried over as given.
-  A provider that rebuilt the config by hand used to drop the writable paths,
-  and the client then wrote every event to its booking calendar, whichever
-  calendar the organiser had picked.
-  """
-  @spec build_provider_client(map(), atom(), String.t() | nil, [String.t()]) :: caldav_client()
-  def build_provider_client(config, provider, base_url, calendar_paths) do
-    build_client(
-      %{
-        base_url: base_url,
-        username: config[:username],
-        password: config[:password],
-        calendar_paths: calendar_paths,
-        writable_calendar_paths: config[:writable_calendar_paths],
-        free_busy_paths: config[:free_busy_paths],
-        skip_breaker: config[:skip_breaker] || false
-      },
-      provider: provider
-    )
-  end
-
-  @doc """
-  Builds the client struct downstream Base.* functions run on.
-
-  Accepts atom- or string-keyed config with `:base_url`, `:username`,
-  `:password`, `:calendar_paths`, and `:writable_calendar_paths`; takes the provider from
-  `opts`. This is the only place a `Client` is constructed, which is what
-  makes the password's inspect-time redaction hold for every CalDAV-family
-  provider.
-  """
-  @spec build_client(%{atom() => term()} | %{String.t() => term()}, keyword()) :: caldav_client()
-  def build_client(config, opts) when is_map(config) do
-    provider = Keyword.fetch!(opts, :provider)
-
-    %Client{
-      base_url: normalize_url(Map.get(config, :base_url) || Map.get(config, "base_url")),
-      username: Map.get(config, :username) || Map.get(config, "username"),
-      password: Map.get(config, :password) || Map.get(config, "password"),
-      calendar_paths: Map.get(config, :calendar_paths) || [],
-      writable_calendar_paths:
-        Map.get(config, :writable_calendar_paths) ||
-          Map.get(config, "writable_calendar_paths") || [],
-      free_busy_paths: Map.get(config, :free_busy_paths) || [],
-      skip_breaker: Map.get(config, :skip_breaker, false),
-      provider: provider
-    }
-  end
-
-  # The provider is a string on the integration row and an atom on the client,
-  # so the mapping belongs here, next to the client it feeds. A generic
-  # `"caldav"` row is not in it: its client takes the server type detected
-  # from the URL, as every other generic CalDAV client does, so that its
-  # calls trip the host breaker a reset closes
-  # (`CalendarCircuitBreaker.breaker_key/2`).
-  @provider_atoms Family.client_providers()
-
-  @doc """
-  Builds a client from a stored calendar integration row.
-  """
-  @spec client_for_integration(map()) :: caldav_client()
-  def client_for_integration(integration) do
-    build_client(
-      %{
-        base_url: integration.base_url,
-        username: integration.username,
-        password: integration.password,
-        calendar_paths: integration.calendar_paths
-      },
-      provider: client_provider(integration)
-    )
-  end
-
-  defp client_provider(%{provider: provider, base_url: base_url}) do
-    case Map.fetch(@provider_atoms, provider) do
-      {:ok, provider_atom} -> provider_atom
-      :error -> CalDAVProvider.client_provider(base_url)
-    end
-  end
+  @doc "See `CalDAV.Client.client_for_integration/1`."
+  defdelegate client_for_integration(integration), to: Client
 
   @doc """
   Quick connectivity probe via a PROPFIND request with a short timeout.
@@ -180,9 +98,8 @@ defmodule Tymeslot.Integrations.Calendar.Providers.CaldavCommon do
   # `UrlBuilder`'s naming heuristic on every check: where the heuristic guesses
   # wrong and the server also refuses a PROPFIND at its origin root (405, as
   # some self-hosted setups answer), the full discovery chain dead-ends and
-  # reports a calendar that is syncing perfectly as unreachable. That
-  # false-positive drove the periodic health check to email a user about an
-  # integration with nothing wrong with it.
+  # reports a calendar that is syncing perfectly as unreachable, and the
+  # periodic health check would then alert on an integration that works.
   #
   # With no stored paths there is nothing to probe — this is onboarding, before
   # discovery has run — so the guess-then-RFC4791 chain is the only option.
@@ -267,7 +184,7 @@ defmodule Tymeslot.Integrations.Calendar.Providers.CaldavCommon do
     {successes, errors} =
       Enum.split_with(results, fn {_path, r} -> match?({:ok, _result}, r) end)
 
-    handle_fetch_results(successes, errors)
+    handle_fetch_results(client, successes, errors)
   end
 
   # A collection shared as busy times only answers calendar-query with 403;
@@ -280,10 +197,9 @@ defmodule Tymeslot.Integrations.Calendar.Providers.CaldavCommon do
 
   # If every calendar path errored, surface the first error — callers must be
   # able to distinguish "no events in range" from "reads silently failed". A
-  # dropped error here was the cause of today's "event not found after create"
-  # mystery on Radicale: REPORT hit its timeout, the task errored, and we
-  # silently returned an empty list.
-  defp handle_fetch_results([], [_head | _tail] = errors) do
+  # timed-out REPORT must not turn into an empty list, or an event just
+  # created looks as if it was never stored.
+  defp handle_fetch_results(_client, [], [_head | _tail] = errors) do
     {_path, {:error, reason}} = List.first(errors)
     {:error, reason}
   end
@@ -306,9 +222,12 @@ defmodule Tymeslot.Integrations.Calendar.Providers.CaldavCommon do
   # (`EventsRead`). Expanding in both places produces N×N occurrences because
   # each first-pass occurrence still carries the master RRULE and gets
   # re-expanded.
-  defp handle_fetch_results(successes, errors) do
+  defp handle_fetch_results(client, successes, errors) do
     (successes ++ errors)
-    |> FetchAggregate.collect(&classify_path_result/1)
+    |> FetchAggregate.collect(&classify_path_result/1,
+      calendar_integration_id: Map.get(client, :calendar_integration_id),
+      provider: Map.get(client, :provider)
+    )
     |> dedupe_outcome_events()
     |> to_result()
   end
@@ -346,10 +265,8 @@ defmodule Tymeslot.Integrations.Calendar.Providers.CaldavCommon do
   end
 
   # The booking flow chooses no calendar, so the client's own collection is the
-  # default and bookings keep landing where they always have. The calendar grid
-  # does choose one, and used to be ignored: `event_data[:calendar_id]` was
-  # never read on this path, so an event created on, or moved to, any other
-  # collection silently went to the booking one instead.
+  # default. The calendar grid does choose one, read from
+  # `event_data[:calendar_id]`.
   #
   # The choice is honoured only when it names a collection the integration
   # lists as writable. `event_data` is caller-supplied, and a path taken from
@@ -382,6 +299,18 @@ defmodule Tymeslot.Integrations.Calendar.Providers.CaldavCommon do
     case primary_calendar_path(client) do
       nil -> {:error, "No calendar configured for creating events"}
       path -> Events.put_raw_event(client, path, uid, ical_data)
+    end
+  end
+
+  @doc """
+  The URL of the event `uid` in the primary configured calendar, the
+  resource `put_raw_event/3` writes. `nil` when no calendar is configured.
+  """
+  @spec primary_event_url(caldav_client(), String.t()) :: String.t() | nil
+  def primary_event_url(client, uid) do
+    case primary_calendar_path(client) do
+      nil -> nil
+      path -> UrlBuilder.build_event_url(client.base_url, path, uid)
     end
   end
 

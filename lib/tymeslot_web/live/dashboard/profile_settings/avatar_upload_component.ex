@@ -12,6 +12,7 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.AvatarUploadComponent do
   alias TymeslotWeb.Helpers.FormErrors
   alias TymeslotWeb.Helpers.ImageUploadErrors
   alias TymeslotWeb.Helpers.UploadHandler
+  alias TymeslotWeb.Live.Shared.RateLimit
 
   @impl Phoenix.LiveComponent
   def update(assigns, socket) do
@@ -61,15 +62,14 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.AvatarUploadComponent do
   end
 
   defp rate_limit_and_consume(socket) do
-    case RateLimiter.check(:avatar_upload, socket.assigns.current_user.id) do
-      {:error, :rate_limited, message} ->
-        Flash.error(message)
-        {:noreply, socket}
-
-      :ok ->
+    RateLimit.with_rate_limit(
+      RateLimiter.check(:avatar_upload, socket.assigns.current_user.id),
+      socket,
+      fn ->
         metadata = DashboardHelpers.get_security_metadata(socket)
         {:noreply, consume_avatar_upload(socket, metadata)}
-    end
+      end
+    )
   end
 
   defp consume_avatar_upload(socket, metadata) do
@@ -104,7 +104,6 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.AvatarUploadComponent do
   defp handle_successful_avatar_upload(updated_profile, socket) do
     send(self(), {:profile_updated, updated_profile})
     Flash.info(dgettext("dashboard_profile", "Avatar updated successfully"))
-    socket = push_event(socket, "upload-complete", %{})
     assign(socket, profile: updated_profile)
   end
 
@@ -127,7 +126,6 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.AvatarUploadComponent do
     <div
       id="avatar-upload-container"
       class="lg:col-span-1 space-y-8 text-center pt-4"
-      phx-hook="AutoUpload"
     >
       <.subsection_header
         size={:lg}
@@ -156,6 +154,7 @@ defmodule TymeslotWeb.Dashboard.ProfileSettings.AvatarUploadComponent do
           phx-change="validate_avatar"
           phx-target={@myself}
           class="flex flex-col items-center gap-4"
+          novalidate
         >
           <div class="w-full">
             <%= if @uploads && @uploads[:avatar] do %>

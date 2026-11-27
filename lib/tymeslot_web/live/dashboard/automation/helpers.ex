@@ -11,6 +11,7 @@ defmodule TymeslotWeb.Dashboard.Automation.Helpers do
   require Logger
 
   alias Tymeslot.Infrastructure.Logging.LogFormat
+  alias Tymeslot.Notifications.EventTypes
   alias Tymeslot.Security.RateLimiter
   alias Tymeslot.Slack
   alias Tymeslot.Telegram
@@ -20,9 +21,13 @@ defmodule TymeslotWeb.Dashboard.Automation.Helpers do
   alias TymeslotWeb.Helpers.LocaleFormat
   alias TymeslotWeb.Live.Dashboard.Shared.DashboardHelpers
   alias TymeslotWeb.Live.Shared.Flash
+  alias TymeslotWeb.Live.Shared.RateLimit
 
   @doc """
-  Toggles an event in the list of selected events.
+  Toggles an event in the list of selected events. Ticking an event a
+  series sends in its own form (`EventTypes.series_counterpart/1`, such as
+  "Series Booked" for "Meeting Created") ticks that one too, so a host who
+  asks to hear of bookings hears of series; unticking leaves it as chosen.
   """
   @spec toggle_event(map(), String.t()) :: map()
   def toggle_event(form_values, event) do
@@ -32,10 +37,17 @@ defmodule TymeslotWeb.Dashboard.Automation.Helpers do
       if event in current_events do
         List.delete(current_events, event)
       else
-        [event | current_events]
+        Enum.uniq([event | with_counterpart(current_events, event)])
       end
 
     Map.put(form_values, "events", new_events)
+  end
+
+  defp with_counterpart(events, event) do
+    case EventTypes.series_counterpart(event) do
+      nil -> events
+      counterpart -> [counterpart | events]
+    end
   end
 
   @doc """
@@ -261,6 +273,11 @@ defmodule TymeslotWeb.Dashboard.Automation.Helpers do
     socket
   end
 
+  def handle_feature_access_error(socket, :webhook_inactive) do
+    Flash.error(dgettext("dashboard_automation", "Enable webhook to test"))
+    socket
+  end
+
   def handle_feature_access_error(socket, other) do
     Logger.warning("handle_feature_access_error: unhandled reason",
       reason: LogFormat.reason(other)
@@ -272,22 +289,6 @@ defmodule TymeslotWeb.Dashboard.Automation.Helpers do
 
     socket
   end
-
-  @doc """
-  Executes `action` if the rate limit check passes; otherwise sends an error flash
-  and returns `{:noreply, socket}`.
-  """
-  @spec with_rate_limit(
-          :ok | {:error, :rate_limited, String.t()},
-          Phoenix.LiveView.Socket.t(),
-          (-> {:noreply, Phoenix.LiveView.Socket.t()})
-        ) :: {:noreply, Phoenix.LiveView.Socket.t()}
-  def with_rate_limit({:error, :rate_limited, message}, socket, _action) do
-    Flash.error(message)
-    {:noreply, socket}
-  end
-
-  def with_rate_limit(:ok, _socket, action), do: action.()
 
   @doc """
   Runs a rate-limited test action: checks the rate limit, sets a loading key,
@@ -307,44 +308,39 @@ defmodule TymeslotWeb.Dashboard.Automation.Helpers do
   def do_rate_limited_test(socket, id, testing_key, get_fn, test_fn, {success_msg, not_found_msg}) do
     user_id = socket.assigns.current_user.id
 
-    case RateLimiter.check(:webhook_test, user_id) do
-      {:error, :rate_limited, message} ->
-        Flash.error(message)
-        {:noreply, socket}
+    RateLimit.with_rate_limit(RateLimiter.check(:webhook_test, user_id), socket, fn ->
+      entity_id = parse_id(id)
+      socket = assign(socket, testing_key, entity_id)
 
-      :ok ->
-        entity_id = parse_id(id)
-        socket = assign(socket, testing_key, entity_id)
+      case get_fn.(socket) do
+        {:ok, entity} ->
+          case test_fn.(entity) do
+            :ok ->
+              Flash.info(success_msg)
+              {:noreply, assign(socket, testing_key, nil)}
 
-        case get_fn.(socket) do
-          {:ok, entity} ->
-            case test_fn.(entity) do
-              :ok ->
-                Flash.info(success_msg)
-                {:noreply, assign(socket, testing_key, nil)}
+            # The test reads the entity again, scoped to the acting user, so
+            # it can still find it gone (deleted in another tab, say).
+            {:error, :not_found} ->
+              Flash.error(not_found_msg)
+              {:noreply, assign(socket, testing_key, nil)}
 
-              # The test reads the entity again, scoped to the acting user, so
-              # it can still find it gone (deleted in another tab, say).
-              {:error, :not_found} ->
-                Flash.error(not_found_msg)
-                {:noreply, assign(socket, testing_key, nil)}
+            {:error, reason} when is_atom(reason) ->
+              {:noreply,
+               socket |> handle_feature_access_error(reason) |> assign(testing_key, nil)}
 
-              {:error, reason} when is_atom(reason) ->
-                {:noreply,
-                 socket |> handle_feature_access_error(reason) |> assign(testing_key, nil)}
+            {:error, reason} ->
+              Flash.error(
+                dgettext("dashboard_automation", "Test failed: %{reason}", reason: reason)
+              )
 
-              {:error, reason} ->
-                Flash.error(
-                  dgettext("dashboard_automation", "Test failed: %{reason}", reason: reason)
-                )
+              {:noreply, assign(socket, testing_key, nil)}
+          end
 
-                {:noreply, assign(socket, testing_key, nil)}
-            end
-
-          {:error, _reason} ->
-            Flash.error(not_found_msg)
-            {:noreply, assign(socket, testing_key, nil)}
-        end
-    end
+        {:error, _reason} ->
+          Flash.error(not_found_msg)
+          {:noreply, assign(socket, testing_key, nil)}
+      end
+    end)
   end
 end

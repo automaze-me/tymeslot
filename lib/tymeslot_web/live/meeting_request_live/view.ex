@@ -13,6 +13,7 @@ defmodule TymeslotWeb.MeetingRequestLive.View do
   use Gettext, backend: TymeslotWeb.Gettext
 
   alias Tymeslot.Profiles
+  alias Tymeslot.Utils.DateTimeUtils
   alias Tymeslot.Validation.Constraints
   alias TymeslotWeb.Components.CoreComponents.Containers
   alias TymeslotWeb.Helpers.LocaleFormat
@@ -22,6 +23,7 @@ defmodule TymeslotWeb.MeetingRequestLive.View do
   attr :meeting, :map, default: nil
   attr :choosing, :atom, default: :approve
   attr :decline_reason, :string, default: ""
+  attr :series_sessions, :list, default: nil
 
   @spec page(map()) :: Phoenix.LiveView.Rendered.t()
   def page(assigns) do
@@ -30,10 +32,16 @@ defmodule TymeslotWeb.MeetingRequestLive.View do
       <div class="mx-auto w-full max-w-2xl">
         <.glass_morphism_card>
           <div class="p-6 sm:p-8">
-            <.outcome :if={@state != :awaiting} state={@state} meeting={@meeting} />
+            <.outcome
+              :if={@state != :awaiting}
+              state={@state}
+              meeting={@meeting}
+              count={session_count(@series_sessions)}
+            />
             <.open_request
               :if={@state == :awaiting}
               meeting={@meeting}
+              sessions={@series_sessions}
               choosing={@choosing}
               decline_reason={@decline_reason}
             />
@@ -45,10 +53,13 @@ defmodule TymeslotWeb.MeetingRequestLive.View do
   end
 
   attr :meeting, :map, required: true
+  attr :sessions, :list, default: nil, doc: "every session of a series request, or nil"
   attr :choosing, :atom, required: true
   attr :decline_reason, :string, required: true
 
   defp open_request(assigns) do
+    assigns = assign(assigns, :count, session_count(assigns.sessions))
+
     ~H"""
     <div>
       <.section_header
@@ -64,8 +75,25 @@ defmodule TymeslotWeb.MeetingRequestLive.View do
       </p>
 
       <div class="mt-6 space-y-4">
-        <.detail_line icon="hero-calendar" label={dgettext("booking_manage", "When")}>
+        <.detail_line
+          :if={!@sessions}
+          icon="hero-calendar"
+          label={dgettext("booking_manage", "When")}
+        >
           {when_line(@meeting)}
+        </.detail_line>
+        <%!-- A series request is answered whole, so every session it holds
+             is shown before the host answers for all of them. --%>
+        <.detail_line
+          :if={@sessions}
+          icon="hero-calendar"
+          label={dngettext("booking_manage", "%{count} session", "%{count} sessions", @count)}
+        >
+          <ol class="space-y-1" data-testid="request-sessions">
+            <li :for={session <- @sessions} id={"request-session-#{session.id}"}>
+              {when_line(session)}
+            </li>
+          </ol>
         </.detail_line>
         <.detail_line icon="hero-clock" label={dgettext("booking_manage", "Duration")}>
           {duration_line(@meeting)}
@@ -86,11 +114,19 @@ defmodule TymeslotWeb.MeetingRequestLive.View do
       </div>
 
       <.info_box :if={@meeting.approval_deadline_at} variant={:warning} class="mt-6">
-        {dgettext(
-          "booking_manage",
-          "If you don't answer by %{deadline}, this request lapses and the slot is released.",
-          deadline: deadline_line(@meeting)
-        )}
+        {if @sessions,
+          do:
+            dgettext(
+              "booking_manage",
+              "If you don't answer by %{deadline}, this request lapses and every session is released.",
+              deadline: deadline_line(@meeting)
+            ),
+          else:
+            dgettext(
+              "booking_manage",
+              "If you don't answer by %{deadline}, this request lapses and the slot is released.",
+              deadline: deadline_line(@meeting)
+            )}
       </.info_box>
 
       <div class="mt-8 flex flex-wrap gap-3">
@@ -100,7 +136,7 @@ defmodule TymeslotWeb.MeetingRequestLive.View do
           phx-disable-with={dgettext("booking_manage", "Approving...")}
           data-testid="approve-request"
         >
-          {dgettext("booking_manage", "Approve booking")}
+          {approve_label(@count)}
         </.action_button>
 
         <.action_button
@@ -114,7 +150,7 @@ defmodule TymeslotWeb.MeetingRequestLive.View do
       </div>
 
       <div :if={@choosing == :decline} class="mt-6 border-t border-tymeslot-200 pt-6">
-        <form id="decline-request-form" phx-submit="decline">
+        <form id="decline-request-form" phx-submit="decline" novalidate>
           <.input
             type="textarea"
             name="reason"
@@ -133,7 +169,7 @@ defmodule TymeslotWeb.MeetingRequestLive.View do
               phx-disable-with={dgettext("booking_manage", "Declining...")}
               data-testid="decline-request"
             >
-              {dgettext("booking_manage", "Decline booking")}
+              {decline_label(@count)}
             </.action_button>
 
             <.action_button
@@ -153,6 +189,7 @@ defmodule TymeslotWeb.MeetingRequestLive.View do
 
   attr :state, :atom, required: true
   attr :meeting, :map, default: nil
+  attr :count, :integer, default: nil, doc: "how many sessions a series request answered"
 
   defp outcome(assigns) do
     ~H"""
@@ -162,7 +199,7 @@ defmodule TymeslotWeb.MeetingRequestLive.View do
       <h1 class="display-md mt-6">{outcome_title(@state)}</h1>
 
       <p class="mt-3 text-token-base text-tymeslot-600">
-        {outcome_body(@state, @meeting)}
+        {outcome_body(@state, @meeting, @count)}
       </p>
     </div>
     """
@@ -181,6 +218,53 @@ defmodule TymeslotWeb.MeetingRequestLive.View do
   defp outcome_title(:lapsed), do: dgettext("booking_manage", "Deadline passed")
   defp outcome_title(:too_late), do: dgettext("booking_manage", "Too late to answer")
   defp outcome_title(_state), do: dgettext("booking_manage", "Link not recognised")
+
+  defp session_count(nil), do: nil
+  defp session_count(sessions), do: length(sessions)
+
+  defp approve_label(nil), do: dgettext("booking_manage", "Approve booking")
+
+  defp approve_label(count),
+    do:
+      dngettext(
+        "booking_manage",
+        "Approve all %{count} session",
+        "Approve all %{count} sessions",
+        count
+      )
+
+  defp decline_label(nil), do: dgettext("booking_manage", "Decline booking")
+
+  defp decline_label(count),
+    do:
+      dngettext(
+        "booking_manage",
+        "Decline all %{count} session",
+        "Decline all %{count} sessions",
+        count
+      )
+
+  defp outcome_body(:approved, meeting, count) when is_integer(count) do
+    dngettext(
+      "booking_manage",
+      "%{name} has been sent the confirmation for all %{count} session.",
+      "%{name} has been sent the confirmation for all %{count} sessions.",
+      count,
+      name: attendee_name(meeting)
+    )
+  end
+
+  defp outcome_body(:declined, meeting, count) when is_integer(count) do
+    dngettext(
+      "booking_manage",
+      "All %{count} session is free again and %{name} has been told.",
+      "All %{count} sessions are free again and %{name} has been told.",
+      count,
+      name: attendee_name(meeting)
+    )
+  end
+
+  defp outcome_body(state, meeting, _count), do: outcome_body(state, meeting)
 
   defp outcome_body(:approved, meeting) do
     dgettext("booking_manage", "%{name} has been sent the confirmation and the calendar invite.",
@@ -203,7 +287,7 @@ defmodule TymeslotWeb.MeetingRequestLive.View do
   end
 
   # The deadline has passed but the expiry sweep has not yet run, so the
-  # meeting row still reads "awaiting_approval". Distinct from `:expired`
+  # meeting row still reads :awaiting_approval. Distinct from `:expired`
   # (the sweep already released it) so the host is never told the slot is
   # free again before it actually is.
   defp outcome_body(:lapsed, meeting) do
@@ -252,19 +336,10 @@ defmodule TymeslotWeb.MeetingRequestLive.View do
 
   defp displayed(nil, _timezone), do: dgettext("booking_manage", "Not set")
 
-  # `DateTime.shift_zone/2` is called directly, rather than through
-  # `Tymeslot.Utils.DateTimeUtils.convert_to_timezone/2`, because that helper
-  # swallows a resolution failure by silently returning the unshifted UTC
-  # time, which this call site would then go on to label with the zone name
-  # that failed to resolve. Failing honestly here means falling back to an
-  # explicit "UTC" label instead.
   defp displayed(datetime, timezone) do
-    locale = Gettext.get_locale(TymeslotWeb.Gettext)
+    {local, zone} = DateTimeUtils.shift_or_utc(datetime, timezone)
 
-    case DateTime.shift_zone(datetime, timezone) do
-      {:ok, local} -> "#{LocaleFormat.format_weekday_datetime(local, locale)} (#{timezone})"
-      {:error, _reason} -> "#{LocaleFormat.format_weekday_datetime(datetime, locale)} UTC"
-    end
+    "#{LocaleFormat.format_weekday_datetime(local, Gettext.get_locale(TymeslotWeb.Gettext))} (#{zone})"
   end
 
   defp duration_line(%{duration: nil}), do: dgettext("booking_manage", "Not set")

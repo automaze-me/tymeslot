@@ -23,9 +23,11 @@ defmodule Tymeslot.Integrations.Calendar.OwnerActions do
   alias Tymeslot.Infrastructure.Tasks
   alias Tymeslot.Integrations.Calendar.Blocking
   alias Tymeslot.Integrations.Calendar.CalDAV.OfflineQueue
+  alias Tymeslot.Integrations.Calendar.CalendarEntry
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.Calendar.CalendarSelectionQueries
   alias Tymeslot.Integrations.Calendar.Deletion
+  alias Tymeslot.Integrations.Calendar.Discovery
   alias Tymeslot.Integrations.Calendar.Management
   alias Tymeslot.Integrations.Calendar.Orchestration.Workflows
   alias Tymeslot.Integrations.Calendar.ProviderConfig
@@ -110,18 +112,30 @@ defmodule Tymeslot.Integrations.Calendar.OwnerActions do
   Sets whether a subscription counts every event in its feed as busy, also
   those the feed marks free (see `Calendar.Management.put_all_events_busy/2`).
   Any other connection is refused with `{:error, :not_a_subscription}`.
+
+  A feed set not to block has nothing for the setting to act on, so it is
+  refused with `{:error, :feed_does_not_block}` and kept as it was, to apply
+  again once the feed blocks. A subscription without a calendar list has no
+  blocking choice and blocks as it always did, so it may set it.
   """
   @spec set_all_events_busy(pos_integer(), pos_integer(), boolean()) ::
           {:ok, integration()}
-          | {:error, refusal() | :not_a_subscription | Ecto.Changeset.t()}
+          | {:error, refusal() | :not_a_subscription | :feed_does_not_block | Ecto.Changeset.t()}
   def set_all_events_busy(user_id, integration_id, busy?) when is_boolean(busy?) do
-    with_owned(
-      user_id,
-      integration_id,
-      :write,
-      &Management.put_all_events_busy(&1, busy?)
-    )
+    with_owned(user_id, integration_id, :write, fn integration ->
+      with :ok <- feed_blocks(integration),
+           do: Management.put_all_events_busy(integration, busy?)
+    end)
   end
+
+  defp feed_blocks(%{calendar_list: [feed | _rest]}) do
+    case CalendarEntry.normalize(feed) do
+      %CalendarEntry{blocks_availability: false} -> {:error, :feed_does_not_block}
+      %CalendarEntry{} -> :ok
+    end
+  end
+
+  defp feed_blocks(_integration), do: :ok
 
   @doc """
   Sets whether one of an integration's calendars is shown, leaving whether
@@ -188,20 +202,27 @@ defmodule Tymeslot.Integrations.Calendar.OwnerActions do
   # returns the same synthetic entry every time), so refreshing one re-fetches
   # the feed instead, through the same worker the scheduled sync sweep uses; a
   # refresh already queued for it counts as success. Every other provider
-  # re-runs discovery and merges the result into the selection.
+  # that discovers calendars re-runs discovery and merges the result into the
+  # selection; one with a fixed calendar list (the debug provider) has nothing
+  # to rediscover, so it is synced instead.
   #
   # This asks about the feed family specifically, not about read-only
   # providers: `ics_url` is the only read-only provider left, but the two
   # questions are different and need not stay in step. An Exchange mailbox
   # discovers real folders and has no feed to re-fetch, so it belongs on the
   # discovery path with every other credentialed provider.
-  defp refresh(%{provider: provider} = integration) do
-    if ProviderConfig.subscription?(provider) do
-      with {:ok, _outcome} <- SyncIcsCalendarWorker.enqueue(integration.id),
-           do: {:ok, :feed_sync_enqueued}
-    else
-      with {:ok, _updated} <- Workflows.update_integration_with_discovery(integration),
-           do: {:ok, :calendars_rediscovered}
+  defp refresh(%CalendarIntegrationSchema{provider: provider} = integration) do
+    cond do
+      ProviderConfig.subscription?(provider) ->
+        with {:ok, _outcome} <- SyncIcsCalendarWorker.enqueue(integration.id),
+             do: {:ok, :feed_sync_enqueued}
+
+      Discovery.discovers_calendars?(integration) ->
+        with {:ok, _updated} <- Workflows.update_integration_with_discovery(integration),
+             do: {:ok, :calendars_rediscovered}
+
+      true ->
+        with {:ok, _job} <- SyncSchedule.request_sync(integration), do: {:ok, :sync_requested}
     end
   end
 

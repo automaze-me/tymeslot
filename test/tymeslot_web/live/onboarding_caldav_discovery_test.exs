@@ -103,8 +103,10 @@ defmodule TymeslotWeb.OnboardingLive.CaldavDiscoveryTest do
       assert html =~ "Discovering"
       assert html =~ "disabled"
 
-      # Let the async task settle so it doesn't leak into later assertions.
-      render_async(view)
+      # Let the async task settle so it does not leak into later assertions.
+      # Every wait in this file allows 2000ms: even a failing discovery runs
+      # through the cache and circuit breaker, and 100ms is too tight under load.
+      render_async(view, 2000)
     end
 
     test "surfaces a discovery error and re-enables the form once it fails", %{conn: conn} do
@@ -125,16 +127,13 @@ defmodule TymeslotWeb.OnboardingLive.CaldavDiscoveryTest do
       })
       |> render_submit()
 
-      render_async(view)
+      render_async(view, 2000)
       html = render(view)
 
       # The exact wording comes from DisplayHelpers.normalize_discovery_error/1.
-      # Assert presence of the discovery error styling rather than exact text —
-      # "text-red-600" only renders for the field-error <p> tags, so its
-      # presence proves an error was actually surfaced (unlike the previous
-      # `html =~ "<p class=\""` disjunct, which is always true because the
-      # onboarding layout unconditionally renders `<p class="onboarding-step-description">`).
-      assert html =~ "text-red-600"
+      # Assert the form's error region rather than exact text: it renders
+      # only when there is an error to show.
+      assert has_element?(view, "#calendar-form-error")
       refute html =~ "successfully connected"
 
       # The button is no longer stuck in the discovering state — the user can retry.
@@ -203,7 +202,7 @@ defmodule TymeslotWeb.OnboardingLive.CaldavDiscoveryTest do
       })
       |> render_submit()
 
-      render_async(view)
+      render_async(view, 2000)
       html = render(view)
 
       assert html =~ "An unexpected error occurred with CalDAV server"
@@ -235,11 +234,11 @@ defmodule TymeslotWeb.OnboardingLive.CaldavDiscoveryTest do
       })
       |> render_submit()
 
-      render_async(view)
+      render_async(view, 2000)
       html = render(view)
 
       refute html =~ "Something went wrong while contacting the calendar server"
-      assert has_element?(view, "p.text-red-600")
+      assert has_element?(view, ".form-field-error")
       refute has_element?(view, "button[type='submit'][disabled]")
     end
 

@@ -36,11 +36,11 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.Submission do
   @spec build_params(map()) :: map()
   def build_params(assigns) do
     form_data = Map.get(assigns, :form_data) || %{}
-    booking_limits = Map.get(assigns, :booking_limits) || %{}
 
     %{
       "name" => Map.get(form_data, "name", ""),
       "duration" => Map.get(form_data, "duration", ""),
+      "extra_lengths" => Map.get(form_data, "extra_lengths", []),
       "slot_interval" => Map.get(form_data, "slot_interval", ""),
       "description" => Map.get(form_data, "description", ""),
       "is_active" => active_param(Map.get(assigns, :type)),
@@ -55,19 +55,30 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.Submission do
         to_param(Map.get(assigns, :selected_availability_schedule_id)),
       "icon" => assigns.selected_icon,
       "allow_guests" => to_string(Map.get(assigns, :allow_guests, false)),
-      "requires_approval" => to_string(Map.get(assigns, :requires_approval, false)),
-      "approval_window_hours" => to_param(Map.get(assigns, :approval_window_hours)),
       "show_as_free" => to_string(Map.get(assigns, :show_as_free, false)),
       "show_seat_availability" => to_string(Map.get(assigns, :show_seat_availability, true)),
       "last_spots_threshold" => to_param(Map.get(assigns, :last_spots_threshold)),
-      "max_bookings_per_day" => to_param(booking_limits["max_bookings_per_day"]),
-      "max_bookings_per_week" => to_param(booking_limits["max_bookings_per_week"]),
-      "max_bookings_per_month" => to_param(booking_limits["max_bookings_per_month"]),
       "reminder_config" => Enum.map(assigns.reminders, &reminder_param/1)
     }
+    |> Map.merge(gate_params(assigns))
+    |> Map.merge(booking_limit_params(assigns))
+    |> Map.merge(Map.get(assigns, :scheduling_rules) || %{})
     |> maybe_put_custom_fields(assigns)
     |> maybe_put_payment(assigns)
     |> maybe_put_max_participants(assigns)
+    |> put_fixed_dates(assigns)
+    |> put_series(assigns)
+    |> Map.put("max_guests_per_booking", to_param(Map.get(assigns, :guest_limit)))
+  end
+
+  # The settings that decide whether a booking is confirmed on submission.
+  defp gate_params(assigns) do
+    %{
+      "requires_approval" => to_string(Map.get(assigns, :requires_approval, false)),
+      "requires_email_verification" =>
+        to_string(Map.get(assigns, :requires_email_verification, false)),
+      "approval_window_hours" => to_param(Map.get(assigns, :approval_window_hours))
+    }
   end
 
   @doc """
@@ -104,7 +115,10 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.Submission do
   end
 
   defp save(params, metadata, editing_type, current_user) do
-    case InputValidation.validate_meeting_type_form(params, metadata: metadata) do
+    case InputValidation.validate_meeting_type_form(params,
+           metadata: metadata,
+           stored_duration: editing_type && editing_type.duration_minutes
+         ) do
       {:ok, sanitized_params} ->
         ui_state = build_ui_state(params, sanitized_params)
         validated_params = SanitizeMerge.merge(params, sanitized_params)
@@ -152,6 +166,16 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.Submission do
   defp to_param(nil), do: ""
   defp to_param(value), do: to_string(value)
 
+  # Each booking limit, posted empty when the host set none.
+  defp booking_limit_params(assigns) do
+    limits = Map.get(assigns, :booking_limits) || %{}
+
+    Map.new(
+      ~w(max_bookings_per_day max_bookings_per_week max_bookings_per_month),
+      &{&1, to_param(limits[&1])}
+    )
+  end
+
   # Toggle off means a solo type — the canonical param is always "1" then,
   # regardless of what the (hidden) input last held.
   #
@@ -183,6 +207,26 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.Submission do
   end
 
   defp maybe_put_max_participants(params, _assigns), do: Map.put(params, "max_participants", "1")
+
+  # Fixed dates mean planned sessions on a group type and offered times on a
+  # one-to-one type, so the setting posts as it is, whichever the type is.
+  defp put_fixed_dates(params, assigns),
+    do: Map.put(params, "fixed_dates", to_string(Map.get(assigns, :fixed_dates) == true))
+
+  # The series as the form holds it. A form that never set up the series
+  # state posts none, so the stored series is left alone.
+  defp put_series(params, %{series: series}) do
+    Map.merge(params, %{
+      "series_mode" => to_param(series.series_mode),
+      "series_frequency" => to_param(series.series_frequency),
+      "series_interval" => to_param(series.series_interval),
+      "series_min_occurrences" => to_param(series.series_min_occurrences),
+      "series_max_occurrences" => to_param(series.series_max_occurrences),
+      "series_required" => to_string(series.series_required)
+    })
+  end
+
+  defp put_series(params, _assigns), do: params
 
   defp stored_max_participants(nil), do: "1"
   defp stored_max_participants(type), do: to_string(type.max_participants)
@@ -280,7 +324,7 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.Submission do
   defp location_param(location, venues) do
     %{
       "id" => location.id,
-      "kind" => location.kind,
+      "kind" => to_string(location.kind),
       "label" => location.label,
       "details" => location.details || "",
       "collect_from_guest" => to_string(location.collect_from_guest),

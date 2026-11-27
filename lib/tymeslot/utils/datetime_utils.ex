@@ -81,6 +81,25 @@ defmodule Tymeslot.Utils.DateTimeUtils do
   end
 
   @doc """
+  Shifts a DateTime into `timezone` for display, returning it with the label
+  of the zone it is actually in.
+
+  When `timezone` is nil, empty, or unknown to the time zone database, the
+  result is the same instant in UTC, labelled "UTC". Callers print the label
+  rather than the zone they asked for, so a failed shift can never show a UTC
+  clock under the name of the zone that failed to resolve.
+  """
+  @spec shift_or_utc(DateTime.t(), String.t() | nil) :: {DateTime.t(), String.t()}
+  def shift_or_utc(datetime, timezone) when is_binary(timezone) and timezone != "" do
+    case DateTime.shift_zone(datetime, timezone) do
+      {:ok, shifted} -> {shifted, timezone}
+      {:error, _reason} -> shift_or_utc(datetime, nil)
+    end
+  end
+
+  def shift_or_utc(datetime, _timezone), do: {DateTime.shift_zone!(datetime, "Etc/UTC"), "UTC"}
+
+  @doc """
   Returns the current DateTime in the given timezone, falling back to UTC.
 
   Reads "now" through `Tymeslot.Clock` rather than the system clock directly,
@@ -169,9 +188,9 @@ defmodule Tymeslot.Utils.DateTimeUtils do
 
   Returns `{:ok, utc_dt}` on success and `{:error, reason}` when
   `DateTime.shift_zone/2` fails — typically because the source DateTime's
-  time zone is unknown to the loaded tzdata. Prior versions silently
-  returned the original (non-UTC) DateTime on failure, which produced
-  downstream iCal/CalDAV strings in the wrong zone.
+  time zone is unknown to the loaded tzdata. A failed shift is never
+  papered over with the original DateTime, which would produce iCal/CalDAV
+  strings in the wrong zone.
   """
   @spec ensure_utc(DateTime.t()) :: {:ok, DateTime.t()} | {:error, term()}
   def ensure_utc(%DateTime{time_zone: "Etc/UTC"} = dt), do: {:ok, dt}

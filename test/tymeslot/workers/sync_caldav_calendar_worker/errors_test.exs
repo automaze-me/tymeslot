@@ -1,9 +1,9 @@
 defmodule Tymeslot.Workers.SyncCalDavCalendarWorker.ErrorsTest do
   @moduledoc """
   Covers the CalDAV sync worker's error handling: provider authentication
-  failures (401), missing calendar paths (404), refused requests (415 and 405),
-  sync-token expiry (410), the deletion circuit breaker, and a delta the
-  server answered without any event data.
+  failures (401), missing calendar paths (404), sync-token expiry (410), the
+  deletion circuit breaker, and a delta the server answered without any event
+  data. Requests the server refuses are in `RefusedRequestsTest`.
   """
 
   use Tymeslot.DataCase, async: false
@@ -23,7 +23,6 @@ defmodule Tymeslot.Workers.SyncCalDavCalendarWorker.ErrorsTest do
   alias Tymeslot.EmailServiceMock
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
   alias Tymeslot.Integrations.Calendar.Runtime.ClientManager
-  alias Tymeslot.Integrations.HealthCheck.Monitor
   alias Tymeslot.Workers.EmailWorker
   alias Tymeslot.Workers.SyncCalDavCalendarWorker
 
@@ -295,140 +294,6 @@ defmodule Tymeslot.Workers.SyncCalDavCalendarWorker.ErrorsTest do
     end
   end
 
-  describe "perform/1 - the server refuses the request" do
-    test "discards on a 4xx the transport layer does not model" do
-      integration =
-        insert(:calendar_integration,
-          provider: "caldav",
-          is_active: true,
-          caldav_sync_tier: 3,
-          calendar_paths: [path1()]
-        )
-
-      ReqTest.stub(:tymeslot_http, fn conn ->
-        Conn.send_resp(conn, 415, "Unsupported Media Type")
-      end)
-
-      # Retrying re-sends the same bytes for the same refusal, so the job must
-      # not burn its remaining attempts and raise an admin alert on the last.
-      assert {:discard, reason} =
-               perform_job(SyncCalDavCalendarWorker, %{
-                 "calendar_integration_id" => integration.id
-               })
-
-      assert reason =~ "HTTP 415"
-
-      updated =
-        Repo.get!(Tymeslot.Integrations.Calendar.CalendarIntegrationSchema, integration.id)
-
-      # The refusal says nothing about the credentials, so it must not push the
-      # user through a reconnection they do not need.
-      assert updated.needs_reauth == false
-    end
-
-    test "discards a 405 without treating the calendar as gone" do
-      # 405 is modelled as `:method_not_allowed` so discovery can fall back on
-      # it. Two things must survive that: it stays terminal here (a retryable
-      # 405 re-sends the same bytes for the same refusal three times, then
-      # raises a permanent-failure admin alert nobody can act on), and it never
-      # behaves like `:not_found`, which deletes calendar paths and pushes the
-      # owner through a reconnection they do not need.
-      integration =
-        insert(:calendar_integration,
-          provider: "caldav",
-          is_active: true,
-          caldav_sync_tier: 3,
-          calendar_paths: [path1(), path2()]
-        )
-
-      ReqTest.stub(:tymeslot_http, fn conn ->
-        Conn.send_resp(conn, 405, "Method Not Allowed")
-      end)
-
-      assert {:discard, _reason} =
-               perform_job(SyncCalDavCalendarWorker, %{
-                 "calendar_integration_id" => integration.id
-               })
-
-      updated =
-        Repo.get!(Tymeslot.Integrations.Calendar.CalendarIntegrationSchema, integration.id)
-
-      assert updated.calendar_paths == [path1(), path2()]
-      assert updated.needs_reauth == false
-    end
-
-    test "discards a calendar read past the byte budget and counts it against health" do
-      integration =
-        insert(:calendar_integration,
-          provider: "caldav",
-          is_active: true,
-          caldav_sync_tier: 3,
-          calendar_paths: [path1()]
-        )
-
-      oversized = String.duplicate(" ", 8 * 1024 * 1024 + 1)
-
-      ReqTest.stub(:tymeslot_http, fn conn ->
-        conn
-        |> Conn.put_resp_header("content-type", "application/xml")
-        |> Conn.send_resp(207, oversized)
-      end)
-
-      # The server answered, and a retry downloads the same oversized answer.
-      assert {:discard, reason} =
-               perform_job(SyncCalDavCalendarWorker, %{
-                 "calendar_integration_id" => integration.id
-               })
-
-      assert reason == "CalDAV server returned more data than Tymeslot can process at once"
-      # An expected end of the job: no error report every cycle.
-      assert SyncCalDavCalendarWorker.expected_outcome?(reason)
-
-      updated =
-        Repo.get!(Tymeslot.Integrations.Calendar.CalendarIntegrationSchema, integration.id)
-
-      # The failure streak is what reaches the owner's integration badge.
-      assert Monitor.get_state(:calendar, integration.id, integration.user_id).consecutive_sync_failures ==
-               1
-
-      assert updated.calendar_paths == [path1()]
-      assert updated.needs_reauth == false
-    end
-
-    test "discards a 5xx and leaves the retry to the next scheduled sync" do
-      integration =
-        insert(:calendar_integration,
-          provider: "caldav",
-          is_active: true,
-          caldav_sync_tier: 3,
-          calendar_paths: [path1()]
-        )
-
-      ReqTest.stub(:tymeslot_http, fn conn ->
-        Conn.send_resp(conn, 503, "Service Unavailable")
-      end)
-
-      # The remote is broken, not the request — but the three Oban attempts
-      # span under a minute, far too short for a server to recover, while the
-      # scheduled sync comes round again in minutes. A server that 5xxs
-      # persistently used to exhaust the retries every cycle and raise a
-      # permanent-failure admin alert each time.
-      assert {:discard, reason} =
-               perform_job(SyncCalDavCalendarWorker, %{
-                 "calendar_integration_id" => integration.id
-               })
-
-      assert reason =~ "server error"
-
-      updated =
-        Repo.get!(Tymeslot.Integrations.Calendar.CalendarIntegrationSchema, integration.id)
-
-      # A remote outage says nothing about the credentials, so it must not push
-      # the user through a reconnection they do not need.
-      assert updated.needs_reauth == false
-    end
-  end
-
   describe "perform/1 - sync token expiry" do
     test "410 clears the stale token and falls back to a full fetch" do
       integration =
@@ -571,7 +436,7 @@ defmodule Tymeslot.Workers.SyncCalDavCalendarWorker.ErrorsTest do
         insert(:meeting,
           calendar_integration_id: integration.id,
           provider_event_id: href,
-          status: "confirmed",
+          status: :confirmed,
           start_time: ~U[2099-12-15 10:00:00Z],
           end_time: ~U[2099-12-15 11:00:00Z]
         )
@@ -599,7 +464,7 @@ defmodule Tymeslot.Workers.SyncCalDavCalendarWorker.ErrorsTest do
                })
 
       reloaded = Repo.get!(Tymeslot.Meetings.MeetingSchema, meeting.id)
-      assert reloaded.status == "confirmed"
+      assert reloaded.status == :confirmed
       assert is_nil(reloaded.calendar_sync_status)
 
       # The full fetch the worker fell back to is what actually refreshed the

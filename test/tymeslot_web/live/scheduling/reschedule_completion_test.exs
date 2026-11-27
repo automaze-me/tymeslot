@@ -48,6 +48,7 @@ defmodule TymeslotWeb.Live.Scheduling.RescheduleCompletionTest do
   alias Tymeslot.RescheduleTestSetup
   alias Tymeslot.Workers.CalendarEventWorker
   alias TymeslotWeb.BookingDriver
+  alias TymeslotWeb.ThemeTestMatrix
 
   setup :verify_on_exit!
 
@@ -87,7 +88,7 @@ defmodule TymeslotWeb.Live.Scheduling.RescheduleCompletionTest do
       assert DateTime.compare(moved.start_time, original_start) != :eq,
              "expected the meeting to be moved to the newly selected slot"
 
-      assert moved.status == "confirmed",
+      assert moved.status == :confirmed,
              "a reschedule moves the meeting; it must not change its lifecycle status"
 
       assert meeting_count_for(user) == 1,
@@ -213,6 +214,85 @@ defmodule TymeslotWeb.Live.Scheduling.RescheduleCompletionTest do
     end
   end
 
+  # The page writes the booker's choices into its own URL, and a reconnect
+  # mounts again from that URL. The reschedule is part of the URL too: lost
+  # from a patch, the remounted page books a second meeting instead.
+  # The walk above runs on the default theme; each theme carries the
+  # reschedule context through its own journey (a continuous page keeps it
+  # across moments rather than across steps), so each completes one.
+  describe "completing a reschedule on each theme" do
+    for theme <- ThemeTestMatrix.registered() do
+      @tag theme: theme.id
+      @tag :capture_log
+      test "#{theme.name}: moves the existing meeting instead of creating a second one", %{
+        conn: conn,
+        user: user,
+        profile: profile,
+        meeting: meeting,
+        original_start: original_start
+      } do
+        {:ok, view, _html} =
+          live(conn, "/#{profile.username}?timezone=UTC&reschedule_meeting_uid=#{meeting.uid}")
+
+        html =
+          BookingDriver.book(view,
+            meeting_type: "quick-chat",
+            attendee: %{name: "Test Attendee", email: "attendee@example.com"}
+          )
+
+        assert html =~ ~s(data-intent="restart")
+
+        moved = Repo.get!(MeetingSchema, meeting.id)
+        assert DateTime.compare(moved.start_time, original_start) != :eq
+        assert moved.status == :confirmed
+
+        assert meeting_count_for(user) == 1,
+               "rescheduling must move the existing meeting, not book a duplicate"
+      end
+    end
+  end
+
+  describe "a reschedule interrupted by a reconnect" do
+    @tag :capture_log
+    test "the remounted page still moves the meeting", %{
+      conn: conn,
+      user: user,
+      profile: profile,
+      meeting_type: meeting_type,
+      meeting: meeting,
+      original_start: original_start
+    } do
+      view =
+        navigate_to_booking_form(conn, profile, meeting_type, reschedule_meeting_uid: meeting.uid)
+
+      url = last_patched_url(view)
+      uid = meeting.uid
+
+      assert %{"reschedule_meeting_uid" => ^uid, "step" => "booking"} =
+               url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+
+      {:ok, view, _html} = live(build_conn(), url)
+      assert has_element?(view, "form[phx-submit='submit']")
+
+      view
+      |> form("form[phx-submit='submit']", %{
+        "booking" => %{
+          "name" => "Test Attendee",
+          "email" => "attendee@example.com",
+          "message" => ""
+        }
+      })
+      |> render_submit()
+
+      wait_until(fn ->
+        Repo.get!(MeetingSchema, meeting.id).start_time != original_start
+      end)
+
+      assert meeting_count_for(user) == 1,
+             "rescheduling must move the existing meeting, not book a duplicate"
+    end
+  end
+
   describe "\"Schedule Another Meeting\" after a reschedule" do
     # The organiser's other public type, on the same default schedule as the
     # first. It needs no window of its own: the reschedule has taken one of
@@ -277,7 +357,7 @@ defmodule TymeslotWeb.Live.Scheduling.RescheduleCompletionTest do
         view
         |> render()
         |> Floki.parse_document!()
-        |> Floki.find("[data-testid='duration-option']")
+        |> Floki.find("[data-fact='meeting_type']")
 
       assert length(cards) == 2,
              "the flow has restarted, so the organiser's full catalogue is the choice again"
@@ -416,7 +496,7 @@ defmodule TymeslotWeb.Live.Scheduling.RescheduleCompletionTest do
       view =
         navigate_to_booking_form(conn, profile, meeting_type, reschedule_meeting_uid: meeting.uid)
 
-      meeting |> Changeset.change(%{status: "cancelled"}) |> Repo.update!()
+      meeting |> Changeset.change(%{status: :cancelled}) |> Repo.update!()
 
       view
       |> form("form[phx-submit='submit']", %{
@@ -431,7 +511,7 @@ defmodule TymeslotWeb.Live.Scheduling.RescheduleCompletionTest do
       wait_until(fn -> render(view) =~ "Cannot reschedule a cancelled meeting" end)
 
       kept = Repo.get!(MeetingSchema, meeting.id)
-      assert kept.status == "cancelled"
+      assert kept.status == :cancelled
       assert DateTime.compare(kept.start_time, original_start) == :eq
       assert meeting_count_for(user) == 1
     end
@@ -448,7 +528,7 @@ defmodule TymeslotWeb.Live.Scheduling.RescheduleCompletionTest do
       path = "/#{profile.username}?timezone=UTC&reschedule_meeting_uid=#{meeting.uid}"
       {:ok, view, _html} = live(conn, path)
 
-      meeting |> Changeset.change(%{status: "cancelled"}) |> Repo.update!()
+      meeting |> Changeset.change(%{status: :cancelled}) |> Repo.update!()
 
       assert {:error, {:live_redirect, %{to: to}}} = render_patch(view, path)
       assert to == "/#{profile.username}?timezone=UTC"

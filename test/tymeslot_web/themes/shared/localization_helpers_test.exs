@@ -3,8 +3,9 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpersTest do
   Covers `format_meeting_datetime/2`, which renders a meeting's start time on
   the payment return pages in the attendee's own timezone rather than raw UTC,
   and its compact sibling used by lists that repeat the date on every row, plus
-  the month form a date takes versus a standalone month heading, and the label
-  a slot key gets on the visitor's clock.
+  the month form a date takes versus a standalone month heading, the label
+  a slot key gets on the visitor's clock, and the "ends the next day" note,
+  which a booking step works out for the length chosen.
   """
 
   use ExUnit.Case, async: true
@@ -12,6 +13,7 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpersTest do
   @moduletag :utils
   @moduletag :i18n
 
+  alias Tymeslot.MeetingTypes.MeetingTypeSchema
   alias TymeslotWeb.Themes.Shared.LocalizationHelpers
 
   setup do
@@ -132,6 +134,73 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpersTest do
 
     test "returns an empty string for an unusable value" do
       assert LocalizationHelpers.format_meeting_datetime_compact(nil, "America/New_York") == ""
+    end
+  end
+
+  describe "the first of the month" do
+    # The booking pages build dates from their own patterns rather than
+    # `LocaleFormat.format_date/2`, so each one must still write the first
+    # as the ordinal the confirmation email uses.
+    test "is an ordinal in French, Italian and Portuguese on every booking-page date" do
+      expected = %{
+        "fr" =>
+          {"Jeudi 1er octobre 2026 à 10:00 CEST", "1er octobre 2026 à 10:00 CEST",
+           "Jeudi 1er octobre, 10:00", "Fin : jeudi 1er octobre, 01:00"},
+        "it" =>
+          {"Giovedì 1° ottobre 2026 alle 10:00 CEST", "1° ottobre 2026 alle 10:00 CEST",
+           "Giovedì 1° ottobre, 10:00", "Fine: giovedì 1° ottobre, alle 01:00"},
+        "pt" =>
+          {"quinta-feira, 1º de outubro de 2026 às 10:00 CEST",
+           "1º de outubro de 2026 às 10:00 CEST", "quinta-feira, 1º de outubro, 10:00",
+           "Termina às 01:00 de quinta-feira, 1º de outubro"}
+      }
+
+      for {locale, dates} <- expected do
+        Gettext.put_locale(TymeslotWeb.Gettext, locale)
+        assert {locale, first_of_october()} == {locale, dates}
+      end
+    end
+
+    test "stays a plain number in English" do
+      assert first_of_october() ==
+               {"Thursday, 1 October 2026 at 10:00 AM CEST", "1 October 2026 at 10:00 AM CEST",
+                "Thursday 1 October, 10:00 AM", "Ends 01:00 AM on Thursday 1 October"}
+    end
+  end
+
+  defp first_of_october do
+    {LocalizationHelpers.format_booking_datetime("2026-10-01", "10:00", "Europe/Paris"),
+     LocalizationHelpers.format_meeting_datetime(~U[2026-10-01 08:00:00Z], "Europe/Paris"),
+     LocalizationHelpers.format_meeting_datetime_compact(
+       ~U[2026-10-01 08:00:00Z],
+       "Europe/Paris"
+     ), LocalizationHelpers.format_next_day_end("2026-09-30", "23:00", 120, "Europe/Paris")}
+  end
+
+  describe "weekday_name/1" do
+    test "names the ISO weekday in the booking language" do
+      Gettext.put_locale(TymeslotWeb.Gettext, "en")
+      assert LocalizationHelpers.weekday_name(4) == "Thursday"
+      assert LocalizationHelpers.weekday_name(7) == "Sunday"
+
+      Gettext.put_locale(TymeslotWeb.Gettext, "de")
+      assert LocalizationHelpers.weekday_name(4) == "Donnerstag"
+    after
+      Gettext.put_locale(TymeslotWeb.Gettext, "en")
+    end
+  end
+
+  describe "mid_sentence_weekday/1" do
+    test "keeps the capital where the language does, and lower-cases it elsewhere" do
+      Gettext.put_locale(TymeslotWeb.Gettext, "de")
+      assert LocalizationHelpers.mid_sentence_weekday(4) == "Donnerstag"
+
+      Gettext.put_locale(TymeslotWeb.Gettext, "fr")
+
+      assert LocalizationHelpers.mid_sentence_weekday(4) ==
+               String.downcase(LocalizationHelpers.weekday_name(4))
+    after
+      Gettext.put_locale(TymeslotWeb.Gettext, "en")
     end
   end
 
@@ -272,6 +341,31 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpersTest do
     end
   end
 
+  describe "format_duration/1" do
+    test "names a length in hours and minutes" do
+      assert LocalizationHelpers.format_duration(1) == "1 minute"
+      assert LocalizationHelpers.format_duration(30) == "30 minutes"
+      assert LocalizationHelpers.format_duration(60) == "1 hour"
+      assert LocalizationHelpers.format_duration(120) == "2 hours"
+      assert LocalizationHelpers.format_duration(61) == "1 hour 1 minute"
+      assert LocalizationHelpers.format_duration(150) == "2 hours 30 minutes"
+      assert LocalizationHelpers.format_duration("45min") == "45 minutes"
+    end
+
+    test "declines each part of a Czech length by the number it shows" do
+      Gettext.put_locale(TymeslotWeb.Gettext, "cs")
+
+      assert LocalizationHelpers.format_duration(1) == "1 minuta"
+      assert LocalizationHelpers.format_duration(2) == "2 minuty"
+      assert LocalizationHelpers.format_duration(30) == "30 minut"
+      assert LocalizationHelpers.format_duration(60) == "1 hodina"
+      assert LocalizationHelpers.format_duration(180) == "3 hodiny"
+      assert LocalizationHelpers.format_duration(300) == "5 hodin"
+      assert LocalizationHelpers.format_duration(63) == "1 hodina 3 minuty"
+      assert LocalizationHelpers.format_duration(305) == "5 hodin 5 minut"
+    end
+  end
+
   describe "weekday_headings/1" do
     test "starts on the week start it is given" do
       assert LocalizationHelpers.weekday_headings(:monday) == ~w(Mon Tue Wed Thu Fri Sat Sun)
@@ -325,7 +419,9 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpersTest do
           {"cs", "Září 2026", "Září – říjen 2026", "Prosinec 2025 – leden 2026"},
           {"pl", "Wrzesień 2026", "Wrzesień – październik 2026", "Grudzień 2025 – styczeń 2026"},
           {"pt", "Setembro de 2026", "Setembro – outubro de 2026",
-           "Dezembro de 2025 – janeiro de 2026"}
+           "Dezembro de 2025 – janeiro de 2026"},
+          {"es", "Septiembre de 2026", "Septiembre – octubre de 2026",
+           "Diciembre de 2025 – enero de 2026"}
         ] do
       test "#{locale}: capitalises only the start of the heading, in the nominative" do
         Gettext.put_locale(TymeslotWeb.Gettext, unquote(locale))
@@ -348,6 +444,26 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpersTest do
       Gettext.put_locale(TymeslotWeb.Gettext, "fr")
 
       assert LocalizationHelpers.get_month_year_display(2026, 9) == "Septembre 2026"
+    end
+  end
+
+  describe "format_zone_label/3" do
+    test "reads the offset on the chosen slot's day, not today" do
+      assert LocalizationHelpers.format_zone_label("2026-01-15", "10:00", "Europe/Berlin") ==
+               "Berlin time (UTC+1)"
+
+      assert LocalizationHelpers.format_zone_label("2026-07-15", "10:00", "Europe/Berlin") ==
+               "Berlin time (UTC+2)"
+
+      assert LocalizationHelpers.format_zone_label(~D[2026-07-15], "10:00", "Europe/Berlin") ==
+               "Berlin time (UTC+2)"
+    end
+
+    test "falls back to today's offset when no single slot is chosen" do
+      assert LocalizationHelpers.format_zone_label(nil, nil, "Asia/Tokyo") == "Tokyo time (UTC+9)"
+
+      assert LocalizationHelpers.format_zone_label("not-a-date", "10:00", "Asia/Tokyo") ==
+               "Tokyo time (UTC+9)"
     end
   end
 
@@ -428,6 +544,39 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpersTest do
                "1440min",
                "Europe/Berlin"
              ) == "Ends 01:00 AM on Monday 29 March"
+    end
+  end
+
+  # A booking step's assigns for the 11:00 PM slot on 14 June, London time,
+  # with `chosen` minutes picked on `meeting_type`.
+  defp late_slot(meeting_type, chosen) do
+    %{
+      meeting_type: meeting_type,
+      chosen_length_minutes: chosen,
+      selected_date: "2027-06-14",
+      selected_time: "11:00 PM",
+      user_timezone: "Europe/London"
+    }
+  end
+
+  describe "booking_next_day_end/1" do
+    test "names the next-day end of the length chosen, not the type's own" do
+      meeting_type = %MeetingTypeSchema{duration_minutes: 30, extra_lengths_minutes: [120]}
+
+      assert LocalizationHelpers.booking_next_day_end(late_slot(meeting_type, 120)) ==
+               "Ends 01:00 AM on Tuesday 15 June"
+    end
+
+    test "is nil when the length chosen ends that day, though the type's own would not" do
+      meeting_type = %MeetingTypeSchema{duration_minutes: 120, extra_lengths_minutes: [30]}
+
+      assert LocalizationHelpers.booking_next_day_end(late_slot(meeting_type, 30)) == nil
+    end
+
+    test "keeps to the type's own length when the length chosen is not offered" do
+      meeting_type = %MeetingTypeSchema{duration_minutes: 30, extra_lengths_minutes: [120]}
+
+      assert LocalizationHelpers.booking_next_day_end(late_slot(meeting_type, 90)) == nil
     end
   end
 end

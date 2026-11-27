@@ -12,8 +12,9 @@ defmodule Tymeslot.Workers.VideoSyncWorker do
 
   Providers without a server-side meeting object (Google Meet, MiroTalk,
   Custom) resolve to `:ok` immediately, so enqueuing for them is a cheap no-op.
-  So does a Teams meeting attached to the booking's own calendar event, which
-  calendar sync keeps in step instead.
+  So does a room that is the booking's own calendar event (a Teams meeting on
+  the booking's Outlook event, or the Meet conference Google made for its
+  Google event), which calendar sync keeps in step instead.
 
   The meeting is re-read on every attempt so the provider always receives the
   current times — never stale args captured at enqueue time. A meeting that no
@@ -65,6 +66,7 @@ defmodule Tymeslot.Workers.VideoSyncWorker do
   alias Tymeslot.Integrations.Video.IntegrationResolver
   alias Tymeslot.Meetings
   alias Tymeslot.Meetings.MeetingQueries
+  alias Tymeslot.Workers.Backoff
   alias Tymeslot.Workers.SnoozePolicy
   alias Tymeslot.Workers.VideoRoom.ErrorPolicy
   alias Tymeslot.Workers.VideoSync.Discards
@@ -148,17 +150,19 @@ defmodule Tymeslot.Workers.VideoSyncWorker do
   def release(meeting)
 
   # A room that is the booking's own calendar event (a Teams meeting on the
-  # same Microsoft account) is not the provider's to delete: deleting it would
-  # delete the booking's event, which calendar sync still owns. Graph keeps the
-  # online meeting on that event for good once set, so the only way to take
-  # the join link off it is a new event, and that is calendar sync's job. It
-  # runs in the calendar queue, one write per meeting at a time, so it cannot
-  # race the update the same location change enqueued there. The video queue
-  # does not wait for it, though: a later move back to Teams can attach a
-  # room to the event while it is being replaced. Both sides re-check the
-  # meeting under its row lock before recording anything
-  # (`Tymeslot.Meetings.CalendarEventSync.replace/3`,
-  # `Tymeslot.Meetings.VideoRoomAttachment.persist/2`), so whichever records
+  # same Microsoft account, or a Meet conference Google made for a Google
+  # event of the same Google account) is not the provider's to delete:
+  # deleting it would delete the booking's event, which calendar sync still
+  # owns. Taking the join link off the event is calendar sync's job
+  # (`Tymeslot.Meetings.CalendarEventSync.replace/3`): Graph keeps the online
+  # meeting on an Outlook event for good once set, so that event is replaced
+  # with a new one, while a Google event has its conference taken off in
+  # place. It runs in the calendar queue, one write per meeting at a time, so
+  # it cannot race the update the same location change enqueued there. The
+  # video queue does not wait for it, though: a later move back to the same
+  # provider can attach a room to the event meanwhile. Both sides check the
+  # meeting again before writing (`CalendarEventSync.replace/3`,
+  # `Tymeslot.Meetings.VideoRoomAttachment.persist/2`), so whichever writes
   # first, the other gives way.
   def release(%{id: meeting_id, video_room_id: event_id, provider_event_id: event_id})
       when is_binary(meeting_id) and is_binary(event_id) do
@@ -186,7 +190,7 @@ defmodule Tymeslot.Workers.VideoSyncWorker do
   # Uniqueness keys on the id of whatever the job acts on: keyed on an absent
   # `meeting_id`, every event room's jobs for one action would count as
   # duplicates, a released room is keyed by the room itself, and a room
-  # deleted by its provider id by that id and its integration.
+  # deleted by its provider id is keyed by that id and its integration.
   defp insert_job(args, unique_keys) do
     job_changeset =
       new(args,
@@ -213,15 +217,7 @@ defmodule Tymeslot.Workers.VideoSyncWorker do
   defdelegate expected_outcome?(reason), to: Discards, as: :expected?
 
   @impl Oban.Worker
-  def backoff(%Oban.Job{attempt: attempt}) do
-    # Progressive backoff: 30s, 60s, 120s, 180s, then 180s.
-    case attempt do
-      1 -> 30
-      2 -> 60
-      3 -> 120
-      _later -> 180
-    end
-  end
+  def backoff(%Oban.Job{attempt: attempt}), do: Backoff.ladder(attempt, [30, 60, 120, 180])
 
   @impl Oban.Worker
   # Matched first: a release job also carries the `meeting_id` it came from.

@@ -2,22 +2,26 @@ defmodule Tymeslot.MeetingTypes do
   @moduledoc """
   Context for managing meeting types.
   """
-  alias Ecto.UUID
   alias Tymeslot.Availability
   alias Tymeslot.BookingPage.Publication
   alias Tymeslot.Clock
   alias Tymeslot.Integrations.Calendar.CalendarEntry
-  alias Tymeslot.Integrations.Video
+  alias Tymeslot.MeetingPayments.BookingPayments
   alias Tymeslot.Meetings
+  alias Tymeslot.Meetings.PlannedSessions
   alias Tymeslot.MeetingTypes.BookingCalendar
+  alias Tymeslot.MeetingTypes.Defaults
+  alias Tymeslot.MeetingTypes.Duplication
   alias Tymeslot.MeetingTypes.Duration
+  alias Tymeslot.MeetingTypes.FixedDates
   alias Tymeslot.MeetingTypes.FormMapper
   alias Tymeslot.MeetingTypes.FormValidation
-  alias Tymeslot.MeetingTypes.GroupAccess
+  alias Tymeslot.MeetingTypes.LocationChoices
   alias Tymeslot.MeetingTypes.LocationOption
   alias Tymeslot.MeetingTypes.LocationSelection
   alias Tymeslot.MeetingTypes.MeetingTypeQueries
   alias Tymeslot.MeetingTypes.MeetingTypeSchema
+  alias Tymeslot.MeetingTypes.PublicListing
   alias Tymeslot.MeetingTypes.ReminderValidation
   alias Tymeslot.MeetingTypes.Slugs
   alias Tymeslot.Repo
@@ -34,167 +38,47 @@ defmodule Tymeslot.MeetingTypes do
   defdelegate location_options(meeting_type), to: LocationSelection, as: :options
 
   @doc """
+  A meeting's location as a reader sees it in the current locale: a default
+  location label in their language, anything the host wrote as written; see
+  `Tymeslot.MeetingTypes.LocationSelection.display_location/2`.
+  """
+  @spec display_location(String.t(), LocationOption.kind() | nil) :: String.t()
+  @spec display_location(nil, LocationOption.kind() | nil) :: nil
+  defdelegate display_location(location, kind), to: LocationSelection
+
+  @doc """
   Whether `meeting_type` lets several people book the same slot. Anything
   that is not a stored meeting type (`nil`, a demo's plain-map type) is not.
   """
   @spec group_type?(MeetingTypeSchema.t() | map() | nil) :: boolean()
   defdelegate group_type?(meeting_type), to: MeetingTypeSchema, as: :group?
 
-  @typedoc """
-  What a booker submitted about where to meet. Every key is optional, and
-  each is honoured only where the host's own meeting type offers it:
-
-    * `:option_id`, the location option chosen
-    * `:phone`, the booker's number, for a phone option that asks for it
-    * `:video_integration_id`, the provider picked within a video option
-    * `:venue_id`, the venue picked within an in-person option
-    * `:current_venue_id`, on a reschedule the meeting's own venue, kept
-      when `:venue_id` is not one the option offers
-  """
-  @type location_choice :: %{
-          optional(:option_id) => String.t() | nil,
-          optional(:phone) => String.t() | nil,
-          optional(:video_integration_id) => integer() | String.t() | nil,
-          optional(:venue_id) => integer() | String.t() | nil,
-          optional(:current_venue_id) => integer() | nil
-        }
-
   @doc """
   Resolves a booker's location choice into the meeting fields that follow
-  from it.
-
-  A video location can outlive an integration it names: the host
-  disconnected it, and the location keeps its id until the host next edits
-  the meeting type. Such an id is resolved as if the location did not list
-  it, so the meeting lands on the location's next listed integration, or on
-  none, and is booked without a room, just as a booking on a deactivated
-  integration is. A deactivated integration still resolves: the room job
-  checks it when it runs, and it may be switched back on by then.
-
-  An in-person location can likewise list a venue that has since gone. Only
-  venues that still exist are offered (`location_venue_choices/1`), so the
-  meeting lands on the one the booker picked while it is offered, otherwise
-  on the location's first remaining venue, or on none, as a booking whose
-  address is arranged afterwards.
+  from it, honouring only what the host's current integrations and venues
+  still offer; see `Tymeslot.MeetingTypes.LocationChoices.resolve_location/2`.
   """
-  @spec resolve_location(map() | nil, location_choice()) :: LocationSelection.resolution()
-  def resolve_location(meeting_type, choice) when is_map(choice) do
-    meeting_type = without_removed_video_integrations(meeting_type)
-
-    resolution =
-      LocationSelection.resolve(
-        meeting_type,
-        choice[:option_id],
-        choice[:phone],
-        choice[:video_integration_id]
-      )
-
-    venues =
-      meeting_type
-      |> location_venue_choices()
-      |> Map.get(resolution.location_option_id, [])
-
-    LocationSelection.place_at_venue(resolution, venues, [
-      choice[:venue_id],
-      choice[:current_venue_id]
-    ])
-  end
-
-  # Only a stored list can name a removed integration: the option a meeting
-  # type without one derives comes from its `video_integration_id`, which the
-  # foreign key nils when the integration goes.
-  defp without_removed_video_integrations(
-         %{user_id: user_id, locations: [_first | _rest] = locations} = meeting_type
-       )
-       when is_integer(user_id) do
-    if Enum.any?(locations, &(&1.video_integration_ids != [])) do
-      held = user_id |> Video.list_integrations() |> MapSet.new(& &1.id)
-
-      locations =
-        Enum.map(locations, fn location ->
-          %{
-            location
-            | video_integration_ids: Enum.filter(location.video_integration_ids, &(&1 in held))
-          }
-        end)
-
-      %{meeting_type | locations: locations}
-    else
-      meeting_type
-    end
-  end
-
-  defp without_removed_video_integrations(meeting_type), do: meeting_type
+  @spec resolve_location(map() | nil, LocationChoices.location_choice()) ::
+          LocationSelection.resolution()
+  defdelegate resolve_location(meeting_type, choice), to: LocationChoices
 
   @doc """
-  The video providers the booker can pick between, per video location:
-  a map from option id to the host's active integrations that option
-  lists, in the host's order.
-
-  An integration the host has since deactivated or deleted is left out, so
-  the booker is never offered a provider that cannot create a room. A
-  location left with nothing active is absent from the map.
+  The video providers the booker can pick between, per video location; see
+  `Tymeslot.MeetingTypes.LocationChoices.location_video_choices/1`.
   """
   @spec location_video_choices(map() | nil) :: %{
           String.t() => [%{id: integer(), name: String.t(), provider: String.t()}]
         }
-  def location_video_choices(%{user_id: user_id} = meeting_type) when is_integer(user_id) do
-    video_options =
-      meeting_type |> LocationSelection.options() |> Enum.filter(&(&1.kind == "video"))
-
-    if video_options == [] do
-      %{}
-    else
-      active =
-        user_id
-        |> Video.list_integrations()
-        |> Enum.filter(& &1.is_active)
-        |> Map.new(&{&1.id, %{id: &1.id, name: &1.name, provider: &1.provider}})
-
-      for option <- video_options,
-          choices =
-            option.video_integration_ids |> Enum.map(&active[&1]) |> Enum.reject(&is_nil/1),
-          choices != [],
-          into: %{},
-          do: {option.id, choices}
-    end
-  end
-
-  def location_video_choices(_meeting_type), do: %{}
+  defdelegate location_video_choices(meeting_type), to: LocationChoices
 
   @doc """
-  The venues the booker can pick between, per in-person location: a map
-  from option id to the owner's venues that option lists, as
-  `Tymeslot.Venues.choice/0` maps, in the organiser's library order (the
-  order dragged on the Locations page), so reordering the library reorders
-  every picker. The first is the one the picker opens on.
-
-  A venue that no longer exists, or is not the owner's, is left out, and a
-  location left with none is absent from the map: its address is arranged
-  after booking. Loaded once when the booking page mounts, next to
-  `location_video_choices/1`, so rendering runs no query.
+  The venues the booker can pick between, per in-person location; see
+  `Tymeslot.MeetingTypes.LocationChoices.location_venue_choices/1`.
   """
-  @spec location_venue_choices(map() | nil) :: %{String.t() => [Venues.choice()]}
-  def location_venue_choices(%{user_id: user_id} = meeting_type) when is_integer(user_id) do
-    in_person =
-      meeting_type
-      |> LocationSelection.options()
-      |> Enum.filter(&(&1.kind == "in_person" and &1.venue_ids != []))
-
-    if in_person == [] do
-      %{}
-    else
-      library = user_id |> Venues.list_venues() |> Enum.map(&Venues.to_choice/1)
-
-      for option <- in_person,
-          choices = Enum.filter(library, &(&1.id in option.venue_ids)),
-          choices != [],
-          into: %{},
-          do: {option.id, choices}
-    end
-  end
-
-  def location_venue_choices(_meeting_type), do: %{}
+  @spec location_venue_choices(map() | nil, String.t() | nil) :: %{
+          String.t() => [Venues.choice()]
+        }
+  defdelegate location_venue_choices(meeting_type, content_locale \\ nil), to: LocationChoices
 
   @doc """
   Gets all active meeting types for a user. A pure read: a host may have
@@ -205,6 +89,20 @@ defmodule Tymeslot.MeetingTypes do
   def get_active_meeting_types(user_id),
     do: MeetingTypeQueries.list_active_meeting_types(user_id)
 
+  @doc "The host's types guests can book now: active, not archived, in the host's order."
+  @spec get_bookable_meeting_types(integer()) :: [Ecto.Schema.t()]
+  defdelegate get_bookable_meeting_types(user_id), to: MeetingTypeQueries
+
+  @doc """
+  The longest booking window, in days, any of the user's active meeting types
+  sets for itself, or nil when every one uses its schedule's window. Callers
+  that must cover every bookable date (the calendar prefetch) take the larger
+  of this and the schedules' own windows.
+  """
+  @spec max_advance_booking_days_override(integer()) :: pos_integer() | nil
+  def max_advance_booking_days_override(user_id),
+    do: MeetingTypeQueries.max_advance_booking_days_override(user_id)
+
   @doc """
   Gets all meeting types for a user (active and inactive). A pure read, like
   `get_active_meeting_types/1`.
@@ -213,21 +111,28 @@ defmodule Tymeslot.MeetingTypes do
   def get_all_meeting_types(user_id), do: MeetingTypeQueries.list_all_meeting_types(user_id)
 
   @doc """
-  Gets the publicly listed meeting types for a user (active and not private).
-  This feeds the public booking overview; private types are excluded and
-  reachable only by their direct link.
+  Gets the publicly listed meeting types for a user (active, neither private
+  nor invitation-only). This feeds the public booking overview; private types
+  are excluded and reachable only by their direct link, and invitation-only
+  types only through a personal invitation link.
 
   A pure read, like the two owner-facing listings above: a host with no
   meeting types shows the booking page's empty state.
 
   A paused group type (`Tymeslot.MeetingTypes.GroupAccess`) is left out, as an
-  inactive one is: it takes no new bookings, so the page must not offer it.
+  inactive one is: it takes no new bookings, so the page must not offer it. So
+  is a fixed-date type with nothing left to book: no session open for
+  sign-up, or no offered time a booker can pick now
+  (`Tymeslot.MeetingTypes.FixedDates.reject_unbookable/1`), and so is a paid
+  type while its host is not accepting payments
+  (`Tymeslot.MeetingTypes.PaymentAccess`), since its booking could never be
+  submitted.
   """
   @spec get_public_meeting_types(integer()) :: [Ecto.Schema.t()]
   def get_public_meeting_types(user_id) do
     user_id
     |> MeetingTypeQueries.list_public_meeting_types()
-    |> GroupAccess.reject_paused()
+    |> PublicListing.offered()
   end
 
   @doc """
@@ -236,6 +141,14 @@ defmodule Tymeslot.MeetingTypes do
   @spec get_meeting_type(integer(), integer()) :: Ecto.Schema.t() | nil
   def get_meeting_type(id, user_id) do
     MeetingTypeQueries.get_meeting_type(id, user_id)
+  end
+
+  @doc """
+  Returns true if the user has at least one meeting type with a price set.
+  """
+  @spec has_priced_meeting_types?(integer()) :: boolean()
+  def has_priced_meeting_types?(user_id) do
+    MeetingTypeQueries.has_priced_meeting_types?(user_id)
   end
 
   @doc """
@@ -249,7 +162,9 @@ defmodule Tymeslot.MeetingTypes do
   @doc """
   Creates a new meeting type.
 
-  `opts` are forwarded to the changeset for payment-validation context.
+  `opts` are forwarded to the changeset for payment-validation context, bar
+  `:translations`, a copy's translations
+  (`MeetingTypeQueries.create_meeting_type/2`).
   """
   @spec create_meeting_type(map(), keyword()) ::
           {:ok, Ecto.Schema.t()} | {:error, Ecto.Changeset.t() | :not_found}
@@ -258,7 +173,8 @@ defmodule Tymeslot.MeetingTypes do
       Repo.transaction(fn ->
         changeset = MeetingTypeSchema.changeset(%MeetingTypeSchema{}, attrs, opts)
 
-        with {:ok, promotion} <- BookingCalendar.promote(changeset),
+        with {:ok, changeset} <- Slugs.claim_address(changeset),
+             {:ok, promotion} <- BookingCalendar.promote(changeset),
              {:ok, meeting_type} <- MeetingTypeQueries.create_meeting_type(attrs, opts) do
           {meeting_type, promotion}
         else
@@ -274,6 +190,27 @@ defmodule Tymeslot.MeetingTypes do
   end
 
   @doc """
+  Copies a meeting type under a "(copy)" name, switched off, for its owner to
+  adjust (`Tymeslot.MeetingTypes.Duplication` says what a copy carries).
+
+  The copy is a new meeting type in every respect, so it passes the same
+  checks as one created from the form: a feature the owner's plan no longer
+  includes, or an integration they have since disconnected, refuses it.
+  """
+  @spec duplicate_meeting_type(MeetingTypeSchema.t()) ::
+          {:ok, MeetingTypeSchema.t()} | {:error, atom() | Ecto.Changeset.t()}
+  def duplicate_meeting_type(%MeetingTypeSchema{user_id: user_id} = source) do
+    attrs = Duplication.copy_attrs(source)
+
+    with :ok <- FormValidation.check(user_id, attrs) do
+      create_meeting_type(
+        attrs,
+        [translations: Duplication.translations(source)] ++ FormMapper.payment_opts(user_id)
+      )
+    end
+  end
+
+  @doc """
   Updates a meeting type.
 
   `opts` are forwarded to the changeset for payment-validation context.
@@ -282,12 +219,16 @@ defmodule Tymeslot.MeetingTypes do
           {:ok, Ecto.Schema.t()} | {:error, Ecto.Changeset.t() | :not_found}
   def update_meeting_type(meeting_type, attrs, opts \\ []) do
     case Repo.transaction(fn -> do_update_meeting_type(meeting_type, attrs, opts) end) do
-      {:ok, updated} ->
+      {:ok, {updated, promotion}} ->
         Publication.maybe_publish(updated.user_id)
         maybe_broadcast_seat_change(meeting_type, updated)
         # Offered slots are cached per meeting type, and an edit can change which
         # availability schedule the type resolves to, so the cached answer must go.
-        invalidate_after_commit(updated.user_id)
+        invalidate_after_commit(
+          updated.user_id,
+          calendar_touched?(meeting_type, updated, promotion)
+        )
+
         {:ok, updated}
 
       {:error, reason} ->
@@ -298,10 +239,13 @@ defmodule Tymeslot.MeetingTypes do
   defp do_update_meeting_type(meeting_type, attrs, opts) do
     changeset = MeetingTypeSchema.changeset(meeting_type, attrs, opts)
 
-    with {:ok, _promotion} <- BookingCalendar.promote(changeset),
+    with :ok <- FixedDates.check_sessions_kept(meeting_type, changeset),
+         :ok <- FixedDates.check_offered_times_kept(meeting_type, changeset),
+         {:ok, changeset} <- Slugs.claim_address(changeset),
+         {:ok, promotion} <- BookingCalendar.promote(changeset),
          {:ok, updated} <- MeetingTypeQueries.update_meeting_type(meeting_type, attrs, opts) do
       sync_group_capacity(meeting_type, updated)
-      updated
+      {updated, promotion}
     else
       {:error, reason} -> Repo.rollback(reason)
     end
@@ -341,11 +285,49 @@ defmodule Tymeslot.MeetingTypes do
 
   @doc """
   Deletes a meeting type.
+
+  A fixed-date type's upcoming dates are cancelled first, through the host's own
+  cancel path, which tells everyone booked on them (`PlannedSessions.cancel/2`):
+  deleted with the type, they would stay on the calendar with nothing left to
+  manage them from. Should a cancellation fail, the type is kept, so the host can
+  try again. `upcoming_sign_ups/1` is what the confirmation shows.
   """
   @spec delete_meeting_type(Ecto.Schema.t()) ::
-          {:ok, Ecto.Schema.t()} | {:error, Ecto.Changeset.t()}
+          {:ok, Ecto.Schema.t()} | {:error, Ecto.Changeset.t() | term()}
   def delete_meeting_type(meeting_type) do
-    MeetingTypeQueries.delete_meeting_type(meeting_type)
+    with :ok <- cancel_planned_sessions(meeting_type) do
+      MeetingTypeQueries.delete_meeting_type(meeting_type)
+    end
+  end
+
+  @doc """
+  The upcoming planned dates of `meeting_type` and how many people are
+  booked on them, which deleting the type cancels: `{dates, people}`.
+  `{0, 0}` for a type without fixed dates.
+  """
+  @spec upcoming_sign_ups(map()) :: {non_neg_integer(), non_neg_integer()}
+  def upcoming_sign_ups(meeting_type) do
+    sessions = PlannedSessions.upcoming(meeting_type)
+    {length(sessions), sessions |> Enum.map(&PlannedSessions.participant_count/1) |> Enum.sum()}
+  end
+
+  @doc """
+  The paid seats on the upcoming planned dates of `meeting_type` that
+  deleting the type refunds in full (`PlannedSessions.seat_refunds/1`).
+  """
+  @spec upcoming_seat_refunds(map()) :: BookingPayments.outstanding_refunds_summary()
+  def upcoming_seat_refunds(meeting_type),
+    do: meeting_type |> PlannedSessions.upcoming() |> PlannedSessions.seat_refunds()
+
+  defp cancel_planned_sessions(meeting_type) do
+    meeting_type
+    |> PlannedSessions.upcoming()
+    |> Enum.reduce_while(:ok, fn session, :ok ->
+      case PlannedSessions.cancel(session, meeting_type.user_id) do
+        {:ok, _cancelled} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   @doc """
@@ -356,6 +338,22 @@ defmodule Tymeslot.MeetingTypes do
           {:ok, Ecto.Schema.t()} | {:error, Ecto.Changeset.t()}
   def set_private(meeting_type, is_private) when is_boolean(is_private) do
     MeetingTypeQueries.set_visibility(meeting_type, %{is_private: is_private})
+  end
+
+  @doc """
+  Sets whether a meeting type is invitation-only. An invitation-only type is
+  hidden from every public listing and is booked only through an invitation
+  link. Only one-to-one types qualify; a group type gets an error on
+  `:invitation_only`.
+
+  Switching it off leaves the type's invitation links in place but makes them
+  resolve as not found; switching it back on revives every one that was never
+  used, revoked or let expire (see `Tymeslot.Invitations`).
+  """
+  @spec set_invitation_only(Ecto.Schema.t(), boolean()) ::
+          {:ok, Ecto.Schema.t()} | {:error, Ecto.Changeset.t()}
+  def set_invitation_only(meeting_type, invitation_only) when is_boolean(invitation_only) do
+    MeetingTypeQueries.set_visibility(meeting_type, %{invitation_only: invitation_only})
   end
 
   @doc """
@@ -433,6 +431,7 @@ defmodule Tymeslot.MeetingTypes do
   defdelegate effective_slug(meeting_type), to: Slugs
   defdelegate generate_random_slug(user_id), to: Slugs
   defdelegate update_slug(meeting_type, slug), to: Slugs
+  defdelegate slug_in_use?(user_id, slug), to: Slugs, as: :in_use?
 
   # Which meeting types offer a saved venue, asked by `Tymeslot.Venues` for
   # the Locations page, and the rewrite that takes a deleted venue off them.
@@ -487,9 +486,30 @@ defmodule Tymeslot.MeetingTypes do
 
   # Once the write commits, never inside a caller's transaction, where a read
   # in between would cache the old answer again.
-  defp invalidate_after_commit(user_id) do
-    unless MeetingTypeQueries.in_transaction?(),
-      do: Availability.changed(user_id)
+  #
+  # An edit that leaves the host's calendars and the fetch window alone (a
+  # name, a length, a place, a schedule) keeps the cached calendar events, so
+  # only the folded ranges go. The window is the longest of the host's
+  # schedules and active types' `advance_booking_days` overrides
+  # (`Calendar.Events`), so a type that changes its override or its active
+  # state can move it, and then the cached events no longer cover it.
+  defp invalidate_after_commit(user_id, calendar_touched? \\ true)
+
+  defp invalidate_after_commit(user_id, calendar_touched?) do
+    cond do
+      MeetingTypeQueries.in_transaction?() -> :ok
+      calendar_touched? -> Availability.changed(user_id)
+      true -> Availability.offer_changed(user_id)
+    end
+  end
+
+  defp calendar_touched?(_before, _after, :promoted), do: true
+
+  defp calendar_touched?(before, updated, _promotion) do
+    Enum.any?(
+      [:calendar_integration_id, :advance_booking_days, :is_active],
+      &(Map.fetch!(before, &1) != Map.fetch!(updated, &1))
+    )
   end
 
   @doc """
@@ -518,87 +538,57 @@ defmodule Tymeslot.MeetingTypes do
 
     with {:ok, attrs} <-
            FormMapper.build_attrs(form_params, ui_state, payment_opts[:currency]),
-         :ok <- FormValidation.check(user_id, attrs, meeting_type.max_participants || 1) do
+         :ok <-
+           FormValidation.check(
+             user_id,
+             attrs,
+             meeting_type.max_participants || 1,
+             meeting_type.series_mode
+           ) do
       update_meeting_type(meeting_type, attrs, payment_opts)
     end
   end
 
   @doc """
-  Seeds the two default meeting types for a new user, once, as the profile is
-  created (`Tymeslot.Profiles.create_profile/1` and the OAuth sign-up, which
-  passes its transaction's `repo`). A host who later deletes them keeps none:
-  nothing seeds them again.
+  Updates only the given attributes of a meeting type, with the same
+  preconditions a form save checks (`FormValidation`: the video
+  integrations and venues a location names must be the host's own and
+  active). For a caller that edits a few fields rather than the whole form,
+  such as the onboarding wizard's meeting step.
+  """
+  @spec update_meeting_type_checked(Ecto.Schema.t(), map()) ::
+          {:ok, Ecto.Schema.t()} | {:error, atom() | Ecto.Changeset.t()}
+  def update_meeting_type_checked(meeting_type, attrs) do
+    user_id = meeting_type.user_id
 
-  A new account has no calendar and no username yet, so the defaults carry
-  no booking calendar and there is no booking page to publish. A seed that
-  meets types already there (a retried sign-up) inserts nothing.
+    with :ok <-
+           FormValidation.check(
+             user_id,
+             attrs,
+             meeting_type.max_participants || 1,
+             meeting_type.series_mode
+           ) do
+      update_meeting_type(meeting_type, attrs, FormMapper.payment_opts(user_id))
+    end
+  end
+
+  @doc """
+  Seeds the default meeting type for a new user, once, as the profile is
+  created; see `Tymeslot.MeetingTypes.Defaults.seed_default_meeting_types/2`.
   """
   @spec seed_default_meeting_types(integer(), Ecto.Repo.t()) :: :ok
-  def seed_default_meeting_types(user_id, repo \\ Repo) when is_integer(user_id) do
-    now = DateTime.utc_now(:second)
+  defdelegate seed_default_meeting_types(user_id, repo \\ Repo), to: Defaults
 
-    user_id
-    |> default_meeting_type_templates(nil, nil, now)
-    |> MeetingTypeQueries.insert_defaults(repo)
-
-    :ok
-  end
-
-  # Private functions
-
-  defp default_meeting_type_templates(
-         user_id,
-         calendar_integration_id,
-         target_calendar_id,
-         now
-       ) do
-    [
-      %{
-        user_id: user_id,
-        name: "15 Minutes",
-        description: "Quick chat or brief consultation",
-        duration_minutes: 15,
-        icon: "hero-bolt",
-        sort_order: 0,
-        is_active: true,
-        allow_video: false,
-        locations: [default_in_person_location()],
-        calendar_integration_id: calendar_integration_id,
-        target_calendar_id: target_calendar_id,
-        reminder_config: [%{value: 30, unit: "minutes"}],
-        inserted_at: now,
-        updated_at: now
-      },
-      %{
-        user_id: user_id,
-        name: "30 Minutes",
-        description: "In-depth discussion or detailed review",
-        duration_minutes: 30,
-        icon: "hero-rocket-launch",
-        sort_order: 1,
-        is_active: true,
-        allow_video: false,
-        locations: [default_in_person_location()],
-        calendar_integration_id: calendar_integration_id,
-        target_calendar_id: target_calendar_id,
-        reminder_config: [%{value: 30, unit: "minutes"}],
-        inserted_at: now,
-        updated_at: now
-      }
-    ]
-  end
-
-  # These templates are bulk-inserted, so they bypass the changeset. Ecto
-  # still dumps the embed on the way to the database and refuses anything but
-  # the struct, so the struct is what the template carries.
-  # The label is stored as the English default on purpose:
-  # `LocationSelection.options/1` shows it in the reader's language.
-  defp default_in_person_location do
-    %LocationOption{
-      id: UUID.generate(),
-      kind: "in_person",
-      label: "In person",
-      position: 0
-    }
+  @doc """
+  Creates the default meeting type, through the changeset, for a host whose
+  types are all archived, so a first-run wizard has a type to edit without
+  bringing an archived one back. Its name is the default's, numbered past
+  any of the host's types already using it.
+  """
+  @spec create_default_meeting_type(integer()) ::
+          {:ok, Ecto.Schema.t()} | {:error, Ecto.Changeset.t() | :not_found}
+  def create_default_meeting_type(user_id) when is_integer(user_id) do
+    taken = user_id |> get_all_meeting_types() |> MapSet.new(& &1.name)
+    user_id |> Defaults.default_attrs(taken) |> create_meeting_type()
   end
 end

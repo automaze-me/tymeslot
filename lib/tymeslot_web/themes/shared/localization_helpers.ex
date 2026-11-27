@@ -5,9 +5,12 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpers do
   """
   use Gettext, backend: TymeslotWeb.Gettext
   alias Calendar
-  alias Tymeslot.Availability.TimeSlots
+  alias Tymeslot.Availability
+  alias Tymeslot.MeetingTypes.Lengths
+  alias Tymeslot.Timezones
   alias Tymeslot.Utils.DateTimeUtils
   alias TymeslotWeb.Helpers.LocaleFormat
+  alias TymeslotWeb.Themes.Shared.ChosenLength
 
   @doc """
   Groups normalised slot maps (`TymeslotWeb.Components.MeetingUtils.slot/0`)
@@ -59,13 +62,13 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpers do
          {:ok, time_obj} <- DateTimeUtils.parse_time_string(time),
          {:ok, naive_dt} <- NaiveDateTime.new(date_struct, time_obj),
          {:ok, dt} <- DateTime.from_naive(naive_dt, timezone) do
-      weekday = get_weekday_name(Date.day_of_week(DateTime.to_date(dt)))
+      weekday = weekday_name(Date.day_of_week(DateTime.to_date(dt)))
       month = month_in_date(dt.month)
       time_str = format_time_by_locale(dt)
 
       dgettext("datetime", "%{weekday}, %{day} %{month} %{year} at %{time} %{timezone}",
         weekday: weekday,
-        day: dt.day,
+        day: day_of_month(dt.day),
         month: month,
         year: dt.year,
         time: time_str,
@@ -79,6 +82,33 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpers do
 
   def format_booking_datetime(_date, _time, _timezone),
     do: dgettext("datetime", "Invalid date/time")
+
+  @doc """
+  The visitor's zone named as a time, "Berlin time (UTC+1)", with the offset in
+  force at the slot starting at `time` on `date`; the offset now when no single
+  slot is chosen.
+  """
+  @spec format_zone_label(Date.t() | String.t() | nil, String.t() | nil, String.t()) ::
+          String.t()
+  def format_zone_label(date, time, timezone) when is_binary(timezone) do
+    case slot_instant(date, time, timezone) do
+      {:ok, at} -> Timezones.time_label(timezone, at)
+      _no_single_slot -> Timezones.time_label(timezone)
+    end
+  end
+
+  defp slot_instant(date, time, timezone) when is_binary(time) do
+    with {:ok, day} <- to_date(date),
+         {:ok, clock} <- DateTimeUtils.parse_time_string(time) do
+      DateTimeUtils.resolve_local(day, clock, timezone)
+    end
+  end
+
+  defp slot_instant(_date, _time, _timezone), do: :error
+
+  defp to_date(%Date{} = date), do: {:ok, date}
+  defp to_date(date) when is_binary(date), do: parse_date(date)
+  defp to_date(_other), do: :error
 
   @doc """
   When a meeting starting at `time` on `date` (the booker's clock) ends on a
@@ -98,12 +128,12 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpers do
     with {:ok, start_date} <- parse_date(date),
          {:ok, start_time} <- DateTimeUtils.parse_time_string(time),
          {:ok, start} <- DateTimeUtils.resolve_local(start_date, start_time, timezone),
-         finish = DateTime.add(start, TimeSlots.parse_duration(duration), :minute),
+         finish = DateTime.add(start, Availability.parse_duration(duration), :minute),
          :gt <- Date.compare(DateTime.to_date(finish), start_date) do
       dgettext("datetime", "Ends %{time} on %{weekday} %{day} %{month}",
         time: format_time_by_locale(finish),
         weekday: mid_sentence_weekday(Date.day_of_week(DateTime.to_date(finish))),
-        day: finish.day,
+        day: day_of_month(finish.day),
         month: month_in_date(finish.month)
       )
     else
@@ -115,13 +145,13 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpers do
 
   @doc """
   `format_next_day_end/4` for a booking or confirmation step's assigns: the
-  chosen date and time, the meeting type's duration (or the bare `duration`)
-  and the booker's timezone.
+  chosen date and time, the length being booked (`ChosenLength.meeting_type/1`,
+  or the bare `duration` without a meeting type) and the booker's timezone.
   """
   @spec booking_next_day_end(map()) :: String.t() | nil
   def booking_next_day_end(assigns) do
     duration =
-      case assigns[:meeting_type] do
+      case ChosenLength.meeting_type(assigns) do
         %{duration_minutes: minutes} -> minutes
         _no_meeting_type -> assigns[:duration]
       end
@@ -146,7 +176,7 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpers do
     case to_attendee_datetime(start_time, timezone) do
       {:ok, dt} ->
         dgettext("datetime", "%{day} %{month} %{year} at %{time} %{timezone}",
-          day: dt.day,
+          day: day_of_month(dt.day),
           month: month_in_date(dt.month),
           year: dt.year,
           time: format_time_by_locale(dt),
@@ -176,8 +206,8 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpers do
     case to_attendee_datetime(start_time, timezone) do
       {:ok, dt} ->
         dgettext("datetime", "%{weekday} %{day} %{month}, %{time}",
-          weekday: get_weekday_name(Date.day_of_week(DateTime.to_date(dt))),
-          day: dt.day,
+          weekday: weekday_name(Date.day_of_week(DateTime.to_date(dt))),
+          day: day_of_month(dt.day),
           month: month_in_date(dt.month),
           time: format_time_by_locale(dt)
         )
@@ -198,11 +228,11 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpers do
   """
   @spec to_attendee_datetime(DateTime.t() | NaiveDateTime.t() | nil, String.t() | nil) ::
           {:ok, DateTime.t()} | :error
-  def to_attendee_datetime(%DateTime{} = dt, timezone), do: {:ok, shift_or_keep(dt, timezone)}
+  def to_attendee_datetime(%DateTime{} = dt, timezone), do: {:ok, shift_or_utc(dt, timezone)}
 
   def to_attendee_datetime(%NaiveDateTime{} = naive, timezone) do
     case DateTime.from_naive(naive, "Etc/UTC") do
-      {:ok, dt} -> {:ok, shift_or_keep(dt, timezone)}
+      {:ok, dt} -> {:ok, shift_or_utc(dt, timezone)}
       _error -> :error
     end
   end
@@ -251,7 +281,7 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpers do
 
   def format_full_date_label(%Date{} = date) do
     dgettext("datetime", "%{weekday}, %{date}",
-      weekday: get_weekday_name(Date.day_of_week(date)),
+      weekday: weekday_name(Date.day_of_week(date)),
       date: format_date(date)
     )
   end
@@ -287,31 +317,27 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpers do
   @spec format_duration(any()) :: String.t()
   def format_duration(_other), do: dgettext("datetime", "Unknown duration")
 
-  # A month named inside a date takes a different form from a standalone one in
-  # several locales: Ukrainian and Czech use the genitive ("15 червня 2026"),
-  # French and Italian lowercase it. The headings below use the standalone form
-  # (`LocaleFormat.format_standalone_month_name/2`); this is the in-date form.
-  @spec month_in_date(integer()) :: String.t()
-  defp month_in_date(month) do
-    LocaleFormat.format_month_name(month, current_locale())
+  @doc """
+  The badge for a meeting type on the overview: its duration, or the span of
+  lengths it offers when the booker chooses one ("15–120 min").
+  """
+  @spec format_length_badge(map()) :: String.t()
+  def format_length_badge(meeting_type) do
+    case Lengths.offered(meeting_type) do
+      [shortest, _next | _rest] = offered ->
+        dgettext("booking", "%{min}–%{max} min", min: shortest, max: List.last(offered))
+
+      _single ->
+        format_duration(Map.get(meeting_type, :duration_minutes))
+    end
   end
 
-  @spec standalone_month(integer()) :: String.t()
-  defp standalone_month(month) do
-    LocaleFormat.format_standalone_month_name(month, current_locale())
-  end
-
-  defp current_locale, do: Gettext.get_locale(TymeslotWeb.Gettext)
-
-  # German nouns and English weekdays keep their capital inside a sentence; the
-  # other catalogues capitalise them only for use as a heading.
-  defp mid_sentence_weekday(day) do
-    name = get_weekday_name(day)
-    if current_locale() in ["en", "de"], do: name, else: String.downcase(name)
-  end
-
-  @spec get_weekday_name(integer()) :: String.t()
-  defp get_weekday_name(day) do
+  @doc """
+  The full name of ISO weekday `day` (1 is Monday) in the booking language,
+  as the long date labels write it: "Thursday", "Donnerstag".
+  """
+  @spec weekday_name(1..7) :: String.t()
+  def weekday_name(day) do
     case day do
       1 -> dgettext("datetime", "Monday")
       2 -> dgettext("datetime", "Tuesday")
@@ -322,6 +348,40 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpers do
       7 -> dgettext("datetime", "Sunday")
     end
   end
+
+  @doc """
+  `weekday_name/1` as it reads inside a sentence: German nouns and English
+  weekdays keep their capital; in the other catalogues (French, Italian,
+  Czech, Ukrainian, Polish, Portuguese) a weekday is capitalised only as a
+  heading, so here it is lower-cased ("jeudi", "giovedì").
+  """
+  @spec mid_sentence_weekday(1..7) :: String.t()
+  def mid_sentence_weekday(day) do
+    name = weekday_name(day)
+    if current_locale() in ["en", "de"], do: name, else: String.downcase(name)
+  end
+
+  # A month named inside a date takes a different form from a standalone one in
+  # several locales: Ukrainian and Czech use the genitive ("15 червня 2026"),
+  # French and Italian lowercase it. The headings below use the standalone form
+  # (`LocaleFormat.format_standalone_month_name/2`); this is the in-date form.
+  @spec month_in_date(integer()) :: String.t()
+  defp month_in_date(month) do
+    LocaleFormat.format_month_name(month, current_locale())
+  end
+
+  # The day inside a date, as an ordinal where the language writes the first
+  # of the month as one ("1er", "1°", "1º"), so booking pages read the same as
+  # the emails.
+  @spec day_of_month(1..31) :: String.t()
+  defp day_of_month(day), do: LocaleFormat.format_day_of_month(day, current_locale())
+
+  @spec standalone_month(integer()) :: String.t()
+  defp standalone_month(month) do
+    LocaleFormat.format_standalone_month_name(month, current_locale())
+  end
+
+  defp current_locale, do: Gettext.get_locale(TymeslotWeb.Gettext)
 
   @doc """
   The month grid's column headings, abbreviated and translated, starting on
@@ -405,9 +465,9 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpers do
   own locale decides here. `LocaleFormat` holds that mapping and is what the
   confirmation email already uses, so the page and the email agree.
 
-  This previously resolved the clock through a `"time_format_type"` msgid, which
-  meant any translator could change how times render by editing what looked like
-  a normal string, and several catalogues had: "24 Std.", "24 год".
+  The clock style is never read from a translatable msgid: a translator could
+  then change how every time renders by editing what looks like an ordinary
+  string.
 
   Takes anything with a clock face, `Time` as readily as `DateTime`: an hour
   label and a bare interval example carry no date, and only the clock fields
@@ -488,48 +548,29 @@ defmodule TymeslotWeb.Themes.Shared.LocalizationHelpers do
 
   # Internal helpers
 
-  defp format_minutes(1), do: dgettext("datetime", "1 minute")
+  defp format_minutes(minutes) when minutes < 60, do: minute_text(minutes)
 
-  defp format_minutes(minutes) when minutes < 60,
-    do: dgettext("datetime", "%{minutes} minutes", minutes: minutes)
+  defp format_minutes(minutes) when rem(minutes, 60) == 0, do: hour_text(div(minutes, 60))
 
-  defp format_minutes(60), do: dgettext("datetime", "1 hour")
-
-  defp format_minutes(minutes) when rem(minutes, 60) == 0 do
-    hours = div(minutes, 60)
-    dgettext("datetime", "%{count} hours", count: hours)
-  end
-
+  # Hours and minutes each take the plural form of the number they show
   defp format_minutes(minutes) do
-    hours = div(minutes, 60)
-    mins = rem(minutes, 60)
-
-    hour_text =
-      if hours == 1,
-        do: dgettext("datetime", "1 hour"),
-        else: dgettext("datetime", "%{count} hours", count: hours)
-
-    minute_text =
-      if mins == 1,
-        do: dgettext("datetime", "1 minute"),
-        else: dgettext("datetime", "%{count} minutes", count: mins)
-
     dgettext("datetime", "%{hour_text} %{minute_text}",
-      hour_text: hour_text,
-      minute_text: minute_text
+      hour_text: hour_text(div(minutes, 60)),
+      minute_text: minute_text(rem(minutes, 60))
     )
   end
 
+  defp hour_text(hours), do: dngettext("datetime", "%{count} hour", "%{count} hours", hours)
+
+  defp minute_text(minutes),
+    do: dngettext("datetime", "%{count} minute", "%{count} minutes", minutes)
+
   defp parse_date(date) when is_binary(date), do: Date.from_iso8601(date)
 
-  defp shift_or_keep(dt, timezone) when is_binary(timezone) and timezone != "" do
-    case DateTime.shift_zone(dt, timezone) do
-      {:ok, shifted} -> shifted
-      _error -> dt
-    end
+  defp shift_or_utc(dt, timezone) do
+    {shifted, _label} = DateTimeUtils.shift_or_utc(dt, timezone)
+    shifted
   end
-
-  defp shift_or_keep(dt, _timezone), do: dt
 
   defp format_weeks_advance(days),
     do: dgettext("datetime", "%{weeks} weeks in advance", weeks: div(days, 7))

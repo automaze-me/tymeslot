@@ -47,10 +47,11 @@ defmodule TymeslotWeb.Plugs.SecurityHeadersPlugTest do
       assert csp =~ "base-uri 'self'"
       assert csp =~ "form-action 'self'"
 
-      # Connect onboarding posts to a controller that redirects to
-      # connect.stripe.com; Chrome enforces form-action on the redirect.
+      # Invitation social sign-in and Connect onboarding post to controllers
+      # that redirect to the provider or connect.stripe.com; Chrome enforces
+      # form-action on the redirect.
       assert csp =~
-               "form-action 'self' https://billing.stripe.com https://checkout.stripe.com https://connect.stripe.com"
+               "form-action 'self' https://accounts.google.com https://github.com https://billing.stripe.com https://checkout.stripe.com https://connect.stripe.com"
     end
 
     test "fonts and stylesheets load only from this instance", %{conn: conn} do
@@ -137,7 +138,7 @@ defmodule TymeslotWeb.Plugs.SecurityHeadersPlugTest do
         insert(:profile,
           user: user,
           username: "devuser",
-          allowed_embed_domains: ["localhost", "127.0.0.1", "::1"]
+          allowed_embed_domains: ["localhost", "127.0.0.1"]
         )
 
       conn =
@@ -146,7 +147,9 @@ defmodule TymeslotWeb.Plugs.SecurityHeadersPlugTest do
         |> SecurityHeadersPlug.call(allow_embedding: true)
 
       assert [csp] = get_resp_header(conn, "content-security-policy")
-      assert csp =~ "frame-ancestors 'self' http://localhost:* http://127.0.0.1:* http://::1:*"
+
+      assert csp =~
+               "frame-ancestors 'self' http://localhost:* https://localhost:* http://127.0.0.1:* https://127.0.0.1:*"
 
       assert get_resp_header(conn, "x-frame-options") == []
     end

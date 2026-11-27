@@ -1,6 +1,6 @@
 defmodule Tymeslot.CalendarGrid.EventVideoLinkRecoveryTest do
   @moduledoc """
-  `CalendarGrid.change_event_video/3`: the link a provider whose room URL
+  `Changes.change_event_video/3`: the link a provider whose room URL
   carries an access token publishes, and a series recovering the video room
   it already has after its cached row lost the link; plus `put_join_link/3`,
   the helper that writes and removes the join line in an event's
@@ -23,9 +23,10 @@ defmodule Tymeslot.CalendarGrid.EventVideoLinkRecoveryTest do
   @moduletag :integration
 
   import Mox
+  import Tymeslot.Test.CalendarGridHelpers
 
   alias Joken.Signer
-  alias Tymeslot.CalendarGrid
+  alias Tymeslot.CalendarGrid.Changes
   alias Tymeslot.CalendarGrid.EventVideo
   alias Tymeslot.CalendarGrid.EventVideoRoomQueries
   alias Tymeslot.CalendarGrid.EventVideoRoomSchema
@@ -61,16 +62,32 @@ defmodule Tymeslot.CalendarGrid.EventVideoLinkRecoveryTest do
   # Jitsi server enforcing tokens refuses everybody the event reaches, the
   # organiser included, so the link published here carries a token instead —
   # one that names nobody and confers no moderator rights.
+  @weekly_sync %{
+    summary: "Weekly sync",
+    description: "Agenda",
+    provider: "google",
+    provider_calendar_id: "team-calendar",
+    provider_event_id: "/cal/weekly-sync.ics",
+    start_at: ~U[2026-06-01 09:00:00.000000Z],
+    end_at: ~U[2026-06-01 10:00:00.000000Z],
+    reminders: @reminders,
+    recurrence_rule: @rrule,
+    recurring_event_id: "series-1",
+    colour: "tomato",
+    video_link: nil,
+    video_integration_id: nil
+  }
+
   describe "change_event_video/3 on a provider whose links carry a token" do
     test "publishes a tokenised link in the description and on the cached row", %{
       user: user,
       integration: integration
     } do
-      event = insert_event(integration)
+      event = insert_event(integration, @weekly_sync)
       jitsi = insert_jitsi_integration(user)
       expect_provider_update(:ok)
 
-      assert {:ok, url} = CalendarGrid.change_event_video(user.id, event, jitsi.id)
+      assert {:ok, url} = Changes.change_event_video(user.id, event, jitsi.id)
 
       {:ok, room_id} = LinkRoom.slug(event.uid)
       assert String.starts_with?(url, @jitsi_server <> "/" <> room_id <> "?jwt=")
@@ -85,11 +102,11 @@ defmodule Tymeslot.CalendarGrid.EventVideoLinkRecoveryTest do
       user: user,
       integration: integration
     } do
-      event = insert_event(integration)
+      event = insert_event(integration, @weekly_sync)
       jitsi = insert_jitsi_integration(user)
       expect_provider_update(:ok)
 
-      assert {:ok, url} = CalendarGrid.change_event_video(user.id, event, jitsi.id)
+      assert {:ok, url} = Changes.change_event_video(user.id, event, jitsi.id)
 
       {:ok, room_id} = LinkRoom.slug(event.uid)
       claims = verified_claims(url)
@@ -133,9 +150,11 @@ defmodule Tymeslot.CalendarGrid.EventVideoLinkRecoveryTest do
       room: room
     } do
       event =
-        insert_event(integration, %{description: "Agenda\n\nJoin video call: #{@talk_url}"})
+        insert_event(integration, @weekly_sync, %{
+          description: "Agenda\n\nJoin video call: #{@talk_url}"
+        })
 
-      assert {:ok, :unchanged} = CalendarGrid.change_event_video(user.id, event, talk.id)
+      assert {:ok, :unchanged} = Changes.change_event_video(user.id, event, talk.id)
 
       row = reload(event)
       assert {row.video_integration_id, row.video_link} == {talk.id, @talk_url}
@@ -168,13 +187,13 @@ defmodule Tymeslot.CalendarGrid.EventVideoLinkRecoveryTest do
           ends_at: ~U[2026-12-01 10:00:00Z]
         })
 
-      event = insert_event(integration)
+      event = insert_event(integration, @weekly_sync)
 
       stub_room_created()
       expect_provider_update(:ok)
 
       assert {:ok, @new_url} =
-               CalendarGrid.change_event_video(user.id, event, video_integration.id)
+               Changes.change_event_video(user.id, event, video_integration.id)
 
       assert_received {:provider_update, _uid, payload}
       assert payload.description == "Agenda\n\nJoin video call: #{@new_url}"
@@ -233,29 +252,6 @@ defmodule Tymeslot.CalendarGrid.EventVideoLinkRecoveryTest do
 
       assert EventVideo.put_join_link(description, "https://old.example/a", nil) == description
     end
-  end
-
-  defp insert_event(integration, attrs \\ %{}) do
-    defaults = %{
-      calendar_integration: integration,
-      summary: "Weekly sync",
-      description: "Agenda",
-      provider: "google",
-      provider_calendar_id: "team-calendar",
-      provider_event_id: "/cal/weekly-sync.ics",
-      start_at: ~U[2026-06-01 09:00:00.000000Z],
-      end_at: ~U[2026-06-01 10:00:00.000000Z],
-      all_day: false,
-      reminders: @reminders,
-      recurrence_rule: @rrule,
-      recurring_event_id: "series-1",
-      colour: "tomato",
-      video_link: nil,
-      video_integration_id: nil,
-      sync_state: "synced"
-    }
-
-    insert(:provider_calendar_event, Map.merge(defaults, attrs))
   end
 
   defp reload(event) do

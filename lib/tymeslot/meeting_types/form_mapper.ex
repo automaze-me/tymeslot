@@ -19,7 +19,9 @@ defmodule Tymeslot.MeetingTypes.FormMapper do
   alias Tymeslot.MeetingPayments
   alias Tymeslot.MeetingPayments.Money
   alias Tymeslot.MeetingTypes.ApprovalWindow
+  alias Tymeslot.MeetingTypes.InputValidation
   alias Tymeslot.MeetingTypes.Reminders
+  alias Tymeslot.MeetingTypes.SeriesSettings
   alias Tymeslot.Validation.Constraints
 
   @typedoc "Why form input could not be mapped onto schema attributes."
@@ -50,12 +52,9 @@ defmodule Tymeslot.MeetingTypes.FormMapper do
       attrs = %{
         name: params["name"],
         duration_minutes: duration_minutes,
-        slot_interval_minutes: parse_optional_interval(params["slot_interval"]),
+        slot_interval_minutes: parse_optional_integer(params["slot_interval"]),
         description: params["description"],
         icon: ui_state.selected_icon,
-        is_active: params["is_active"] == "true",
-        allow_guests: params["allow_guests"] == "true",
-        requires_approval: params["requires_approval"] == "true",
         approval_window_hours: approval_window_hours,
         calendar_integration_id: blank_to_nil(params["calendar_integration_id"]),
         availability_schedule_id: blank_to_nil(params["availability_schedule_id"]),
@@ -66,24 +65,40 @@ defmodule Tymeslot.MeetingTypes.FormMapper do
 
       attrs =
         attrs
-        |> Map.merge(booking_limits(params))
+        |> Map.merge(toggles(params))
+        |> Map.merge(optional_integers(params))
         |> Map.merge(seat_display(params))
         |> maybe_put_custom_fields(params)
         |> maybe_put_locations(params)
+        |> maybe_put_extra_lengths(params)
+        |> maybe_put_fixed_dates(params)
+        |> Map.merge(SeriesSettings.form_attrs(params))
         |> Map.merge(payment)
-        |> unpaid_when_group()
 
       {:ok, attrs}
     end
   end
 
-  # The booking page's spots display. Only keys the form posted are set, so a
-  # caller that does not render these controls cannot reset them by omission.
-  # The threshold is posted blank when the option is off; the changeset
-  # validates its range.
+  @toggles ~w(is_active allow_guests requires_approval requires_email_verification)a
+
+  defp toggles(params),
+    do: Map.new(@toggles, &{&1, params[Atom.to_string(&1)] == "true"})
+
+  # Only a form that renders the fixed-dates toggle posts it, so an absent key
+  # leaves the stored setting alone rather than turning it off.
+  defp maybe_put_fixed_dates(attrs, %{"fixed_dates" => value}),
+    do: Map.put(attrs, :fixed_dates, value == "true")
+
+  defp maybe_put_fixed_dates(attrs, _params), do: attrs
+
+  # The booking page's spots display, and the guests one booking may bring.
+  # Only keys the form posted are set, so a caller that does not render these
+  # controls cannot reset them by omission. The threshold and the guest limit
+  # are posted blank when their option is off; the changeset validates their
+  # range.
   defp seat_display(params) do
     params
-    |> Map.take(["show_seat_availability", "last_spots_threshold"])
+    |> Map.take(["show_seat_availability", "last_spots_threshold", "max_guests_per_booking"])
     |> Map.new(&seat_display_attr/1)
   end
 
@@ -93,6 +108,9 @@ defmodule Tymeslot.MeetingTypes.FormMapper do
   defp seat_display_attr({"last_spots_threshold", value}),
     do: {:last_spots_threshold, parse_threshold(value)}
 
+  defp seat_display_attr({"max_guests_per_booking", value}),
+    do: {:max_guests_per_booking, parse_threshold(value)}
+
   defp parse_threshold(value) when is_binary(value) do
     case Integer.parse(value) do
       {count, ""} -> count
@@ -101,16 +119,6 @@ defmodule Tymeslot.MeetingTypes.FormMapper do
   end
 
   defp parse_threshold(_value), do: nil
-
-  # Payments and group bookings are mutually exclusive. A host who cannot take
-  # charges posts no payment fields at all (see `payment_attrs/1`), so turning
-  # group bookings on for a paid type has to switch the payment off here or
-  # the save is refused with no control left to fix it. The stored price is
-  # kept, exactly as it is while charges are unavailable.
-  defp unpaid_when_group(%{max_participants: limit} = attrs) when limit > 1,
-    do: Map.put(attrs, :payment_required, false)
-
-  defp unpaid_when_group(attrs), do: attrs
 
   # A form that cannot render the payment controls does not post them, and an
   # absent key is not a request to make the meeting type free. Both
@@ -163,6 +171,26 @@ defmodule Tymeslot.MeetingTypes.FormMapper do
     end
   end
 
+  # Only when the params carry the key, like `custom_fields`: a caller that
+  # does not render the durations row cannot clear them by omission. Values
+  # that do not parse are dropped here; InputValidation has already refused
+  # them for the form.
+  defp maybe_put_extra_lengths(attrs, %{"extra_lengths" => extras}) do
+    minutes =
+      extras
+      |> InputValidation.extra_lengths_list()
+      |> Enum.flat_map(fn value ->
+        case Integer.parse(String.trim(value)) do
+          {minutes, ""} -> [minutes]
+          _other -> []
+        end
+      end)
+
+    Map.put(attrs, :extra_lengths_minutes, minutes)
+  end
+
+  defp maybe_put_extra_lengths(attrs, _params), do: attrs
+
   # `allow_video` and `video_integration_id` are deliberately absent from the
   # attributes above: the schema projects them from this list, so mapping them
   # here as well would give the same two columns two authors.
@@ -183,36 +211,29 @@ defmodule Tymeslot.MeetingTypes.FormMapper do
 
   defp parse_duration(_value), do: {:error, :invalid_duration}
 
-  # Blank means "use the meeting type's own duration"; out-of-range values are
-  # left to the changeset.
-  defp parse_optional_interval(value) when is_integer(value), do: value
+  # The booking limits and the scheduling-rule overrides, each param parsed
+  # with `parse_optional_integer/1`.
+  defp optional_integers(params) do
+    Map.new(
+      Constraints.booking_limit_fields() ++ Constraints.scheduling_policy_fields(),
+      &{&1, parse_optional_integer(params[Atom.to_string(&1)])}
+    )
+  end
 
-  defp parse_optional_interval(value) when is_binary(value) do
+  # Blank means nil, which every optional number here reads as "inherit" or "no
+  # limit": the slot interval falls back to the duration, a booking limit to
+  # none, a scheduling rule to the schedule's. Out-of-range values are left to
+  # the changeset.
+  defp parse_optional_integer(value) when is_integer(value), do: value
+
+  defp parse_optional_integer(value) when is_binary(value) do
     case Integer.parse(String.trim(value)) do
-      {interval, ""} -> interval
+      {integer, ""} -> integer
       _other -> nil
     end
   end
 
-  defp parse_optional_interval(_value), do: nil
-
-  defp booking_limits(params) do
-    Map.new(Constraints.booking_limit_fields(), fn field ->
-      {field, parse_booking_limit(params[Atom.to_string(field)])}
-    end)
-  end
-
-  # Blank means no limit; out-of-range values are left to the changeset.
-  defp parse_booking_limit(value) when is_integer(value), do: value
-
-  defp parse_booking_limit(value) when is_binary(value) do
-    case Integer.parse(String.trim(value)) do
-      {limit, ""} -> limit
-      _other -> nil
-    end
-  end
-
-  defp parse_booking_limit(_value), do: nil
+  defp parse_optional_integer(_value), do: nil
 
   # Converts the max-participants form param into an integer participant
   # limit. Absent or blank means a solo type and stores 1 (the column

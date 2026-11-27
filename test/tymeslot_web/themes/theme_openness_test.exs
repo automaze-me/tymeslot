@@ -43,7 +43,7 @@ defmodule TymeslotWeb.Themes.ThemeOpennessTest do
 
   # Everything the test-only themes add that a shared module could name,
   # their ids among them as quoted literals.
-  @fixture_names ~r/FixtureTheme|fixture_emblem|EmblemPanel|ClipsPanel|fixture_intro_clip|fixture_outro_clip|fixture_intro_captions|:fixture\b|ShowcaseTheme|:showcase\b|JourneyFixture|:fixture_(scroll|talk|express)\b|#{Regex.escape(~s("99"))}|#{Regex.escape(~s("97"))}|#{Regex.escape(~s("96"))}|#{Regex.escape(~s("95"))}|#{Regex.escape(~s("94"))}/
+  @fixture_names ~r/FixtureTheme|fixture_emblem|EmblemPanel|ClipsPanel|fixture_intro_clip|fixture_outro_clip|fixture_intro_captions|:fixture\b|ShowcaseTheme|:showcase\b|JourneyFixture|:fixture_(scroll|talk|express|two)\b|#{Regex.escape(~s("99"))}|#{Regex.escape(~s("97"))}|#{Regex.escape(~s("96"))}|#{Regex.escape(~s("95"))}|#{Regex.escape(~s("94"))}|#{Regex.escape(~s("93"))}/
 
   setup :verify_on_exit!
 
@@ -176,7 +176,7 @@ defmodule TymeslotWeb.Themes.ThemeOpennessTest do
     end
 
     test "gets the theme's own panel in the dashboard, beside the shared palette", %{conn: conn} do
-      {:ok, view, html} = live(conn, ~p"/dashboard/theme/customize/#{@theme_id}")
+      {:ok, view, html} = live(conn, ~p"/dashboard/pages/customize/#{@theme_id}")
 
       assert has_element?(view, "[data-testid='fixture-emblem-panel']")
       assert html =~ "Colour Palette"
@@ -186,7 +186,7 @@ defmodule TymeslotWeb.Themes.ThemeOpennessTest do
     # A theme's second group of its own gets its panel too, with an upload
     # declared for each of its videos.
     test "gets an upload form per clip in the second group's panel", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/dashboard/theme/customize/#{@theme_id}")
+      {:ok, view, _html} = live(conn, ~p"/dashboard/pages/customize/#{@theme_id}")
 
       for field <- ~w(fixture_intro_clip_path fixture_outro_clip_path fixture_intro_captions_path) do
         assert has_element?(
@@ -197,7 +197,7 @@ defmodule TymeslotWeb.Themes.ThemeOpennessTest do
     end
 
     test "saves through its panel", %{conn: conn, profile: profile} do
-      {:ok, view, _html} = live(conn, ~p"/dashboard/theme/customize/#{@theme_id}")
+      {:ok, view, _html} = live(conn, ~p"/dashboard/pages/customize/#{@theme_id}")
 
       view
       |> element(
@@ -295,7 +295,7 @@ defmodule TymeslotWeb.Themes.ThemeOpennessTest do
     test "uploads through the theme's own panel in the dashboard", %{conn: conn} do
       {:ok, ctx} = setup_dashboard_user_with_theme(%{conn: conn}, @theme_id)
       %{conn: conn, profile: profile} = Map.new(ctx)
-      {:ok, view, _html} = live(conn, ~p"/dashboard/theme/customize/#{@theme_id}")
+      {:ok, view, _html} = live(conn, ~p"/dashboard/pages/customize/#{@theme_id}")
 
       emblem = %{
         last_modified: System.system_time(:millisecond),
@@ -308,7 +308,8 @@ defmodule TymeslotWeb.Themes.ThemeOpennessTest do
       |> file_input("#fixture-emblem-upload", :fixture_emblem_path, [emblem])
       |> render_upload("emblem.png")
 
-      assert_push_event(view, "upload-complete", %{})
+      # `render/1` pings the LiveView, so the save the progress callback queued has run.
+      render(view)
 
       saved = ThemeCustomizations.get_by_profile_and_theme(profile.id, @theme_id)
       assert saved.settings["fixture_emblem_path"] =~ ~r{^themes/#{profile.id}/99/images/}
@@ -320,7 +321,7 @@ defmodule TymeslotWeb.Themes.ThemeOpennessTest do
     test "uploads captions through the theme's own panel in the dashboard", %{conn: conn} do
       {:ok, ctx} = setup_dashboard_user_with_theme(%{conn: conn}, @theme_id)
       %{conn: conn, profile: profile} = Map.new(ctx)
-      {:ok, view, _html} = live(conn, ~p"/dashboard/theme/customize/#{@theme_id}")
+      {:ok, view, _html} = live(conn, ~p"/dashboard/pages/customize/#{@theme_id}")
 
       captions = %{
         last_modified: System.system_time(:millisecond),
@@ -337,7 +338,7 @@ defmodule TymeslotWeb.Themes.ThemeOpennessTest do
       )
       |> render_upload("intro.vtt")
 
-      assert_push_event(view, "upload-complete", %{})
+      render(view)
 
       saved = ThemeCustomizations.get_by_profile_and_theme(profile.id, @theme_id)
 
@@ -345,29 +346,31 @@ defmodule TymeslotWeb.Themes.ThemeOpennessTest do
                ~r{^themes/#{profile.id}/99/captions/}
     end
 
-    # `render_upload/2` consumes through the progress callback (above). To reach
-    # the panel form's `upload_asset` handler instead, the progress callback's
-    # consume is refused by an exhausted rate limit (the entry stays done),
-    # then the limit is cleared and the form submitted.
-    test "saves through the panel form's upload_asset event", %{conn: conn} do
+    # The progress callback saves a finished upload, so one the rate limit
+    # refused waits until the file is picked again, which replaces the entry.
+    test "a refused upload is saved when the file is picked again", %{conn: conn} do
       {:ok, ctx} = setup_dashboard_user_with_theme(%{conn: conn}, @theme_id)
       %{conn: conn, profile: profile, user: user} = Map.new(ctx)
-      {:ok, view, _html} = live(conn, ~p"/dashboard/theme/customize/#{@theme_id}")
+      {:ok, view, _html} = live(conn, ~p"/dashboard/pages/customize/#{@theme_id}")
 
       bucket = "theme_upload:#{user.id}"
       on_exit(fn -> RateLimiter.clear_bucket(bucket) end)
       for _attempt <- 1..5, do: RateLimiter.check(:theme_upload, user.id)
 
-      emblem = %{
-        last_modified: System.system_time(:millisecond),
-        name: "emblem.png",
-        content: @png,
-        type: "image/png"
-      }
+      emblem = fn name ->
+        %{
+          last_modified: System.system_time(:millisecond),
+          name: name,
+          content: @png,
+          type: "image/png"
+        }
+      end
 
       view
-      |> file_input("#fixture-emblem-upload", :fixture_emblem_path, [emblem])
+      |> file_input("#fixture-emblem-upload", :fixture_emblem_path, [emblem.("emblem.png")])
       |> render_upload("emblem.png")
+
+      render(view)
 
       refute match?(
                %{settings: %{"fixture_emblem_path" => _path}},
@@ -376,11 +379,12 @@ defmodule TymeslotWeb.Themes.ThemeOpennessTest do
 
       RateLimiter.clear_bucket(bucket)
 
+      # Under another name: the test client tracks an upload by its file name.
       view
-      |> form("#fixture-emblem-upload", %{"asset_field" => "fixture_emblem_path"})
-      |> render_submit()
+      |> file_input("#fixture-emblem-upload", :fixture_emblem_path, [emblem.("again.png")])
+      |> render_upload("again.png")
 
-      assert_push_event(view, "upload-complete", %{})
+      render(view)
 
       saved = ThemeCustomizations.get_by_profile_and_theme(profile.id, @theme_id)
       assert saved.settings["fixture_emblem_path"] =~ ~r{^themes/#{profile.id}/99/images/}

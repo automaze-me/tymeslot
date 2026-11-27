@@ -290,7 +290,7 @@ msgstr "kontroly videoserveru"
 msgid "bookings"
 msgstr "rezervace"
 
-#: lib/tymeslot/security/rate_limiter/limits.ex
+#: lib/tymeslot/security/rate_limiter/dashboard_limits.ex
 #, elixir-autogen, elixir-format
 msgid "calendar event moves"
 msgstr "přesuny událostí v kalendáři"
@@ -365,50 +365,45 @@ msgstr "Tento obrázek je příliš velký (%{size} megapixelů). Nahrajte pros�
 msgid "We are busy processing other uploads. Please try again in a moment."
 msgstr "Právě zpracováváme jiná nahrání. Zkuste to prosím za chvíli znovu."
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/group_validation.ex
 #, elixir-autogen, elixir-format
 msgid "a group meeting type cannot ask each booker for their phone number"
 msgstr "skupinový typ schůzky nemůže žádat každého rezervujícího o jeho telefonní číslo"
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/group_validation.ex
 #, elixir-autogen, elixir-format
 msgid "a group meeting type must offer exactly one location"
 msgstr "skupinový typ schůzky musí nabízet právě jedno místo"
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/group_validation.ex
 #, elixir-autogen, elixir-format
 msgid "a group meeting type's in-person location must name a venue"
 msgstr "osobní místo skupinového typu schůzky musí uvádět místo konání"
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/group_validation.ex
 #, elixir-autogen, elixir-format
 msgid "a group meeting type's in-person location must name exactly one venue"
 msgstr "osobní místo skupinového typu schůzky musí uvádět právě jedno místo konání"
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/group_validation.ex
 #, elixir-autogen, elixir-format
 msgid "a group meeting type's video call must use exactly one provider"
 msgstr "videohovor skupinového typu schůzky musí používat právě jednoho poskytovatele"
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/group_validation.ex
 #, elixir-autogen, elixir-format
 msgid "group bookings cannot require approval"
 msgstr "skupinové rezervace nemohou vyžadovat schválení"
 
 #: lib/tymeslot/meeting_types/meeting_type_schema.ex
 #, elixir-autogen, elixir-format
-msgid "group bookings cannot require payment"
-msgstr "skupinové rezervace nemohou vyžadovat platbu"
-
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
-#, elixir-autogen, elixir-format
 msgid "You already have a meeting type with this name"
 msgstr "Typ schůzky s tímto názvem už máte"
 
-#: lib/tymeslot/booking_pages/booking_page_schema.ex
+#: lib/tymeslot/meeting_types/lengths.ex
 #, elixir-autogen, elixir-format
-msgid "Use 3 to 30 lowercase letters, numbers, hyphens or underscores, starting with a letter or number"
-msgstr "Použijte 3 až 30 malých písmen, číslic, pomlček nebo podtržítek; na začátku písmeno nebo číslice"
+msgid "group bookings cannot offer more than one duration"
+msgstr "skupinové rezervace mohou nabízet jen jednu délku"
 
 #: lib/tymeslot/security/universal_sanitizer.ex
 #, elixir-autogen, elixir-format
@@ -460,7 +455,7 @@ msgstr "musí být násobkem %{step} minut"
 msgid "Break times overlap with existing break"
 msgstr "Časy přestávky se překrývají s existující přestávkou"
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/payment_validation.ex
 #, elixir-autogen, elixir-format
 msgid "Stripe must be connected"
 msgstr "Je nutné připojit Stripe"
@@ -469,11 +464,6 @@ msgstr "Je nutné připojit Stripe"
 #, elixir-autogen, elixir-format
 msgid "Work hours not found"
 msgstr "Pracovní doba nebyla nalezena"
-
-#: lib/tymeslot/meetings/meeting_schema.ex
-#, elixir-autogen, elixir-format
-msgid "You already have a confirmed meeting at this time."
-msgstr "V tuto dobu už máte potvrzenou schůzku."
 
 #: lib/tymeslot/meetings/participant_schema.ex
 #, elixir-autogen, elixir-format
@@ -539,13 +529,15 @@ msgid "is not a palette colour"
 msgstr "není barva z palety"
 
 #: lib/tymeslot/app_settings/app_settings_schema.ex
+#: lib/tymeslot/profiles/profile_schema.ex
 #, elixir-autogen, elixir-format
 msgid "is not a supported language"
 msgstr "není podporovaný jazyk"
 
 #: lib/tymeslot/auth/user_schema.ex
-#: lib/tymeslot/meetings/meeting_schema.ex
-#: lib/tymeslot/meetings/participant_schema.ex
+#: lib/tymeslot/meetings/booker_contact.ex
+#: lib/tymeslot/meetings/guest_schema.ex
+#: lib/tymeslot/meetings/meeting_rules.ex
 #, elixir-autogen, elixir-format
 msgid "is not a supported locale"
 msgstr "není podporovaný jazyk"
@@ -555,6 +547,7 @@ msgstr "není podporovaný jazyk"
 msgid "is not a valid palette key"
 msgstr "není platný klíč palety"
 
+#: lib/tymeslot/meetings/guest_schema.ex
 #: lib/tymeslot/profiles/profile_schema.ex
 #, elixir-autogen, elixir-format
 msgid "is not a valid timezone"
@@ -627,7 +620,7 @@ msgstr "musí být platný motiv"
 msgid "must be after start time"
 msgstr "musí být po čase začátku"
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/payment_validation.ex
 #, elixir-autogen, elixir-format
 msgid "must be at least %{minimum}"
 msgstr "musí být alespoň %{minimum}"
@@ -803,7 +796,7 @@ msgstr "Tento soubor je příliš velký. Nahrajte prosím soubor o velikosti ne
 msgid "This file type is not accepted. Please upload a JPG, PNG, GIF or WebP image."
 msgstr "Tento typ souboru není podporován. Nahrajte prosím obrázek JPG, PNG, GIF nebo WebP."
 
-#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#: lib/tymeslot/meeting_types/payment_validation.ex
 #, elixir-autogen, elixir-format
 msgid "Prices cannot be set in your Stripe account's currency"
 msgstr "Ve měně vašeho účtu Stripe nelze nastavovat ceny"
@@ -818,3 +811,138 @@ msgstr "Odpověď je příliš dlouhá"
 #, elixir-autogen, elixir-format
 msgid "Unknown field type"
 msgstr "Neznámý typ pole"
+
+#: lib/tymeslot/meeting_types/lengths.ex
+#, elixir-autogen, elixir-format
+msgid "allows at most %{max} durations"
+msgstr "povoluje nejvýše %{max} délek"
+
+#: lib/tymeslot/meeting_types/lengths.ex
+#, elixir-autogen, elixir-format
+msgid "must each be a multiple of %{step} minutes"
+msgstr "musí být každá násobkem %{step} minut"
+
+#: lib/tymeslot/meeting_types/lengths.ex
+#, elixir-autogen, elixir-format
+msgid "must each be between %{min} and %{max} minutes"
+msgstr "musí být každá mezi %{min} a %{max} minutami"
+
+#: lib/tymeslot/meeting_types/lengths.ex
+#, elixir-autogen, elixir-format
+msgid "must not repeat a duration"
+msgstr "nesmí opakovat délku"
+
+#: lib/tymeslot/security/rate_limiter/dashboard_limits.ex
+#, elixir-autogen, elixir-format
+msgid "meeting moves"
+msgstr "přesuny schůzek"
+
+#: lib/tymeslot/meeting_types/fixed_dates.ex
+#, elixir-autogen, elixir-format
+msgid "cancel the planned dates before turning fixed dates off"
+msgstr "před vypnutím pevných termínů zrušte naplánované termíny"
+
+#: lib/tymeslot/meeting_types/fixed_dates.ex
+#, elixir-autogen, elixir-format
+msgid "remove the offered times before turning group bookings on"
+msgstr "před zapnutím skupinových rezervací odeberte nabízené časy"
+
+#: lib/tymeslot/booking_pages/booking_page_schema.ex
+#, elixir-autogen, elixir-format
+msgid "Use 3 to 30 lowercase letters, numbers, hyphens or underscores, starting with a letter or number"
+msgstr "Použijte 3 až 30 malých písmen, číslic, pomlček nebo podtržítek; na začátku písmeno nebo číslice"
+
+#: lib/tymeslot/meeting_types/slugs.ex
+#, elixir-autogen, elixir-format
+msgid "is already the address of one of your booking pages"
+msgstr "je již adresou jedné z vašich rezervačních stránek"
+
+#: lib/tymeslot/booking_pages.ex
+#, elixir-autogen, elixir-format
+msgid "is already the address of one of your meeting types"
+msgstr "je již adresou jednoho z vašich typů schůzek"
+
+#: lib/tymeslot/meeting_types/group_validation.ex
+#, elixir-autogen, elixir-format
+msgid "Invitation links work only for one-to-one meeting types."
+msgstr "Odkazy na pozvání fungují jen u typů individuálních schůzek."
+
+#: lib/tymeslot/invitations/invitation_schema.ex
+#, elixir-autogen, elixir-format
+msgid "must be in the future"
+msgstr "musí být v budoucnosti"
+
+#: lib/tymeslot/security/rate_limiter/limits.ex
+#, elixir-autogen, elixir-format
+msgid "invitation links"
+msgstr "odkazy na pozvání"
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "Invitation-only meeting types cannot be booked as a series."
+msgstr "Typy schůzek pouze na pozvání nelze rezervovat jako sérii."
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "Meeting types with fixed dates can offer a series only as sessions the booker picks."
+msgstr "Typy schůzek s pevně danými termíny mohou nabízet sérii pouze jako schůzky, které si vybírá ten, kdo rezervuje."
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "One-off meeting types cannot be booked as a series."
+msgstr "Jednorázové typy schůzek nelze rezervovat jako sérii."
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "must be between %{min} and %{max}"
+msgstr "musí být mezi %{min} a %{max}"
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "must not be less than the minimum"
+msgstr "nesmí být menší než minimum"
+
+#: lib/tymeslot/profiles/profile_schema.ex
+#, elixir-autogen, elixir-format
+msgid "cannot list a language twice"
+msgstr "nesmí obsahovat jeden jazyk dvakrát"
+
+#: lib/tymeslot/content_translations/catalogue.ex
+#, elixir-autogen, elixir-format
+msgid "is not a translation language"
+msgstr "není jazyk překladu"
+
+#: lib/tymeslot/meetings/unique_slot.ex
+#, elixir-autogen, elixir-format
+msgid "This time is no longer available. Please choose another time."
+msgstr "Tento čas už není k dispozici. Vyberte prosím jiný."
+
+#: lib/tymeslot/meeting_types/email_verification_rule.ex
+#, elixir-autogen, elixir-format
+msgid "email confirmation cannot be combined with payment"
+msgstr "potvrzení e-mailu nelze kombinovat s platbou"
+
+#: lib/tymeslot/meeting_types/meeting_type_schema.ex
+#, elixir-autogen, elixir-format
+msgid "would give a reserved booking link; choose another name or set a custom link"
+msgstr "by vytvořil vyhrazený rezervační odkaz; zvolte jiný název nebo nastavte vlastní odkaz"
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "must be at most %{max} at this rhythm, so that every session falls within a year"
+msgstr "smí být při tomto opakování nejvýše %{max}, aby každý termín spadal do jednoho roku"
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "Meeting types that ask invitees to confirm their email cannot be booked as a series."
+msgstr "Typy schůzek, které žádají pozvané o potvrzení e-mailu, nelze rezervovat jako sérii."
+
+#: lib/tymeslot/security/rate_limiter/dashboard_limits.ex
+#, elixir-autogen, elixir-format
+msgid "Stripe account checks"
+msgstr "kontroly účtu Stripe"
+
+#: lib/tymeslot/meeting_types/series_settings.ex
+#, elixir-autogen, elixir-format
+msgid "Paid group meeting types cannot be booked as a series."
+msgstr "Placené skupinové typy schůzek nelze rezervovat jako sérii."

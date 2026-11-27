@@ -12,6 +12,9 @@ defmodule TymeslotWeb.Live.Scheduling.AvailabilityHelpers do
   alias Tymeslot.Availability.{Calculate, Offer, Schedules}
   alias Tymeslot.Demo
   alias Tymeslot.Infrastructure.Tasks
+  alias TymeslotWeb.Live.Scheduling.PreviewMode
+  alias TymeslotWeb.Themes.Shared.ChosenLength
+  alias TymeslotWeb.Themes.Shared.Components.SessionList
 
   require Logger
 
@@ -21,7 +24,9 @@ defmodule TymeslotWeb.Live.Scheduling.AvailabilityHelpers do
   The `Tymeslot.Availability.Offer` request for what this page is showing.
 
   Built once here so the month fetch and the slot fetch cannot describe the
-  page differently. A plain map, so a fetch task can capture it without
+  page differently. The organiser's own look at their page (a preview, or
+  signed in as them) is `organiser_view`, so a calendar refusing it is not
+  counted as a guest turned away. A plain map, so a fetch task can capture it without
   capturing the socket.
   """
   @spec request(Phoenix.LiveView.Socket.t()) :: Offer.request()
@@ -34,7 +39,8 @@ defmodule TymeslotWeb.Live.Scheduling.AvailabilityHelpers do
       reschedule: socket.assigns[:reschedule_context],
       reschedule_seat_token: socket.assigns[:reschedule_seat_token],
       seat_move: socket.assigns[:seat_move_context],
-      demo_mode?: Demo.demo_mode?(socket)
+      demo_mode?: Demo.demo_mode?(socket),
+      organiser_view: PreviewMode.organiser_viewing?(socket)
     }
   end
 
@@ -61,10 +67,13 @@ defmodule TymeslotWeb.Live.Scheduling.AvailabilityHelpers do
 
   @doc """
   Safely initiates an asynchronous month availability fetch if all requirements are met.
-  Cancels any existing fetch task before starting a new one.
+  Cancels any existing fetch task before starting a new one (see
+  `ensure_month_availability/1` for the exception).
   """
   @spec fetch_month_availability_async(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def fetch_month_availability_async(socket) do
+    socket = assign_planned_sessions(socket)
+
     if can_fetch_availability?(socket) do
       socket
       |> maybe_cancel_existing_task()
@@ -72,6 +81,39 @@ defmodule TymeslotWeb.Live.Scheduling.AvailabilityHelpers do
     else
       socket
     end
+  end
+
+  # A fixed-date type's sessions, listed above its calendar
+  # (`SessionList`). Loaded with each month fetch, the moment the page
+  # re-reads what it offers, rather than on every render.
+  defp assign_planned_sessions(socket) do
+    assign(
+      socket,
+      :planned_sessions,
+      SessionList.load(socket.assigns[:meeting_type], socket.assigns[:user_timezone] || "Etc/UTC")
+    )
+  end
+
+  @doc """
+  `fetch_month_availability_async/1`, unless a fetch asking the very same
+  question (request, range on display, meeting length) is still in flight.
+
+  Choosing a meeting type fetches its month, and arriving at the schedule
+  right after fetches it again: where the choice is the way on, the two come
+  back to back, and the second would cancel the first mid-query for the
+  same answer. The arrival keeps the fetch already running instead.
+  """
+  @spec ensure_month_availability(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
+  def ensure_month_availability(socket) do
+    if fetch_in_flight?(socket),
+      do: socket,
+      else: fetch_month_availability_async(socket)
+  end
+
+  defp fetch_in_flight?(socket) do
+    socket.assigns[:availability_status] == :loading and
+      socket.assigns[:availability_task_ref] != nil and
+      socket.assigns[:availability_fetch_key] == fetch_key(socket)
   end
 
   @doc """
@@ -115,44 +157,31 @@ defmodule TymeslotWeb.Live.Scheduling.AvailabilityHelpers do
   end
 
   # The fetch runs in a linked task, or inline under the deterministic
-  # harness, but *both modes deliver the result identically*: a
+  # harness, and both modes deliver the result identically: a
   # `{ref, {:ok, map}}` / `{ref, {:error, reason}}` message that
   # `TymeslotWeb.Themes.Shared.InfoHandlers` finalises after `mount` and
-  # `handle_params/3` have run. The ref match, the loaded/error
-  # transitions, the landing on the first bookable day and its refetch
-  # hop are therefore one code path with one ordering, whichever mode is
-  # selected — the divergence the two-branch fetch used to introduce was
-  # not the concurrency, it was the second finaliser and the second
-  # ordering that came with it.
+  # `handle_params/3` have run. There is one finaliser and one ordering
+  # whichever mode is selected.
   #
   # `:async_availability_fetch` picks the mode. It defaults to `true`;
   # `config/test.exs` sets it `false` so the result is owned by the test
   # process: a task still in flight when a test ends is killed mid-query
-  # and takes the checked-out sandbox connection down with it, failing
-  # every test that follows. It is a named behavioural flag rather than
-  # an `:environment` comparison so a test can opt *back into* the task
-  # path (`AvailabilityAsyncFetchTest` does) instead of the whole suite
-  # being locked out of the branch that ships.
+  # and takes the checked-out sandbox connection down with it. It is a
+  # named flag rather than an `:environment` comparison so a test can opt
+  # back into the task path.
   #
   # `Task.async/1` links, so the task's lifetime is exactly the
   # LiveView's: a booker who closes the tab cannot leave a calendar fetch
-  # running behind them. The cost of the link is that a fetch which
-  # *raises* takes the page down with it rather than arriving as a
-  # `:DOWN` — which is why `InfoHandlers` has no `:DOWN` handler.
+  # running behind them. The cost is that a fetch which raises takes the
+  # page down with it rather than arriving as a `:DOWN`, which is why
+  # `InfoHandlers` has no `:DOWN` handler.
   defp start_availability_task(socket) do
     # Build the request and the range up front so the closure captures plain
     # values, never the socket.
-    request = request(socket)
-    duration_minutes = duration_minutes(socket)
-
-    {start_date, end_date} =
-      Calculate.display_range(
-        socket.assigns.current_year,
-        socket.assigns.current_month,
-        socket.assigns.week_start
-      )
+    {request, start_date, end_date, duration_minutes} = key = fetch_key(socket)
 
     fetch = fn -> Offer.days_in_range(request, start_date, end_date, duration_minutes) end
+    socket = assign(socket, :availability_fetch_key, key)
 
     if async_fetch?() do
       task = Tasks.async(fetch)
@@ -172,20 +201,38 @@ defmodule TymeslotWeb.Live.Scheduling.AvailabilityHelpers do
     end
   end
 
+  # What a month fetch asks: the request, the range on display and the
+  # meeting length. Two fetches with the same key answer the same question.
+  defp fetch_key(socket) do
+    {start_date, end_date} =
+      Calculate.display_range(
+        socket.assigns.current_year,
+        socket.assigns.current_month,
+        socket.assigns.week_start
+      )
+
+    {request(socket), start_date, end_date, duration_minutes(socket)}
+  end
+
   defp async_fetch?, do: Application.get_env(:tymeslot, :async_availability_fetch, true)
 
   @doc """
   The meeting length the flow is operating on, in minutes.
 
-  Resolved by `Tymeslot.Availability.Offer.duration_minutes/2`, the resolver
+  Resolved by `Tymeslot.Availability.Offer.duration_minutes/3`, the resolver
   the booking and reschedule submits share, so the display path and the
-  submit path cannot disagree about the duration or its bound.
+  submit path cannot disagree about the duration or its bound. On a type
+  offering several lengths it is the one the booker chose; a reschedule keeps
+  the booked length.
   """
-  @spec duration_minutes(Phoenix.LiveView.Socket.t()) :: pos_integer()
-  def duration_minutes(socket) do
+  @spec duration_minutes(Phoenix.LiveView.Socket.t() | map()) :: pos_integer()
+  def duration_minutes(%Phoenix.LiveView.Socket{assigns: assigns}), do: duration_minutes(assigns)
+
+  def duration_minutes(assigns) when is_map(assigns) do
     Offer.duration_minutes(
-      socket.assigns[:meeting_type],
-      socket.assigns[:duration] || socket.assigns[:selected_duration]
+      assigns[:meeting_type],
+      assigns[:duration] || assigns[:selected_duration],
+      ChosenLength.minutes(assigns)
     )
   end
 

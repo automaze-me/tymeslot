@@ -1,12 +1,19 @@
 defmodule Tymeslot.Profiles.ProfileSchema do
   @moduledoc """
   Schema for user profiles containing calendar and appointment settings.
+
+  Besides `changeset/2`, focused changesets cover single concerns:
+  `booking_text_changeset/2`, `intro_changeset/2`, `legal_links_changeset/2`
+  and `booking_languages_changeset/2`.
   """
   use Gettext, backend: TymeslotWeb.Gettext
   use Ecto.Schema
   import Ecto.Changeset
   import Tymeslot.ChangesetValidators.BookingLimits, only: [validate_booking_limits: 2]
 
+  alias Tymeslot.ChangesetValidators.URL, as: URLValidator
+  alias Tymeslot.ContentTranslations.Languages
+  alias Tymeslot.Locales
   alias Tymeslot.Profiles.ReservedPaths
   alias Tymeslot.Security.EncryptedString
   alias Tymeslot.Security.FieldValidators.UsernameValidator
@@ -31,6 +38,8 @@ defmodule Tymeslot.Profiles.ProfileSchema do
           has_custom_theme: boolean(),
           allowed_embed_domains: [String.t()] | nil,
           booking_page_published_at: DateTime.t() | nil,
+          booking_link_first_shared_at: DateTime.t() | nil,
+          last_charge_currency: String.t() | nil,
           booking_text_enabled: boolean(),
           booking_heading: String.t() | nil,
           booking_page: map() | nil,
@@ -38,6 +47,12 @@ defmodule Tymeslot.Profiles.ProfileSchema do
           booking_instruction: String.t() | nil,
           headline: String.t() | nil,
           bio: String.t() | nil,
+          legal_notice_url: String.t() | nil,
+          privacy_policy_url: String.t() | nil,
+          content_locale: String.t() | nil,
+          translation_locales: [String.t()],
+          offer_all_locales: boolean(),
+          translations: map(),
           freebusy_token: String.t() | nil,
           freebusy_token_hash: String.t() | nil,
           primary_calendar_integration_id: integer() | nil,
@@ -64,12 +79,30 @@ defmodule Tymeslot.Profiles.ProfileSchema do
     field(:has_custom_theme, :boolean, default: false)
     field(:allowed_embed_domains, {:array, :string}, default: ["none"])
     field(:booking_page_published_at, :utc_datetime)
+    field(:booking_link_first_shared_at, :utc_datetime)
+    # The currency the host's prices were set in, kept across a disconnect:
+    # `price_cents` carries no currency of its own.
+    field(:last_charge_currency, :string)
     field(:booking_text_enabled, :boolean, default: false)
     field(:booking_heading, :string)
     field(:booking_greeting, :string)
     field(:booking_instruction, :string)
     field(:headline, :string)
     field(:bio, :string)
+    field(:legal_notice_url, :string)
+    field(:privacy_policy_url, :string)
+
+    # The booking languages (`Tymeslot.ContentTranslations.Languages`): the
+    # language the organiser writes in (nil means the booking pages'
+    # fallback), the languages they translate into, and whether the booking
+    # page is offered in every interface language or only in those.
+    field(:content_locale, :string)
+    field(:translation_locales, {:array, :string}, default: [])
+    field(:offer_all_locales, :boolean, default: true)
+    # Translations of the booking texts and the intro
+    # (`Tymeslot.ContentTranslations`). No changeset here casts it, so a form
+    # save can never wipe it.
+    field(:translations, :map, default: %{})
 
     # Grants read access to the host's busy times, and the host copies the
     # feed URL from the dashboard again whenever they like, so it is
@@ -202,9 +235,11 @@ defmodule Tymeslot.Profiles.ProfileSchema do
 
   The three strings are kept whether or not they are in use, so switching the
   customisation off and back on restores the organiser's wording instead of
-  losing it. That is why `validate_required/2` applies only while
-  `booking_text_enabled` is true: a blank field is an error when the text is
-  live and unremarkable when it is not.
+  losing it. That is why the heading is required only while
+  `booking_text_enabled` is true: a blank heading is an error when the text is
+  live and unremarkable when it is not. The greeting and the instruction are
+  never required; with the customisation on, a blank one is stored as `nil`
+  and the page shows nothing for it.
 
   Casts with `empty_values: []` deliberately. Ecto's default treats `""` as
   absent, which would silently drop the change when an organiser clears a field,
@@ -245,9 +280,12 @@ defmodule Tymeslot.Profiles.ProfileSchema do
   defp blank_to_nil(""), do: nil
   defp blank_to_nil(value), do: value
 
+  # Only the heading is required: a theme's voice may leave the greeting or the
+  # instruction unsaid (Paper greets nobody, Folio gives no instruction), so an
+  # organiser may too, and a blank line is dropped from the page.
   defp validate_booking_text_present(changeset) do
     if fetch_field!(changeset, :booking_text_enabled) do
-      validate_required(changeset, @booking_text_fields)
+      validate_required(changeset, [:booking_heading])
     else
       changeset
     end
@@ -288,6 +326,93 @@ defmodule Tymeslot.Profiles.ProfileSchema do
     do: value |> String.replace(~r/\r\n?/, "\n") |> normalize_text()
 
   defp normalize_bio(nil), do: nil
+
+  @legal_link_fields [:legal_notice_url, :privacy_policy_url]
+
+  @doc """
+  Focused changeset for the organiser's own legal links: the `legal_notice_url`
+  (imprint) and the `privacy_policy_url` a booking page may link to.
+
+  Each is trimmed and stored as `nil` when blank, so clearing a field removes
+  the link. Null bytes are stripped, as Postgres rejects them. A link must be
+  an http(s) URL of at most the shared URL length; https is required for a
+  public host, while a private or local host may use http, and so may an
+  intranet name such as `wiki.lan` or `intranet`: the links are never fetched,
+  so the name's shape is all that needs trusting.
+
+  Casts with `empty_values: []` for the reason `booking_text_changeset/2`
+  gives: a cleared field has to reach `normalize_text/1` to become `nil`.
+  """
+  @spec legal_links_changeset(t(), map()) :: Ecto.Changeset.t()
+  def legal_links_changeset(profile, attrs) do
+    changeset = cast(profile, attrs, @legal_link_fields, empty_values: [])
+
+    Enum.reduce(@legal_link_fields, changeset, fn field, acc ->
+      acc
+      |> update_change(field, &normalize_text/1)
+      |> URLValidator.validate_url(field,
+        enforce_https_for_public: true,
+        internal_names_local: true
+      )
+    end)
+  end
+
+  @doc """
+  Focused changeset for the booking languages: `content_locale` (the
+  language the organiser's texts are written in; when it is left unset, the
+  language the texts are currently read as, `Languages.original/1`, is
+  saved), `translation_locales` and `offer_all_locales`.
+
+  Every code must be a supported locale, and none may be listed twice. The
+  list may hold the original, which is then not translated into
+  (`Languages.translation_locales/1`). Removing a translation language
+  leaves its stored texts in `translations`, so adding it again restores them.
+  """
+  @spec booking_languages_changeset(t(), map()) :: Ecto.Changeset.t()
+  def booking_languages_changeset(profile, attrs) do
+    supported = Locales.supported_codes()
+
+    profile
+    |> cast(attrs, [:content_locale, :translation_locales, :offer_all_locales])
+    |> pin_original(profile)
+    |> validate_inclusion(:content_locale, supported,
+      message: dgettext_noop("errors", "is not a supported language")
+    )
+    |> validate_required([:content_locale, :offer_all_locales])
+    |> validate_translation_locales(supported)
+  end
+
+  # An unset original is the booking pages' fallback, which an admin can
+  # move onto one of the translation languages. Saved, it is the language the
+  # texts have been read as until now, and no longer follows the fallback.
+  defp pin_original(changeset, profile) do
+    if get_field(changeset, :content_locale),
+      do: changeset,
+      else: put_change(changeset, :content_locale, Languages.original(profile))
+  end
+
+  defp validate_translation_locales(changeset, supported) do
+    codes = get_field(changeset, :translation_locales) || []
+
+    cond do
+      Enum.any?(codes, &(&1 not in supported)) ->
+        add_error(
+          changeset,
+          :translation_locales,
+          dgettext_noop("errors", "is not a supported language")
+        )
+
+      Enum.uniq(codes) != codes ->
+        add_error(
+          changeset,
+          :translation_locales,
+          dgettext_noop("errors", "cannot list a language twice")
+        )
+
+      true ->
+        changeset
+    end
+  end
 
   defp validate_username(changeset) do
     changeset
@@ -336,12 +461,20 @@ defmodule Tymeslot.Profiles.ProfileSchema do
     )
   end
 
+  # Entries the domain validator used to accept and no longer does. One
+  # already saved is dropped when the host next changes the list, rather than
+  # failing a list they did not type it into; typed afresh it is still refused.
+  # `::1` never worked: a CSP host source cannot express an IPv6 literal.
+  @retired_embed_domains ["::1"]
+
   defp validate_embed_domains(changeset) do
     case get_change(changeset, :allowed_embed_domains) do
       nil ->
         changeset
 
       domains when is_list(domains) ->
+        stored = changeset.data.allowed_embed_domains || []
+        domains = Enum.reject(domains, &(&1 in @retired_embed_domains and &1 in stored))
         max_domains = 20
 
         if length(domains) > max_domains do

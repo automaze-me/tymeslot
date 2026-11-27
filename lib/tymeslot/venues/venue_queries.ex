@@ -1,6 +1,7 @@
 defmodule Tymeslot.Venues.VenueQueries do
   @moduledoc """
-  Every database call for `venues`. All reads are scoped to the owner.
+  Every database call for `venues`. All reads are scoped to the
+  owner, except the existence check made while writing a meeting.
   """
   import Ecto.Query, warn: false
 
@@ -28,7 +29,7 @@ defmodule Tymeslot.Venues.VenueQueries do
 
     case highest do
       nil -> 0
-      highest -> highest + 1
+      highest when is_integer(highest) -> highest + 1
     end
   end
 

@@ -99,10 +99,17 @@ defmodule Tymeslot.Integrations.HealthCheck do
       |> Enum.group_by(& &1.integration_type)
 
     Map.new(IntegrationTypes.kinds(), fn kind ->
-      records = Map.get(grouped, IntegrationTypes.db_value(kind), [])
+      records = Map.get(grouped, kind, [])
       {kind, Map.new(records, &{&1.integration_id, Monitor.from_db_record(&1)})}
     end)
   end
+
+  @doc """
+  The consecutive failed sync cycles of a user's integrations of `kind`, by
+  integration id (see `record_sync_failure/2`). One with none is absent.
+  """
+  @spec sync_failure_counts(IntegrationTypes.kind(), integer()) :: %{integer() => pos_integer()}
+  defdelegate sync_failure_counts(kind, user_id), to: IntegrationHealthStateQueries
 
   @doc """
   Canonical attention classification for an integration given its current
@@ -181,15 +188,39 @@ defmodule Tymeslot.Integrations.HealthCheck do
   end
 
   @doc """
+  Records that a sync cycle ended with the server rejecting the stored
+  credentials, and returns how many consecutive cycles have now done so.
+
+  A separate streak from the one `record_sync_failure/2` keeps, because it
+  answers a narrower question: not whether the integration is syncing, but
+  whether the rejection is lasting enough to believe. Any cycle that ends
+  otherwise breaks it (`clear_credential_rejections/2`), and so does the owner
+  reconnecting (`mark_user_recovered/2`).
+  """
+  @spec record_credential_rejection(integration_type(), map()) :: pos_integer()
+  def record_credential_rejection(type, %{id: integration_id, user_id: user_id}) do
+    IntegrationHealthStateQueries.record_credential_rejection(type, integration_id, user_id)
+  end
+
+  @doc """
+  Breaks the streak `record_credential_rejection/2` counts. Idempotent and
+  safe to call when no row exists.
+  """
+  @spec clear_credential_rejections(integration_type(), integer()) :: :ok
+  def clear_credential_rejections(type, integration_id) do
+    IntegrationHealthStateQueries.clear_credential_rejections(type, integration_id)
+    :ok
+  end
+
+  @doc """
   Records that one sync cycle for this integration failed.
 
   A sync failure is the only evidence some outages produce. The scheduled
   probe and a sync do not issue the same request — for CalDAV the probe
   PROPFINDs the calendar collection while sync issues a REPORT against it —
   and a server can answer one while refusing the other. When that happens the
-  probe is honestly healthy and the integration silently stops syncing:
-  production carried a CalDAV integration that failed 1015 of 1026 sync
-  attempts across eleven days with a green badge and no alert the whole time.
+  probe is honestly healthy and the integration silently stops syncing, with
+  a green badge and no alert.
 
   Feeding the failure into the same pipeline the probe uses means a streak of
   them raises the badge, the 48-hour notification and the auto-pause sweep,

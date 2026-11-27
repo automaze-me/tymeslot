@@ -30,6 +30,14 @@ defmodule Tymeslot.Utils.DateTimeUtilsTest do
                Duration.parse("P")
     end
 
+    test "parse_nominal/1 keeps nominal days apart from the exact time part" do
+      assert {:ok, {1, 7200}} == Duration.parse_nominal("P1DT2H")
+      assert {:ok, {8, 0}} == Duration.parse_nominal("P1W1D")
+      assert {:ok, {0, 5400}} == Duration.parse_nominal("PT1H30M")
+      assert {:error, "Negative duration"} == Duration.parse_nominal("-P1D")
+      assert {:error, "Invalid duration format"} == Duration.parse_nominal("P1Y")
+    end
+
     property "never crashes and returns either ok or error for random strings" do
       check all(s <- string(:ascii)) do
         assert {status, _payload} = Duration.parse(s)
@@ -60,10 +68,51 @@ defmodule Tymeslot.Utils.DateTimeUtilsTest do
       end
     end
 
+    test "reads a day part combined with a time part" do
+      assert Duration.parse("P1DT2H") == {:ok, 93_600}
+      assert Duration.parse("P1W2DT3H4M5S") == {:ok, 604_800 + 2 * 86_400 + 3 * 3600 + 4 * 60 + 5}
+    end
+
+    test "reads any letter case and a leading plus" do
+      assert Duration.parse("p1w") == {:ok, 604_800}
+      assert Duration.parse("pt1h30m") == {:ok, 5400}
+      assert Duration.parse("+PT15M") == {:ok, 900}
+    end
+
+    test "refuses a negative duration, which is no length" do
+      assert {:error, _reason} = Duration.parse("-PT1H")
+      assert {:error, _reason} = Duration.parse("-P1D")
+    end
+
+    test "refuses a time marker with no time after it" do
+      assert {:error, _reason} = Duration.parse("PT")
+      assert {:error, _reason} = Duration.parse("P1DT")
+      assert {:error, _reason} = Duration.parse("PT5")
+    end
+
     test "handles unsupported P components gracefully (e.g. months)" do
       # Now returns error for unsupported components because of regex anchors
       assert {:error, _reason} = Duration.parse("P1M")
       assert {:error, _reason} = Duration.parse("P1Y")
+    end
+  end
+
+  describe "Duration.parse_signed/1" do
+    test "reads a negative duration as negative seconds" do
+      assert Duration.parse_signed("-P1D") == {:ok, -86_400}
+      assert Duration.parse_signed("-PT1H30M") == {:ok, -5400}
+      assert Duration.parse_signed("-P1W") == {:ok, -604_800}
+    end
+
+    test "reads an unsigned or plus-signed duration as positive seconds" do
+      assert Duration.parse_signed("PT15M") == {:ok, 900}
+      assert Duration.parse_signed("+PT15M") == {:ok, 900}
+    end
+
+    test "refuses what is not a duration" do
+      assert {:error, _reason} = Duration.parse_signed("-P")
+      assert {:error, _reason} = Duration.parse_signed("--PT1H")
+      assert {:error, _reason} = Duration.parse_signed("-P1M")
     end
   end
 
@@ -208,6 +257,31 @@ defmodule Tymeslot.Utils.DateTimeUtilsTest do
 
       assert {:error, :invalid_time_format} ==
                DateTimeUtils.parse_time_string(%{not_time: "10:00"})
+    end
+  end
+
+  describe "shift_or_utc/2" do
+    test "shifts into a known zone and labels it with that zone" do
+      assert {shifted, "Europe/Tallinn"} =
+               DateTimeUtils.shift_or_utc(~U[2026-03-10 14:00:00Z], "Europe/Tallinn")
+
+      assert shifted.hour == 16
+      assert shifted.time_zone == "Europe/Tallinn"
+    end
+
+    test "falls back to the same instant in UTC, labelled UTC, for an unknown zone" do
+      {:ok, berlin} = DateTime.shift_zone(~U[2026-03-10 14:00:00Z], "Europe/Berlin")
+
+      assert {utc, "UTC"} = DateTimeUtils.shift_or_utc(berlin, "Mars/Olympus_Mons")
+      assert utc == ~U[2026-03-10 14:00:00Z]
+    end
+
+    test "falls back to UTC when no zone is given" do
+      assert {~U[2026-03-10 14:00:00Z], "UTC"} =
+               DateTimeUtils.shift_or_utc(~U[2026-03-10 14:00:00Z], nil)
+
+      assert {~U[2026-03-10 14:00:00Z], "UTC"} =
+               DateTimeUtils.shift_or_utc(~U[2026-03-10 14:00:00Z], "")
     end
   end
 

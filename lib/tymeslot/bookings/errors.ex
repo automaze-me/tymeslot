@@ -16,7 +16,9 @@ defmodule Tymeslot.Bookings.Errors do
   """
 
   alias Tymeslot.Bookings.Refusal
+  alias Tymeslot.BookingSeries.Occurrence
   alias Tymeslot.Infrastructure.ErrorTracking
+  alias Tymeslot.Integrations.Calendar
 
   require Refusal
 
@@ -29,6 +31,7 @@ defmodule Tymeslot.Bookings.Errors do
           | :meeting_type_not_found
           | :slot_taken
           | :availability_unverifiable
+          | :host_calendar_disconnected
           | :booking_limit_reached
           | :organizer_required
           | :booking_failed
@@ -38,6 +41,14 @@ defmodule Tymeslot.Bookings.Errors do
           | :checkout_failed
           | :meeting_not_found
           | :failed_to_update_meeting
+          | :invitation_required
+          | :invitation_unavailable
+          | :series_not_offered
+          | :series_required
+          | :overlapping_starts
+          | :invalid_count
+          | :guests_not_allowed_on_series
+          | {:occurrences_unavailable, [Occurrence.t()]}
           | refusal()
 
   # Table rather than a clause ladder: every entry is the same behaviour over
@@ -54,6 +65,11 @@ defmodule Tymeslot.Bookings.Errors do
   # `:group_bookings_paused` (a group type whose host has lost access to group
   # bookings) reads to the booker exactly as an inactive type does: the page
   # no longer offers it, and a refresh shows as much.
+  # The series outcomes (`Tymeslot.BookingSeries`) stay their own too: each
+  # asks the booker for a different choice, not another time.
+  # `:invitation_required` and `:invitation_unavailable` stay their own
+  # outcomes, never `:slot_taken`: another time would be refused the same way,
+  # so the booker must not be sent back to pick one.
   # `ScheduleCheck`'s own reasons (`:slot_not_offered`,
   # `:slot_availability_unverifiable`) are deliberately absent: they are
   # classified once, by `classify_schedule_check_reason/1` below, which
@@ -74,7 +90,14 @@ defmodule Tymeslot.Bookings.Errors do
     validation_error: :booking_failed,
     payments_unavailable: :payments_unavailable,
     host_not_found: :host_not_found,
-    host_missing: :host_not_found
+    host_missing: :host_not_found,
+    invitation_required: :invitation_required,
+    invitation_unavailable: :invitation_unavailable,
+    series_not_offered: :series_not_offered,
+    series_required: :series_required,
+    overlapping_starts: :overlapping_starts,
+    invalid_count: :invalid_count,
+    guests_not_allowed_on_series: :guests_not_allowed_on_series
   }
 
   # `Tymeslot.Bookings.ScheduleCheck` is shared by `Create` and `Reschedule`,
@@ -87,11 +110,8 @@ defmodule Tymeslot.Bookings.Errors do
   }
 
   @doc """
-  Classifies every failure reason into a semantic atom rather than a display
-  string, so callers can dispatch on the error's identity (e.g. bounce the
-  booker back to the schedule step on `:slot_taken`) without depending on
-  copy text. The web layer owns rendering these atoms to user-facing
-  messages. A `refusal/0` passes through unchanged.
+  Classifies every failure reason into a semantic atom (see the moduledoc).
+  A `refusal/0` passes through unchanged.
 
   Shared by `Tymeslot.Bookings.Create` and `Tymeslot.Bookings.CreateGroup`.
   """
@@ -102,6 +122,12 @@ defmodule Tymeslot.Bookings.Errors do
   def classify_error(reason) when Refusal.is_refusal(reason), do: reason
 
   def classify_error({:custom_field_errors, _errors}), do: :custom_field_errors
+
+  # The sessions of a series that cannot be booked, which the booking page
+  # shows the booker to choose again.
+  def classify_error({:occurrences_unavailable, occurrences} = reason) when is_list(occurrences),
+    do: reason
+
   def classify_error({:checkout_failed, _reason}), do: :checkout_failed
 
   def classify_error(reason) when is_atom(reason),
@@ -122,12 +148,35 @@ defmodule Tymeslot.Bookings.Errors do
   @not_reported [:validation_error, :database_error]
 
   @doc """
+  Classifies a failed read of the organiser's availability, as
+  `classify_error/1` does, but tells a refused calendar apart from a
+  transient failure: when the read was unverifiable and one of the
+  organiser's calendars is flagged `needs_reauth`
+  (`Tymeslot.Integrations.Calendar.booking_page_health/1`), the result is
+  `:host_calendar_disconnected`. That calendar fails every read until the
+  organiser reconnects it, so the booker must not be told to try again in a
+  few minutes. The health is looked up only on that path, never for a read
+  that succeeded or failed for another reason.
+  """
+  @spec classify_availability_error(term(), pos_integer() | nil) :: classified_error()
+  def classify_availability_error(reason, nil), do: classify_error(reason)
+
+  def classify_availability_error(reason, organizer_user_id) when is_integer(organizer_user_id) do
+    with :availability_unverifiable <- classify_error(reason),
+         {:credentials_refused, _names} <- Calendar.booking_page_health(organizer_user_id) do
+      :host_calendar_disconnected
+    else
+      :taking_bookings -> :availability_unverifiable
+      :no_calendar -> :availability_unverifiable
+      classified -> classified
+    end
+  end
+
+  @doc """
   Classifies a failure from creating a booking's meeting, as
   `classify_error/1` does, and records in error tracking any reason that
   classifies as nothing better than `:booking_failed` (see the comment
   above `@not_reported`).
-
-  Shared by `Tymeslot.Bookings.Create` and `Tymeslot.Bookings.CreateGroup`.
   """
   @spec classify_creation_error(term(), map()) :: classified_error()
   def classify_creation_error(reason, booking_data) do

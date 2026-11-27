@@ -4,7 +4,7 @@ defmodule Tymeslot.Meetings.ExternalCalendarChanges do
 
   When a calendar sync worker detects that a provider event linked to a
   Tymeslot meeting was deleted or modified externally, the Calendar context
-  delegates here (via `Tymeslot.Meetings.apply_external_calendar_change/4`).
+  delegates here (via `Tymeslot.Meetings.ExternalCalendar.apply_external_calendar_change/5`).
   This module owns the meeting-side consequences: updating the
   `calendar_sync_status`, auto-cancelling the meeting on external deletion
   (with status revert if cancellation fails, so the next sync retries the
@@ -20,7 +20,6 @@ defmodule Tymeslot.Meetings.ExternalCalendarChanges do
   alias Tymeslot.Availability
   alias Tymeslot.Bookings.Cancel
   alias Tymeslot.Emails.EmailScheduler
-  alias Tymeslot.Emails.EmailService
   alias Tymeslot.Jobs
   alias Tymeslot.Meetings.MeetingCalendarQueries
   alias Tymeslot.Meetings.MeetingSchema, as: Meeting
@@ -30,9 +29,6 @@ defmodule Tymeslot.Meetings.ExternalCalendarChanges do
   alias Tymeslot.Workers.VideoSyncWorker
 
   @type signal :: :deleted | :modified
-
-  @externally_deleted "externally_deleted"
-  @externally_modified "externally_modified"
 
   @max_duration_minutes Constraints.duration_minutes_range().last
 
@@ -44,15 +40,22 @@ defmodule Tymeslot.Meetings.ExternalCalendarChanges do
   - `uid` — the iCal UID of the event (may be `nil` for Outlook deleted events)
   - `signal` — `:deleted` or `:modified`
 
+  Options:
+
+  - `snapshot_at:` when the read that saw the change began. A `:modified`
+    signal is dropped when Tymeslot's own write to the event completed at or
+    after that instant, since the event read may predate it. Without it, only
+    a write still pending holds the signal back.
+
   Returns `:ok` when no action was needed (no linked meeting, already
   up-to-date) or when the status change and its side effects succeeded.
   """
-  @spec apply_change(integer(), String.t() | nil, String.t() | nil, signal()) ::
+  @spec apply_change(integer(), String.t() | nil, String.t() | nil, signal(), keyword()) ::
           :ok | {:error, term()}
-  def apply_change(calendar_integration_id, provider_event_id, uid, signal) do
+  def apply_change(calendar_integration_id, provider_event_id, uid, signal, opts \\ []) do
     case find_linked_meeting(calendar_integration_id, provider_event_id, uid) do
       {:ok, meeting} ->
-        apply_change_to_meeting(meeting, signal)
+        apply_status_change(meeting, status_for(signal), signal, opts[:snapshot_at])
 
       {:error, :not_found} ->
         :ok
@@ -65,12 +68,12 @@ defmodule Tymeslot.Meetings.ExternalCalendarChanges do
   The same work `apply_change/4` does once it has resolved its identifiers,
   for callers that resolved the meeting themselves. A batch reconciling many
   deletions matches them all in one query (see
-  `Tymeslot.Meetings.list_meetings_by_calendar_identifiers/2`) rather than
+  `Tymeslot.Meetings.ExternalCalendar.list_meetings_by_calendar_identifiers/3`) rather than
   paying two lookups per event to learn that most of them link to nothing.
   """
   @spec apply_change_to_meeting(Meeting.t(), signal()) :: :ok | {:error, term()}
   def apply_change_to_meeting(%Meeting{} = meeting, signal) do
-    apply_status_change(meeting, status_for(signal), signal)
+    apply_status_change(meeting, status_for(signal), signal, nil)
   end
 
   @doc """
@@ -207,7 +210,7 @@ defmodule Tymeslot.Meetings.ExternalCalendarChanges do
   cancelled, not a condition that can lapse.
   """
   @spec resolve_modification(Meeting.t()) :: :ok
-  def resolve_modification(%{calendar_sync_status: @externally_modified} = meeting) do
+  def resolve_modification(%{calendar_sync_status: :externally_modified} = meeting) do
     MeetingCalendarQueries.clear_external_modification(meeting.id)
 
     Logger.info("External calendar modification resolved",
@@ -229,8 +232,7 @@ defmodule Tymeslot.Meetings.ExternalCalendarChanges do
   The fallback runs when the first lookup *misses*, not merely when the ID is
   absent: a CalDAV event carries an href in `provider_event_id`, while the
   meeting it mirrors carries no provider event ID at all and is only reachable
-  by UID. Falling back on `nil` alone left those meetings unfindable whenever
-  the caller had an href to offer. See `Tymeslot.Meetings.CalendarEventLink`
+  by UID. See `Tymeslot.Meetings.CalendarEventLink`
   for the identity rule this implements.
   """
   @spec find_linked_meeting(integer(), String.t() | nil, String.t() | nil) ::
@@ -256,9 +258,9 @@ defmodule Tymeslot.Meetings.ExternalCalendarChanges do
   defp by_uid(calendar_integration_id, uid),
     do: MeetingCalendarQueries.get_by_calendar_uid_and_integration(calendar_integration_id, uid)
 
-  @spec status_for(signal()) :: String.t()
-  defp status_for(:deleted), do: @externally_deleted
-  defp status_for(:modified), do: @externally_modified
+  @spec status_for(signal()) :: Meeting.calendar_sync_status()
+  defp status_for(:deleted), do: :externally_deleted
+  defp status_for(:modified), do: :externally_modified
 
   # Both signals share the same conditional-update shape and differ only in
   # the status literal and what happens on a successful write, so both are
@@ -270,8 +272,14 @@ defmodule Tymeslot.Meetings.ExternalCalendarChanges do
   # external change.
   #
   # An elapsed slot cannot be acted on at all: see `slot_elapsed?/1`.
-  @spec apply_status_change(Meeting.t(), String.t(), signal()) :: :ok | {:error, term()}
-  defp apply_status_change(meeting, new_status, signal) do
+  @spec apply_status_change(
+          Meeting.t(),
+          Meeting.calendar_sync_status(),
+          signal(),
+          DateTime.t() | nil
+        ) ::
+          :ok | {:error, term()}
+  defp apply_status_change(meeting, new_status, signal, snapshot_at) do
     cond do
       not MeetingState.expects_calendar_event?(meeting) ->
         ignore(meeting, signal, "meeting has no expected calendar event")
@@ -279,20 +287,41 @@ defmodule Tymeslot.Meetings.ExternalCalendarChanges do
       slot_elapsed?(meeting) ->
         ignore(meeting, signal, "meeting slot has already elapsed")
 
-      # The sync can see the event before Tymeslot's own write to it lands: an
-      # attendee reschedule moves the booking at once and a CalendarEventWorker
-      # job updates the calendar a few seconds later, so until then the event
-      # still shows the old time. Flagging it would offer the host a move back
-      # to that old time, i.e. an undo of the attendee's reschedule. Once the
-      # job is done the event is compared against the meeting as usual.
       # Deletions stay unguarded: a removed event is gone whatever is queued.
-      signal == :modified and Jobs.pending_meeting_job?(CalendarEventWorker, meeting.id) ->
-        ignore(meeting, signal, "a Tymeslot calendar write for the meeting is still pending")
+      signal == :modified and own_write_unseen?(meeting, snapshot_at) ->
+        ignore(meeting, signal, "the event read may predate a Tymeslot calendar write")
 
       true ->
         update_calendar_sync_status(meeting, new_status, signal)
     end
   end
+
+  # Whether the event this signal was derived from may not show Tymeslot's own
+  # latest write to it yet, so that comparing it with the meeting would flag
+  # Tymeslot's change as the host's. An attendee reschedule moves the booking
+  # at once and a CalendarEventWorker job updates the calendar a few seconds
+  # later; until then the event still shows the old time, and flagging it
+  # would offer the host a move back to that old time, an undo of the
+  # attendee's reschedule.
+  #
+  # A job still pending is the obvious case. The other is a job that finished
+  # while the event was being read and processed: a sync reads the event, then
+  # pages, refreshes series and writes the cache before it reconciles, and a
+  # job completing in that window is no longer pending when asked, yet its
+  # write may have landed after the read. So a job that completed at or after
+  # the read began counts too. Its write is itself a change the provider
+  # reports, so the next pass compares the event afresh; nothing that diverges
+  # for real is lost.
+  #
+  # The read's start is the only safe anchor. The meeting's `updated_at` moves
+  # on unrelated changes, and comparing the event's last-modified time against
+  # it would hold back a genuine host move for good once anything else touched
+  # the meeting; no column records Tymeslot's last calendar-relevant change.
+  defp own_write_unseen?(meeting, nil),
+    do: Jobs.pending_meeting_job?(CalendarEventWorker, meeting.id)
+
+  defp own_write_unseen?(meeting, %DateTime{} = snapshot_at),
+    do: Jobs.meeting_job_since?(CalendarEventWorker, meeting.id, snapshot_at)
 
   # A meeting whose slot has already elapsed cannot usefully be updated or
   # cancelled, so neither consequence of an external signal has anywhere to
@@ -392,24 +421,11 @@ defmodule Tymeslot.Meetings.ExternalCalendarChanges do
     end
   end
 
+  # Scheduled rather than sent, so a failed send is retried by the email job.
+  # A failed insert is logged by the scheduler and does not undo the change.
   @spec notify_host(Meeting.t(), signal()) :: :ok
   defp notify_host(meeting, signal) do
-    case EmailService.send_external_booking_change(meeting, meeting.organizer_email, signal) do
-      {:ok, _result} ->
-        Logger.info("External booking change notification sent",
-          meeting_id: meeting.id,
-          signal: signal
-        )
-
-        :ok
-
-      {:error, reason} ->
-        Logger.warning("Failed to send external booking change notification",
-          meeting_id: meeting.id,
-          reason: reason
-        )
-
-        :ok
-    end
+    _scheduled = EmailScheduler.schedule_external_booking_change(meeting.id, signal)
+    :ok
   end
 end

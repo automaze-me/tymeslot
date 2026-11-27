@@ -16,7 +16,9 @@ defmodule Tymeslot.Availability.Events do
   `uid` is carried through unchanged (falling back to a string-keyed `"uid"`
   for OAuth fresh-fetch plain maps), so callers can identify and selectively
   exclude a specific event without a second lookup — see
-  `Tymeslot.Availability.Conflicts`'s `:ignore_event_uids` option.
+  `Tymeslot.Availability.Conflicts`'s `:ignore_event_uids` option. A booking's
+  own `buffers` (see `Tymeslot.Meetings.BusyPeriods`) are carried through too,
+  so the conflict check can keep them clear.
 
   - **All-day events** (`all_day: true`): dates are anchored to midnight in the
     owner's timezone, then shifted to the target timezone.
@@ -53,7 +55,13 @@ defmodule Tymeslot.Availability.Events do
   defp convert_event(event, owner_timezone, target_timezone) do
     case interval(event, owner_timezone, target_timezone) do
       {:ok, {s, e}} ->
-        %{start_time: s, end_time: e, uid: Map.get(event, :uid) || Map.get(event, "uid")}
+        event
+        |> Map.take([:buffers])
+        |> Map.merge(%{
+          start_time: s,
+          end_time: e,
+          uid: Map.get(event, :uid) || Map.get(event, "uid")
+        })
 
       :error ->
         nil
@@ -127,12 +135,10 @@ defmodule Tymeslot.Availability.Events do
     |> shift_safe(owner_timezone, target_timezone)
   end
 
-  # Recognises the Radicale/Zimbra all-day-as-UTC-midnight convention: a pair
-  # of UTC DateTimes where both sides sit exactly on a whole-day boundary and
-  # the span is an integer number of days. Re-anchoring is gated on the
-  # provider having explicitly set `all_day: true` on the plain map — without
-  # that flag a UTC-midnight pair is treated as a genuine timed event (e.g.
-  # a 24-hour maintenance window scheduled from 00:00Z to 00:00Z next day).
+  # The Radicale/Zimbra all-day-as-UTC-midnight convention (see `bounds/1`
+  # for why it is gated on `all_day: true`): a pair of UTC DateTimes where
+  # both sides sit exactly on a whole-day boundary and the span is an integer
+  # number of days.
   defp maybe_reanchor_utc_midnight(%{
          all_day: true,
          start_time: %DateTime{} = s,

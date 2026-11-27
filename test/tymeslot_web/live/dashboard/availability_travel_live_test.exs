@@ -136,12 +136,12 @@ defmodule TymeslotWeb.Dashboard.AvailabilityTravelLiveTest do
       select_travel_timezone(view, "Europe/Madrid")
 
       view
-      |> form("#travel-form-modal form", %{
+      |> form("#travel-form-modal form", %{})
+      |> render_submit(%{
         "label" => "Ibiza retreat",
         "start_date" => "2027-06-01",
         "end_date" => "2027-06-14"
       })
-      |> render_submit()
 
       assert [period] = Travel.list_for_profile(profile.id)
       assert period.label == "Ibiza retreat"
@@ -167,13 +167,13 @@ defmodule TymeslotWeb.Dashboard.AvailabilityTravelLiveTest do
       |> render_click()
 
       view
-      |> form("#travel-form-modal form", %{
+      |> form("#travel-form-modal form", %{})
+      |> render_submit(%{
         "label" => "Lisbon retreat, extended",
         "start_date" => "2027-05-01",
         "end_date" => "2027-05-20",
         "timezone" => "Europe/Lisbon"
       })
-      |> render_submit()
 
       assert [updated] = Travel.list_for_profile(profile.id)
       assert updated.id == period.id
@@ -191,7 +191,8 @@ defmodule TymeslotWeb.Dashboard.AvailabilityTravelLiveTest do
       select_travel_timezone(view, "Europe/Berlin")
 
       view
-      |> form("#travel-form-modal form", %{
+      |> form("#travel-form-modal form", %{})
+      |> render_submit(%{
         "label" => "Berlin sprint",
         "start_date" => "2027-07-01",
         "end_date" => "2027-07-14",
@@ -205,7 +206,6 @@ defmodule TymeslotWeb.Dashboard.AvailabilityTravelLiveTest do
           "7" => %{"is_available" => "false"}
         }
       })
-      |> render_submit()
 
       assert [period] = Travel.list_for_profile(profile.id)
       monday = Enum.find(period.days, &(&1.day_of_week == 1))
@@ -238,12 +238,12 @@ defmodule TymeslotWeb.Dashboard.AvailabilityTravelLiveTest do
 
       html =
         view
-        |> form("#travel-form-modal form", %{
+        |> form("#travel-form-modal form", %{})
+        |> render_submit(%{
           "label" => "Overlapping trip",
           "start_date" => "2027-08-10",
           "end_date" => "2027-08-20"
         })
-        |> render_submit()
 
       assert html =~ "overlaps an existing trip"
       assert length(Travel.list_for_profile(profile.id)) == 1
@@ -272,7 +272,8 @@ defmodule TymeslotWeb.Dashboard.AvailabilityTravelLiveTest do
 
       html =
         view
-        |> form("#travel-form-modal form", %{
+        |> form("#travel-form-modal form", %{})
+        |> render_submit(%{
           "label" => "Overlapping trip",
           "start_date" => "2027-08-10",
           "end_date" => "2027-08-20",
@@ -280,7 +281,6 @@ defmodule TymeslotWeb.Dashboard.AvailabilityTravelLiveTest do
             "1" => %{"is_available" => "true", "start_time" => "09:00", "end_time" => "17:30"}
           }
         })
-        |> render_submit()
 
       assert html =~ "overlaps an existing trip"
       # The rejected submission must still be on screen — not a blank form —
@@ -415,7 +415,8 @@ defmodule TymeslotWeb.Dashboard.AvailabilityTravelLiveTest do
 
       html =
         view
-        |> form("#travel-form-modal form", %{
+        |> form("#travel-form-modal form", %{})
+        |> render_submit(%{
           "label" => "Transitioning trip",
           "start_date" => "2027-09-15",
           "end_date" => "2027-09-20",
@@ -424,7 +425,6 @@ defmodule TymeslotWeb.Dashboard.AvailabilityTravelLiveTest do
             "1" => %{"is_available" => "true", "start_time" => "09:00", "end_time" => "17:00"}
           }
         })
-        |> render_submit()
 
       assert html =~ "Transitioning trip"
       refute html =~ "No bookable hours set"

@@ -60,6 +60,8 @@ defmodule TymeslotWeb.Live.Scheduling.Handlers.BookingErrorMessageTest do
     {:not_reschedulable, :past} => "Cannot reschedule a meeting that has already occurred",
     {:not_reschedulable, :awaiting_approval} =>
       "Cannot request a reschedule while the booking awaits approval",
+    :managed_by_host =>
+      "This meeting was arranged by a poll, so only its host can move it. If the new time doesn't suit you, reply to your invitation.",
     :invalid_datetime => "Invalid date/time",
     :in_past => "Booking time must be in the future",
     {:too_soon, 12} => "Booking requires at least 12 hours in advance",
@@ -68,6 +70,7 @@ defmodule TymeslotWeb.Live.Scheduling.Handlers.BookingErrorMessageTest do
     :attendee_name_required => "Attendee name is required",
     :attendee_email_required => "Attendee email is required",
     :attendee_is_organizer => "The guest email must differ from your own address",
+    :invalid_reminders => "The reminders for this meeting are not valid",
     :end_before_start => "End time must be after start time",
     :meeting_creation_failed => "Failed to create meeting"
   }
@@ -95,21 +98,65 @@ defmodule TymeslotWeb.Live.Scheduling.Handlers.BookingErrorMessageTest do
       reason = "Some short custom error"
 
       assert BookingErrorMessage.message(reason) ==
-               "Failed to create appointment. Please try again."
+               "Failed to create meeting. Please try again."
     end
 
     test "falls back to generic copy for a long unmapped binary" do
       reason = String.duplicate("x", 100)
 
       assert BookingErrorMessage.message(reason) ==
-               "Failed to create appointment. Please try again."
+               "Failed to create meeting. Please try again."
     end
   end
 
   describe "message/1 with unknown atoms" do
     test "falls back to generic copy for an unmapped atom" do
       assert BookingErrorMessage.message(:some_unmapped_atom) ==
-               "Failed to create appointment. Please try again."
+               "Failed to create meeting. Please try again."
+    end
+  end
+
+  describe "message/1 for an unverified booking" do
+    test "each refusal has copy" do
+      assert BookingErrorMessage.message({:not_cancellable, :awaiting_verification}) ==
+               "This booking is not confirmed yet. If you do not confirm it, it will be released on its own."
+
+      assert BookingErrorMessage.message({:not_reschedulable, :awaiting_verification}) ==
+               "This booking is not confirmed yet. Confirm it from the link in your email first."
+    end
+  end
+
+  describe "message(:managed_by_host)" do
+    test "is translated from the booking errors catalogue" do
+      Gettext.with_locale(TymeslotWeb.Gettext, "de", fn ->
+        assert BookingErrorMessage.message(:managed_by_host) ==
+                 "Dieser Termin wurde per Umfrage festgelegt, daher kann nur der Gastgeber ihn verschieben. Wenn Ihnen die neue Zeit nicht passt, antworten Sie auf Ihre Einladung."
+      end)
+    end
+  end
+
+  describe "voiced/2, in the rendering theme's voice" do
+    setup do
+      Gettext.put_locale(TymeslotWeb.Gettext, "en")
+      :ok
+    end
+
+    test "words a taken time the theme's way where its voice has the line" do
+      # The fixture theme ("99") has a voice with a line for a taken time.
+      assert BookingErrorMessage.voiced(:slot_taken, "99") == "That time just went."
+    end
+
+    test "keeps the shared wording for a theme without a voice, an unknown id and no id" do
+      shared = BookingErrorMessage.message(:slot_taken)
+
+      assert BookingErrorMessage.voiced(:slot_taken, "1") == shared
+      assert BookingErrorMessage.voiced(:slot_taken, "nope") == shared
+      assert BookingErrorMessage.voiced(:slot_taken, nil) == shared
+    end
+
+    test "leaves every other reason to message/1" do
+      assert BookingErrorMessage.voiced(:booking_limit_reached, "99") ==
+               BookingErrorMessage.message(:booking_limit_reached)
     end
   end
 end

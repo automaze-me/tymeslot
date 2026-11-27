@@ -20,9 +20,9 @@ defmodule Tymeslot.Emails.Templates.BookingRequestReceived do
 
   import Swoosh.Email
 
-  alias Tymeslot.Bookings.BookingTitle
   alias Tymeslot.Bookings.MeetingLinks
 
+  alias Tymeslot.ContentTranslations.AttendeeTexts
   alias Tymeslot.Emails.RecipientLocale
 
   alias Tymeslot.Emails.Shared.{
@@ -38,6 +38,7 @@ defmodule Tymeslot.Emails.Templates.BookingRequestReceived do
   }
 
   alias Tymeslot.Utils.DateTimeUtils
+  alias TymeslotWeb.Helpers.LocaleFormat
 
   alias Tymeslot.Emails.Shared.BookingRequestLocation
   alias Tymeslot.Meetings.MeetingSchema, as: Meeting
@@ -53,10 +54,13 @@ defmodule Tymeslot.Emails.Templates.BookingRequestReceived do
     locale = RecipientLocale.attendee_locale(meeting)
 
     Gettext.with_locale(TymeslotWeb.Gettext, locale, fn ->
-      # The stored title is in the organiser's language; the booker reads it in
-      # theirs. The links are built now, not read from the booking-time copy.
+      # The stored title and texts are in the organiser's language; the booker
+      # reads them in theirs (`AttendeeTexts`). The links are built now, not
+      # read from the booking-time copy.
       meeting =
-        %{MeetingLinks.with_current_links(meeting) | title: BookingTitle.localise(meeting)}
+        meeting
+        |> MeetingLinks.with_current_links()
+        |> AttendeeTexts.attendee_view(locale)
 
       kind = if rescheduled?(meeting), do: :reschedule, else: :booking
       attendee_time = TimezoneHelper.convert_to_attendee_timezone(meeting)
@@ -224,14 +228,17 @@ defmodule Tymeslot.Emails.Templates.BookingRequestReceived do
   end
 
   defp waiting_sentence(%Meeting{} = meeting, locale) do
-    deadline =
+    by_deadline =
       meeting.approval_deadline_at
       |> DateTimeUtils.convert_to_timezone(meeting.attendee_timezone || "UTC")
       |> Formatting.format_datetime(locale)
+      |> LocaleFormat.with_article(:none, locale)
 
-    dgettext("emails_booking_requests", "%{organizer} will reply by %{deadline} at the latest.",
+    dgettext(
+      "emails_booking_requests",
+      "%{organizer} will reply by %{by_deadline} at the latest.",
       organizer: meeting.organizer_name,
-      deadline: deadline
+      by_deadline: by_deadline
     )
   end
 

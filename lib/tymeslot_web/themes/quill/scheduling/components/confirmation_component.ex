@@ -7,7 +7,6 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.ConfirmationComponent d
   use Gettext, backend: TymeslotWeb.Gettext
 
   alias Tymeslot.Profiles
-  alias Tymeslot.Timezones
   alias TymeslotWeb.Themes.Shared.ApprovalDisplay
   alias TymeslotWeb.Themes.Shared.BookingLocation
   alias TymeslotWeb.Themes.Shared.BookingText
@@ -15,10 +14,13 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.ConfirmationComponent d
   alias TymeslotWeb.Themes.Shared.Components.CustomAnswers
   alias TymeslotWeb.Themes.Shared.Components.GroupSession
   alias TymeslotWeb.Themes.Shared.Components.LocationField
+  alias TymeslotWeb.Themes.Shared.Components.MeetingPrice
+  alias TymeslotWeb.Themes.Shared.Components.VerificationNotice
   alias TymeslotWeb.Themes.Shared.ConfirmationText
   alias TymeslotWeb.Themes.Shared.Journey.Runtime
   alias TymeslotWeb.Themes.Shared.LocalizationHelpers
   alias TymeslotWeb.Themes.Shared.PathHandlers
+  alias TymeslotWeb.Themes.Shared.SeriesSummary
   alias TymeslotWeb.Themes.Shared.StepEvents
 
   use TymeslotWeb.Components.CoreComponents
@@ -31,13 +33,20 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.ConfirmationComponent d
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
-    assigns = assign(assigns, :navigable_steps, Runtime.navigable_steps(assigns))
+    assigns =
+      assign(assigns,
+        navigable_steps: Runtime.navigable_steps(assigns),
+        step_numbers: Runtime.step_numbers(assigns),
+        follow_ups: ConfirmationText.follow_ups?(assigns),
+        series_count: SeriesSummary.booked_count(assigns)
+      )
 
     ~H"""
     <div class="container quill-container flex-1" data-locale={@locale}>
       <.page_layout
         show_steps={true}
         navigable_steps={@navigable_steps}
+        step_numbers={@step_numbers}
         current_step={4}
         slug={@duration}
         username_context={@username_context}
@@ -45,52 +54,26 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.ConfirmationComponent d
         <div class="stack">
           <div class="confirmation-outer flex-1 flex items-center justify-center">
             <div class="w-full confirmation-container">
-              <.glass_morphism_card class="booker-card">
+              <.glass_morphism_card class="booker-card" data-testid="booker-card">
                 <div class="confirmation-content">
                   <div class="confirmation-heading-row flex items-center">
                     <div class="shrink-0">
                       <div class="relative">
                         <div class={[
                           "confirmation-badge rounded-full flex items-center justify-center",
-                          ApprovalDisplay.awaiting_approval?(assigns) && "confirmation-badge--pending"
+                          ConfirmationText.pending?(assigns) && "confirmation-badge--pending"
                         ]}>
-                          <svg
-                            :if={!ApprovalDisplay.awaiting_approval?(assigns)}
-                            class="confirmation-badge-icon text-white"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="3"
-                            viewBox="0 0 24 24"
-                          >
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
-                          </svg>
-                          <svg
-                            :if={ApprovalDisplay.awaiting_approval?(assigns)}
-                            class="confirmation-badge-icon text-white"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="3"
-                            viewBox="0 0 24 24"
-                          >
-                            <path
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
-                              d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z"
-                            />
-                          </svg>
+                          <.icon
+                            name={ConfirmationText.badge_icon(assigns)}
+                            class="confirmation-badge-icon stroke-3"
+                          />
                         </div>
                         <div class={[
                           "confirmation-badge-dot absolute rounded-full flex items-center justify-center",
-                          ApprovalDisplay.awaiting_approval?(assigns) &&
+                          ConfirmationText.pending?(assigns) &&
                             "confirmation-badge-dot--pending"
                         ]}>
-                          <svg
-                            class="confirmation-badge-dot-icon text-white"
-                            fill="currentColor"
-                            viewBox="0 0 20 20"
-                          >
-                            <path d="M10 2a6 6 0 00-6 6v3.586l-.707.707A1 1 0 004 14h12a1 1 0 00.707-1.707L16 11.586V8a6 6 0 00-6-6zM10 18a3 3 0 01-3-3h6a3 3 0 01-3 3z" />
-                          </svg>
+                          <.icon name="hero-bell-mini" class="confirmation-badge-dot-icon" />
                         </div>
                       </div>
                     </div>
@@ -98,7 +81,10 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.ConfirmationComponent d
                       <h1 class="section-header confirmation-title">
                         {headline(assigns)}
                       </h1>
-                      <p class="confirmation-subtitle text-quill-primary">
+                      <p
+                        class="confirmation-subtitle text-quill-primary"
+                        data-testid={!@follow_ups && "check-inbox"}
+                      >
                         {subtitle(assigns)}
                       </p>
                     </div>
@@ -111,10 +97,26 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.ConfirmationComponent d
                     class="mt-4"
                   />
 
+                  <VerificationNotice.resend
+                    :if={!@follow_ups}
+                    state={assigns[:verification_resend]}
+                    class="mt-4"
+                  />
+
                   <GroupSession.confirmation_line meeting_type={@meeting_type} class="mt-4" />
 
-                  <.meeting_details_card title="">
+                  <.meeting_details_card title={@meeting_type && @meeting_type.name}>
+                    <SeriesSummary.booked
+                      :if={@series_count}
+                      series={@series}
+                      meetings={@series_meetings}
+                      timezone={@user_timezone}
+                      organizer_profile={@organizer_profile}
+                      duration={BookingText.duration_label(assigns)}
+                      label_class="booking-detail-label"
+                    />
                     <.booking_details
+                      :if={is_nil(@series_count)}
                       date={@selected_date}
                       time={@selected_time}
                       duration={BookingText.duration_label(assigns)}
@@ -132,7 +134,7 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.ConfirmationComponent d
                           <.icon name="hero-map-pin" class="confirmation-email-link w-4 h-4" />
                         </div>
                         <p class="text-sm text-white">
-                          {dgettext("booking", "Location")}:
+                          {dgettext("booking_confirmation", "Location")}:
                           <span class="confirmation-email-link font-semibold">
                             {BookingLocation.chosen_display(assigns)}
                           </span>
@@ -143,22 +145,27 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.ConfirmationComponent d
                       } />
                     </div>
 
+                    <div
+                      :if={MeetingPrice.paid_price(assigns[:paid_payment], @locale)}
+                      class="confirmation-border-top mt-3 pt-3 border-t"
+                    >
+                      <div class="confirmation-email-row" data-testid="confirmation-paid">
+                        <div class="confirmation-icon-wrapper rounded-full">
+                          <.icon name="hero-credit-card" class="confirmation-email-link w-4 h-4" />
+                        </div>
+                        <.paid_line amount={MeetingPrice.paid_price(@paid_payment, @locale)} />
+                      </div>
+                    </div>
+
                     <div class="confirmation-border-top mt-3 pt-3 border-t">
                       <div class="confirmation-email-row">
                         <div class="confirmation-icon-wrapper rounded-full">
-                          <svg
-                            class="confirmation-email-link w-4 h-4"
-                            fill="currentColor"
-                            viewBox="0 0 20 20"
-                          >
-                            <path d="M2.003 5.884L10 9.882l7.997-3.998A2 2 0 0016 4H4a2 2 0 00-1.997 1.884z" />
-                            <path d="M18 8.118l-8 4-8-4V14a2 2 0 002 2h12a2 2 0 002-2V8.118z" />
-                          </svg>
+                          <.icon name="hero-envelope-mini" class="confirmation-email-link w-4 h-4" />
                         </div>
                         <p class="text-sm text-white">
-                          {if ApprovalDisplay.awaiting_approval?(assigns),
-                            do: dgettext("booking", "Sent to"),
-                            else: dgettext("booking", "Confirmation sent to")}
+                          {if ConfirmationText.pending?(assigns),
+                            do: dgettext("booking_confirmation", "Sent to"),
+                            else: dgettext("booking_confirmation", "Confirmation sent to")}
                           <span class="confirmation-email-link font-semibold">
                             {@email}
                           </span>
@@ -172,16 +179,10 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.ConfirmationComponent d
                     >
                       <div class="confirmation-email-row">
                         <div class="confirmation-icon-wrapper rounded-full">
-                          <svg
-                            class="confirmation-email-link w-4 h-4"
-                            fill="currentColor"
-                            viewBox="0 0 20 20"
-                          >
-                            <path d="M9 6a3 3 0 11-6 0 3 3 0 016 0zM17 6a3 3 0 11-6 0 3 3 0 016 0zM12.93 17c.046-.327.07-.66.07-1a6.97 6.97 0 00-1.5-4.33A5 5 0 0119 16v1h-6.07zM6 11a5 5 0 015 5v1H1v-1a5 5 0 015-5z" />
-                          </svg>
+                          <.icon name="hero-users-mini" class="confirmation-email-link w-4 h-4" />
                         </div>
                         <p class="text-sm text-white">
-                          {dgettext("booking", "Guests")}:
+                          {dgettext("booking_confirmation", "Guests")}:
                           <span class="confirmation-email-link font-semibold">
                             {Enum.join(@guest_emails, ", ")}
                           </span>
@@ -197,36 +198,44 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.ConfirmationComponent d
 
                   <div class="confirmation-actions">
                     <a
-                      :if={PathHandlers.calendar_ics_path(assigns)}
+                      :if={
+                        @follow_ups && is_nil(@series_count) &&
+                          PathHandlers.calendar_ics_path(assigns)
+                      }
                       href={PathHandlers.calendar_ics_path(assigns)}
                       download
-                      class="action-button action-button--secondary calendar-download-button"
+                      class="action-button action-button--primary calendar-download-button"
                       data-testid="add-to-calendar"
                     >
                       <.icon name="hero-calendar-days" class="calendar-download-icon" />
                       {if ApprovalDisplay.awaiting_approval?(assigns),
-                        do: dgettext("booking", "Add tentative hold to calendar"),
-                        else: dgettext("booking", "Add to calendar")}
+                        do: dgettext("booking_confirmation", "Add tentative hold to calendar"),
+                        else: dgettext("booking_confirmation", "Add to calendar")}
                     </a>
-                    <.action_button
+                    <button
+                      type="button"
                       phx-click="schedule_another"
                       phx-target={@myself}
                       data-testid="schedule-another"
                       data-intent="restart"
-                      class="inline-block"
+                      class="confirmation-restart-link"
                     >
-                      {dgettext("booking", "Schedule Another Meeting")}
-                    </.action_button>
+                      {dgettext("booking_confirmation", "Schedule Another Meeting")}
+                    </button>
                   </div>
 
-                  <p class="confirmation-help-text mt-3 text-xs">
+                  <p :if={@follow_ups} class="confirmation-help-text mt-3 text-xs">
                     {if ApprovalDisplay.awaiting_approval?(assigns),
                       do:
                         dgettext(
-                          "booking",
+                          "booking_confirmation",
                           "Changed your mind? Your request email has a link to withdraw it."
                         ),
-                      else: dgettext("booking", "Need to reschedule? Check your confirmation email.")}
+                      else:
+                        dgettext(
+                          "booking_confirmation",
+                          "Need to reschedule? Check your confirmation email."
+                        )}
                   </p>
                 </div>
               </.glass_morphism_card>
@@ -240,15 +249,19 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.ConfirmationComponent d
 
   # ========== MEETING DISPLAY COMPONENTS ==========
 
-  attr :title, :string, default: ""
+  attr :title, :string, default: nil, doc: "the meeting type's name"
   slot :inner_block, required: true
 
   defp meeting_details_card(assigns) do
     ~H"""
     <div class="meeting-details-card">
-      <%= if @title && @title != "" do %>
-        <h3 class="text-lg font-semibold mb-4 text-purple-900">{@title}</h3>
-      <% end %>
+      <h2
+        :if={@title not in [nil, ""]}
+        class="meeting-details-title"
+        data-testid="chosen-meeting-type"
+      >
+        {@title}
+      </h2>
       {render_slot(@inner_block)}
     </div>
     """
@@ -271,13 +284,15 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.ConfirmationComponent d
     assigns =
       assigns
       |> assign(:grid_class, grid_class)
-      |> assign_new(:date_label, fn -> dgettext("booking", "Date") end)
-      |> assign_new(:time_label, fn -> dgettext("booking", "Time") end)
-      |> assign_new(:duration_label, fn -> dgettext("booking", "Duration") end)
-      |> assign_new(:timezone_label, fn -> dgettext("booking", "Timezone") end)
+      |> assign_new(:date_label, fn -> dgettext("booking_confirmation", "Date") end)
+      |> assign_new(:time_label, fn -> dgettext("booking_confirmation", "Time") end)
+      |> assign_new(:duration_label, fn -> dgettext("booking_confirmation", "Duration") end)
+      |> assign_new(:timezone_label, fn -> dgettext("booking_confirmation", "Timezone") end)
       |> assign_new(:formatted_date, fn -> LocalizationHelpers.format_date(assigns.date) end)
       |> assign_new(:formatted_time, fn -> LocalizationHelpers.format_slot_label(assigns.time) end)
-      |> assign_new(:formatted_timezone, fn -> Timezones.format(assigns.timezone) end)
+      |> assign_new(:formatted_timezone, fn ->
+        LocalizationHelpers.format_zone_label(assigns.date, assigns.time, assigns.timezone)
+      end)
 
     ~H"""
     <div class={@grid_class}>
@@ -306,31 +321,72 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.ConfirmationComponent d
 
   # ========== PRIVATE HELPERS ==========
 
+  # Placeholder for the amount while the paid line is translated: a private-use
+  # character no translation contains.
+  @amount_marker "\u{E000}"
+
+  # The paid line is one msgid, so a language can put the amount wherever its
+  # grammar wants it; the translation is then split around the amount so the
+  # amount keeps its own emphasis.
+  attr :amount, :string, required: true
+
+  defp paid_line(assigns) do
+    {before, rest} = split_paid_line()
+    assigns = assign(assigns, before: before, rest: rest)
+
+    ~H"""
+    <p class="text-sm text-white">
+      {@before}<span class="confirmation-email-link font-semibold">{@amount}</span>{@rest}
+    </p>
+    """
+  end
+
+  defp split_paid_line do
+    line = dgettext("booking_confirmation", "Paid %{amount}", amount: @amount_marker)
+
+    case String.split(line, @amount_marker, parts: 2) do
+      [before, rest] -> {before, rest}
+      [line] -> {line <> " ", ""}
+    end
+  end
+
   # A held request is not a confirmed meeting, and this screen is the last thing
   # an invitee sees before the emails arrive, so the heading changes too, not
   # just a note underneath it. Which status applies is decided in
   # ConfirmationText; only the wording is Quill's.
+  defp headline(%{series_count: count} = assigns) when is_integer(count),
+    do: SeriesSummary.headline(assigns, count)
+
   defp headline(assigns) do
     case ConfirmationText.status(assigns) do
-      :held -> dgettext("booking", "Request sent!")
-      :rescheduled -> dgettext("booking", "Meeting Rescheduled!")
-      :confirmed -> dgettext("booking", "Meeting Confirmed!")
+      :check_inbox -> ConfirmationText.check_inbox_headline(:quill)
+      :held -> dgettext("booking_confirmation", "Request sent!")
+      :rescheduled -> dgettext("booking_confirmation", "Meeting Rescheduled!")
+      :confirmed -> dgettext("booking_confirmation", "Meeting Confirmed!")
     end
   end
 
+  defp subtitle(%{series_count: count} = assigns) when is_integer(count),
+    do: SeriesSummary.message(assigns, :quill)
+
   defp subtitle(assigns) do
     case ConfirmationText.status(assigns) do
+      :check_inbox ->
+        ConfirmationText.check_inbox_message(assigns, :quill)
+
       :held ->
         ConfirmationText.held_message(assigns[:name], assigns[:organizer_profile], :quill)
 
       :rescheduled ->
-        dgettext("booking", "%{name}, your meeting %{organizer} has been rescheduled.",
+        dgettext(
+          "booking_confirmation",
+          "%{name}, your meeting %{organizer} has been rescheduled.",
           name: assigns[:name],
           organizer: ConfirmationText.organizer_fragment(assigns[:organizer_profile], :quill)
         )
 
       :confirmed ->
-        dgettext("booking", "%{name}, your meeting %{organizer} is all set.",
+        dgettext("booking_confirmation", "%{name}, your meeting %{organizer} is all set.",
           name: assigns[:name],
           organizer: ConfirmationText.organizer_fragment(assigns[:organizer_profile], :quill)
         )

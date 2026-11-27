@@ -38,7 +38,6 @@ defmodule Tymeslot.Payments.Webhooks.TrialWillEndHandler do
       trial_end: trial_end
     )
 
-    # Convert Unix timestamp to DateTime
     case is_integer(trial_end) && DateTime.from_unix(trial_end) do
       {:ok, trial_ends_at} ->
         # Hand off first: if the handler fails, no email has gone out yet and
@@ -48,7 +47,7 @@ defmodule Tymeslot.Payments.Webhooks.TrialWillEndHandler do
                stripe_subscription_id: subscription_id,
                trial_ends_at: trial_ends_at
              }) do
-          :ok -> notify_trial_ending(subscription_id, trial_ends_at)
+          :ok -> maybe_notify_trial_ending(event, subscription_id, trial_ends_at)
           {:error, reason} -> {:error, :retry_later, {:hand_off_failed, reason}}
         end
 
@@ -64,6 +63,25 @@ defmodule Tymeslot.Payments.Webhooks.TrialWillEndHandler do
 
   def handle(_event), do: {:error, :permanent, :missing_fields}
 
+  # Stripe sends the event to a subscription cancelled during its trial too,
+  # and the reminder says it will continue and be charged. Cancelling sets
+  # `cancel_at_period_end`, or only `cancel_at` from the billing portal.
+  defp maybe_notify_trial_ending(event, subscription_id, trial_ends_at) do
+    if ending?(event["data"]["object"]) do
+      Logger.info("Trial ending - subscription set to end, no reminder sent",
+        subscription_id: subscription_id
+      )
+
+      {:ok, :trial_ending_subscription_cancelled}
+    else
+      notify_trial_ending(subscription_id, trial_ends_at)
+    end
+  end
+
+  defp ending?(%{"cancel_at_period_end" => true}), do: true
+  defp ending?(%{"cancel_at" => cancel_at}) when is_integer(cancel_at), do: true
+  defp ending?(_subscription), do: false
+
   defp notify_trial_ending(subscription_id, trial_ends_at) do
     # Find subscription in our database for local notifications
     case CustomerLookup.get_subscription_by_subscription_id(subscription_id) do
@@ -75,7 +93,6 @@ defmodule Tymeslot.Payments.Webhooks.TrialWillEndHandler do
         {:ok, :subscription_not_found}
 
       subscription ->
-        # Send reminder email
         send_trial_ending_email(subscription, trial_ends_at)
 
         {:ok, :trial_ending_notified}

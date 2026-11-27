@@ -10,11 +10,9 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
   @account "acct_TEST_HOST"
   @paid_session %{"payment_status" => "paid", "amount_total" => 5000, "currency" => "eur"}
 
-  import Mox, only: [verify_on_exit!: 1]
   import Tymeslot.Factory
 
   alias Tymeslot.MeetingPayments.BookingPaymentQueries
-  alias Tymeslot.MeetingPayments.StripeAdapterMock
   alias Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompleted
   alias Tymeslot.Meetings.Approval
   alias Tymeslot.Meetings.MeetingQueries
@@ -22,16 +20,14 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
   alias Tymeslot.Workers.CalendarEventWorker
   alias Tymeslot.Workers.EmailWorker
 
-  setup :verify_on_exit!
-
   describe "handle/1" do
     test "marks the booking_payment paid and the meeting confirmed" do
-      meeting = insert(:meeting, status: "awaiting_payment")
+      meeting = insert(:meeting, status: :awaiting_payment)
 
       bp =
         insert_payment(
           meeting: meeting,
-          status: "pending",
+          status: :pending,
           stripe_checkout_session_id: "cs_TEST_OK"
         )
 
@@ -48,22 +44,22 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       assert :ok = CheckoutSessionCompleted.handle(event)
 
       reloaded = Repo.reload!(bp)
-      assert reloaded.status == "paid"
+      assert reloaded.status == :paid
       assert reloaded.paid_at
       assert reloaded.stripe_payment_intent_id == "pi_TEST"
       assert reloaded.last_event_id == "evt_OK"
 
       {:ok, meeting} = MeetingQueries.get_meeting(meeting.id)
-      assert meeting.status == "confirmed"
+      assert meeting.status == :confirmed
     end
 
     test "is idempotent — replaying the same event id is a no-op" do
-      meeting = insert(:meeting, status: "awaiting_payment")
+      meeting = insert(:meeting, status: :awaiting_payment)
 
       bp =
         insert_payment(
           meeting: meeting,
-          status: "paid",
+          status: :paid,
           paid_at: DateTime.utc_now(:second),
           stripe_checkout_session_id: "cs_REPLAY",
           stripe_payment_intent_id: "pi_REPLAY",
@@ -80,7 +76,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       assert :ok = CheckoutSessionCompleted.handle(event)
 
       reloaded = Repo.reload!(bp)
-      assert reloaded.status == "paid"
+      assert reloaded.status == :paid
       assert reloaded.last_event_id == "evt_REPLAY"
     end
 
@@ -89,7 +85,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
 
       meeting =
         insert(:meeting,
-          status: "awaiting_payment",
+          status: :awaiting_payment,
           organizer_user_id: user.id,
           organizer_email: user.email
         )
@@ -97,7 +93,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       _bp =
         insert_payment(
           meeting: meeting,
-          status: "pending",
+          status: :pending,
           stripe_checkout_session_id: "cs_TEST_EFFECTS"
         )
 
@@ -120,7 +116,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
 
       meeting =
         insert(:meeting,
-          status: "awaiting_payment",
+          status: :awaiting_payment,
           organizer_user_id: user.id,
           organizer_email: user.email,
           video_integration_id: nil
@@ -129,7 +125,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       _bp =
         insert_payment(
           meeting: meeting,
-          status: "pending",
+          status: :pending,
           stripe_checkout_session_id: "cs_TEST_CALENDAR"
         )
 
@@ -149,12 +145,12 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
     end
 
     test "broadcasts :paid via PubSub after a successful transition" do
-      meeting = insert(:meeting, status: "awaiting_payment")
+      meeting = insert(:meeting, status: :awaiting_payment)
 
       _bp =
         insert_payment(
           meeting: meeting,
-          status: "pending",
+          status: :pending,
           stripe_checkout_session_id: "cs_TEST_BCAST"
         )
 
@@ -172,7 +168,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
     end
 
     test "returns :ok when no booking_payment matches (event for foreign meeting)" do
-      meeting = insert(:meeting, status: "awaiting_payment")
+      meeting = insert(:meeting, status: :awaiting_payment)
 
       event =
         completed_event("evt_NOMATCH", %{
@@ -185,12 +181,12 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
     end
 
     test "leaves a non-awaiting_payment meeting unchanged (replay safety)" do
-      meeting = insert(:meeting, status: "confirmed")
+      meeting = insert(:meeting, status: :confirmed)
 
       _bp =
         insert_payment(
           meeting: meeting,
-          status: "paid",
+          status: :paid,
           paid_at: DateTime.utc_now(:second),
           stripe_checkout_session_id: "cs_ALREADY_CONFIRMED"
         )
@@ -205,7 +201,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       assert :ok = CheckoutSessionCompleted.handle(event)
 
       bp_reloaded = BookingPaymentQueries.by_checkout_session("cs_ALREADY_CONFIRMED")
-      assert bp_reloaded.status == "paid"
+      assert bp_reloaded.status == :paid
     end
 
     test "preserves a disputed status when a dispute landed before completion" do
@@ -213,12 +209,12 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       # webhook can mark the booking_payment disputed before this completed event
       # is processed. Completion must record the payment_intent and confirm the
       # meeting without clobbering the dispute back to paid.
-      meeting = insert(:meeting, status: "awaiting_payment")
+      meeting = insert(:meeting, status: :awaiting_payment)
 
       bp =
         insert_payment(
           meeting: meeting,
-          status: "disputed",
+          status: :disputed,
           stripe_checkout_session_id: "cs_DISP_FIRST"
         )
 
@@ -232,21 +228,21 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       assert :ok = CheckoutSessionCompleted.handle(event)
 
       reloaded = Repo.reload!(bp)
-      assert reloaded.status == "disputed"
+      assert reloaded.status == :disputed
       assert reloaded.paid_at
       assert reloaded.stripe_payment_intent_id == "pi_DISP_FIRST"
 
       {:ok, confirmed_meeting} = MeetingQueries.get_meeting(meeting.id)
-      assert confirmed_meeting.status == "confirmed"
+      assert confirmed_meeting.status == :confirmed
     end
 
     test "skips confirmation when payment_status is not yet paid (async payment method)" do
-      meeting = insert(:meeting, status: "awaiting_payment")
+      meeting = insert(:meeting, status: :awaiting_payment)
 
       bp =
         insert_payment(
           meeting: meeting,
-          status: "pending",
+          status: :pending,
           stripe_checkout_session_id: "cs_TEST_ASYNC"
         )
 
@@ -260,19 +256,19 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
 
       assert :ok = CheckoutSessionCompleted.handle(event)
 
-      assert Repo.reload!(bp).status == "pending"
+      assert Repo.reload!(bp).status == :pending
       {:ok, reloaded_meeting} = MeetingQueries.get_meeting(meeting.id)
-      assert reloaded_meeting.status == "awaiting_payment"
+      assert reloaded_meeting.status == :awaiting_payment
       refute_enqueued(worker: CalendarEventWorker)
     end
 
     test "rolls back and returns an error, instead of :ok, when the calendar enqueue fails" do
-      meeting = insert(:meeting, status: "awaiting_payment")
+      meeting = insert(:meeting, status: :awaiting_payment)
 
       bp =
         insert_payment(
           meeting: meeting,
-          status: "pending",
+          status: :pending,
           stripe_checkout_session_id: "cs_TEST_ENQUEUE_FAIL"
         )
 
@@ -295,46 +291,13 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       # The whole state transition rolled back with the failed enqueue — a
       # Stripe redelivery or the reconciler sweep must still find work to do.
       reloaded_bp = Repo.reload!(bp)
-      assert reloaded_bp.status == "pending"
+      assert reloaded_bp.status == :pending
       assert is_nil(reloaded_bp.last_event_id)
 
       {:ok, reloaded_meeting} = MeetingQueries.get_meeting(meeting.id)
-      assert reloaded_meeting.status == "awaiting_payment"
+      assert reloaded_meeting.status == :awaiting_payment
 
       refute_enqueued(worker: CalendarEventWorker)
-    end
-
-    test "backfills stripe_charge_id from an atom-keyed payment intent (real adapter shape)" do
-      meeting = insert(:meeting, status: "awaiting_payment")
-
-      bp =
-        insert_payment(
-          meeting: meeting,
-          status: "pending",
-          stripe_checkout_session_id: "cs_CHARGE"
-        )
-
-      # The real Stripity adapter returns an atom-keyed %Stripe.PaymentIntent{}
-      # whose expanded latest_charge is a %Stripe.Charge{} struct — unlike the
-      # string-keyed webhook events. The handler must read the charge id from
-      # this shape too, otherwise stripe_charge_id stays blank and every
-      # downstream refund/dispute lookup (keyed on it) fails.
-      Mox.expect(
-        StripeAdapterMock,
-        :retrieve_payment_intent,
-        fn "pi_CHARGE", _opts -> {:ok, %{latest_charge: %{id: "ch_REAL"}}} end
-      )
-
-      event =
-        completed_event("evt_CHARGE", %{
-          "id" => "cs_CHARGE",
-          "client_reference_id" => meeting.id,
-          "payment_intent" => "pi_CHARGE"
-        })
-
-      assert :ok = CheckoutSessionCompleted.handle(event)
-
-      assert Repo.reload!(bp).stripe_charge_id == "ch_REAL"
     end
 
     test "a paid booking on a meeting type requiring approval moves into the gate, not confirmed" do
@@ -349,7 +312,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
 
       meeting =
         insert(:meeting,
-          status: "awaiting_payment",
+          status: :awaiting_payment,
           organizer_user_id: user.id,
           organizer_email: user.email,
           meeting_type_id: meeting_type.id,
@@ -360,7 +323,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       _bp =
         insert_payment(
           meeting: meeting,
-          status: "pending",
+          status: :pending,
           stripe_checkout_session_id: "cs_TEST_GATED"
         )
 
@@ -374,14 +337,14 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       assert :ok = CheckoutSessionCompleted.handle(event)
 
       {:ok, gated_meeting} = MeetingQueries.get_meeting(meeting.id)
-      assert gated_meeting.status == "awaiting_approval"
+      assert gated_meeting.status == :awaiting_approval
 
       # Paid but not yet approved must not send a confirmation — only the
       # request fan-out, exactly like the free gated path.
       refute_enqueued(worker: EmailWorker, args: %{"action" => "send_confirmation_emails"})
 
       assert {:ok, approved} = Approval.approve(gated_meeting)
-      assert approved.status == "confirmed"
+      assert approved.status == :confirmed
     end
 
     test "a gated booking whose meeting type has since been deleted still fails safe into the gate" do
@@ -394,7 +357,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       # booking time, are what this handler must fall back to.
       meeting =
         insert(:meeting,
-          status: "awaiting_payment",
+          status: :awaiting_payment,
           organizer_user_id: user.id,
           organizer_email: user.email,
           meeting_type_id: nil,
@@ -405,7 +368,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       _bp =
         insert_payment(
           meeting: meeting,
-          status: "pending",
+          status: :pending,
           stripe_checkout_session_id: "cs_TEST_MISSING_TYPE"
         )
 
@@ -419,7 +382,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       assert :ok = CheckoutSessionCompleted.handle(event)
 
       {:ok, reloaded} = MeetingQueries.get_meeting(meeting.id)
-      assert reloaded.status == "awaiting_approval"
+      assert reloaded.status == :awaiting_approval
     end
 
     test "refreshes a stale approval deadline instead of carrying the booking-time one" do
@@ -432,7 +395,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
 
       meeting =
         insert(:meeting,
-          status: "awaiting_payment",
+          status: :awaiting_payment,
           organizer_user_id: user.id,
           organizer_email: user.email,
           approval_requested_at: stale_requested_at,
@@ -442,7 +405,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       _bp =
         insert_payment(
           meeting: meeting,
-          status: "pending",
+          status: :pending,
           stripe_checkout_session_id: "cs_TEST_STALE_DEADLINE"
         )
 
@@ -456,7 +419,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       assert :ok = CheckoutSessionCompleted.handle(event)
 
       {:ok, reloaded} = MeetingQueries.get_meeting(meeting.id)
-      assert reloaded.status == "awaiting_approval"
+      assert reloaded.status == :awaiting_approval
       assert DateTime.compare(reloaded.approval_requested_at, stale_requested_at) == :gt
       assert DateTime.compare(reloaded.approval_deadline_at, DateTime.utc_now()) == :gt
 
@@ -477,7 +440,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
 
       meeting =
         insert(:meeting,
-          status: "awaiting_payment",
+          status: :awaiting_payment,
           organizer_user_id: user.id,
           organizer_email: user.email,
           # Far enough out that the deadline is never capped at the start time.
@@ -490,7 +453,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       _bp =
         insert_payment(
           meeting: meeting,
-          status: "pending",
+          status: :pending,
           stripe_checkout_session_id: "cs_TEST_WINDOW_KEPT"
         )
 
@@ -504,7 +467,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       assert :ok = CheckoutSessionCompleted.handle(event)
 
       {:ok, reloaded} = MeetingQueries.get_meeting(meeting.id)
-      assert reloaded.status == "awaiting_approval"
+      assert reloaded.status == :awaiting_approval
 
       window_hours =
         DateTime.diff(reloaded.approval_deadline_at, reloaded.approval_requested_at, :hour)
@@ -523,7 +486,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
 
       meeting =
         insert(:meeting,
-          status: "awaiting_payment",
+          status: :awaiting_payment,
           organizer_user_id: user.id,
           organizer_email: user.email,
           meeting_type_id: meeting_type.id,
@@ -534,7 +497,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       _bp =
         insert_payment(
           meeting: meeting,
-          status: "pending",
+          status: :pending,
           stripe_checkout_session_id: "cs_TEST_TOGGLE_OFF"
         )
 
@@ -548,7 +511,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       assert :ok = CheckoutSessionCompleted.handle(event)
 
       {:ok, reloaded} = MeetingQueries.get_meeting(meeting.id)
-      assert reloaded.status == "awaiting_approval"
+      assert reloaded.status == :awaiting_approval
     end
 
     test "the gate follows the row, not a meeting type edited while checkout was open — approval turned on" do
@@ -562,7 +525,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
 
       meeting =
         insert(:meeting,
-          status: "awaiting_payment",
+          status: :awaiting_payment,
           organizer_user_id: user.id,
           organizer_email: user.email,
           meeting_type_id: meeting_type.id,
@@ -573,7 +536,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       _bp =
         insert_payment(
           meeting: meeting,
-          status: "pending",
+          status: :pending,
           stripe_checkout_session_id: "cs_TEST_TOGGLE_ON"
         )
 
@@ -587,7 +550,7 @@ defmodule Tymeslot.MeetingPayments.Webhooks.CheckoutSessionCompletedTest do
       assert :ok = CheckoutSessionCompleted.handle(event)
 
       {:ok, reloaded} = MeetingQueries.get_meeting(meeting.id)
-      assert reloaded.status == "confirmed"
+      assert reloaded.status == :confirmed
       assert is_nil(reloaded.approval_requested_at)
       assert is_nil(reloaded.approval_deadline_at)
     end

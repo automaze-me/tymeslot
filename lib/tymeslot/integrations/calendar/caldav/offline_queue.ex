@@ -90,11 +90,12 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.OfflineQueue do
   alias Tymeslot.Integrations.Calendar.CalDAV.Errors, as: CalDAVErrors
   alias Tymeslot.Integrations.Calendar.CalDAV.Events
   alias Tymeslot.Integrations.Calendar.CalDAV.QueueQueries
+  alias Tymeslot.Integrations.Calendar.ICalNormaliser
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventQueries
   alias Tymeslot.Integrations.Calendar.ProviderCalendarEventSchema
   alias Tymeslot.Integrations.Calendar.Recurrence.Series
   alias Tymeslot.Integrations.Calendar.Runtime.CalendarPathResolver
-  alias Tymeslot.Meetings
+  alias Tymeslot.Meetings.ExternalCalendar
   alias Tymeslot.Meetings.MeetingState
 
   # `sync_last_error` is meant for the account owner, so every value written to
@@ -296,9 +297,9 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.OfflineQueue do
   #
   # A live event is recreated only when a meeting that still expects its
   # calendar event claims the row. The `created_by_tymeslot` flag cannot gate
-  # this: `QueueWiring.tag/3` stamps it on every write it queues, including an
-  # organiser's grid edit of an event Tymeslot never created, so recreating on
-  # the flag would resurrect somebody else's deletion. Resolving against the
+  # this: it is also set on an event the organiser created from the grid, and
+  # on one a sync once read as Tymeslot's, so recreating on the flag would
+  # resurrect a deletion nobody here asked to undo. Resolving against the
   # meeting itself is the rule the grid and the reconciler already use. A
   # create racing another writer comes back `:precondition_failed`, which
   # records a failure and leaves the row queued — the next cycle then finds
@@ -329,7 +330,9 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.OfflineQueue do
 
   defp expects_calendar_event?(row, integration) do
     integration.id
-    |> Meetings.list_meetings_by_calendar_identifiers(Meetings.calendar_event_identifiers(row))
+    |> ExternalCalendar.list_meetings_by_calendar_identifiers(
+      ExternalCalendar.calendar_event_identifiers(row)
+    )
     |> Map.values()
     |> Enum.any?(&MeetingState.expects_calendar_event?/1)
   end
@@ -337,44 +340,79 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.OfflineQueue do
   defp row_to_event_data(%ProviderCalendarEventSchema{} = row) do
     event = ProviderCalendarEventSchema.to_calendar_event(row)
 
-    %{
-      uid: event.uid,
-      summary: event.summary,
-      description: event.description,
-      location: event.location,
-      start_time: start_time(event),
-      end_time: end_time(event),
-      all_day: event.all_day,
-      timezone: event.timezone,
-      # The zone a queued series is written in: the CalDAV builder reads it
-      # from here and only for a timed series, so a replayed series is not
-      # written in UTC (`ICalBuilder.TimeZoneComponent.series_zone/1`).
-      series_timezone: event.timezone,
-      provider_event_id: event.provider_event_id,
-      # A held request is queued as tentative, and a replay has to say so: the
-      # cache row carries the status but the rebuilt payload used to drop it,
-      # so the VEVENT went back out with no STATUS line and the host's calendar
-      # showed a confirmed booking for a request nobody had answered.
-      status: event.status,
-      transparency: event.transparency,
-      # The row holds the whole event, so the replay sends the whole event. A
-      # rebuild from the narrower set used to replace a recurring series on the
-      # server with a single VEVENT carrying no attendees and no alarms, which
-      # is destructive on the organiser's real calendar for what began as a
-      # transient write failure.
-      attendees: event.attendees,
-      reminders: event.reminders,
-      recurrence_rule: event.recurrence_rule,
-      recurrence_exceptions: event.recurrence_exceptions,
-      visibility: event.visibility,
-      colour: event.colour,
-      # `Events.update_calendar_event/5` patches the stored document when it
-      # has one, so unmodelled properties (PARTSTAT, CATEGORIES, X-) survive
-      # the replay instead of being serialised away.
-      raw_ical: event.raw_ical,
-      etag: event.etag
-    }
+    Map.merge(
+      %{
+        uid: event.uid,
+        summary: event.summary,
+        description: event.description,
+        location: event.location,
+        start_time: start_time(event),
+        end_time: end_time(event),
+        all_day: event.all_day,
+        timezone: event.timezone,
+        # The zone a queued series is written in: the CalDAV builder reads it
+        # from here and only for a timed series, so a replayed series is not
+        # written in UTC (`ICalBuilder.TimeZoneComponent.series_zone/1`).
+        series_timezone: event.timezone,
+        provider_event_id: event.provider_event_id,
+        # A held request is queued as tentative, and a replay has to say so:
+        # without the status the VEVENT goes out with no STATUS line and the
+        # host's calendar shows a confirmed booking for a request nobody has
+        # answered.
+        status: event.status,
+        transparency: event.transparency,
+        # The row holds the whole event, so the replay sends the whole event. A
+        # rebuild from a narrower set would replace a recurring series on the
+        # server with a single VEVENT carrying no attendees and no alarms, which
+        # is destructive on the organiser's real calendar for what began as a
+        # transient write failure.
+        attendees: event.attendees,
+        recurrence_rule: event.recurrence_rule,
+        recurrence_exceptions: event.recurrence_exceptions,
+        visibility: event.visibility,
+        colour: event.colour,
+        # `Events.update_calendar_event/5` patches the stored document when it
+        # has one, so unmodelled properties (PARTSTAT, CATEGORIES, X-) survive
+        # the replay instead of being serialised away.
+        raw_ical: event.raw_ical,
+        etag: event.etag
+      },
+      replayed_reminders(event, row.sync_reminders_changed)
+    )
   end
+
+  # The patcher removes every alarm of the master VEVENT that a reminder can
+  # express and `:reminders` leaves out, while keeping the others verbatim.
+  # So a row holding the server's document replays its reminders only when
+  # the queued change edited them, which the tag records on the row
+  # (`sync_reminders_changed`): a removal of every reminder replays as `[]`
+  # and takes the alarms off the server, while a rename of a row cached
+  # before the sync read alarms, whose reminders are `[]` whatever the
+  # document says, leaves them alone.
+  #
+  # An unmarked change leaves the reminders alone, unless the row was queued
+  # before the mark existed and so is unmarked whatever it changed. For that row
+  # an unmarked replay compares the row's reminders with the ones the document's
+  # master holds (a series' document holds a VEVENT per edited occurrence beside
+  # the master, the VEVENT the patcher edits) and sends them when they differ.
+  # That comparison cannot tell a removal of every reminder from a row cached
+  # before the sync read alarms, so it never replays `[]`, and a document
+  # without exactly one master keeps the server's alarms too. A row with no
+  # document is rebuilt from the row, reminders and all.
+  defp replayed_reminders(%{reminders: reminders}, true = _changed), do: %{reminders: reminders}
+
+  defp replayed_reminders(%{raw_ical: raw_ical, reminders: reminders}, _unmarked)
+       when is_binary(raw_ical) and raw_ical != "" do
+    case ICalNormaliser.document_reminders(raw_ical) do
+      {:ok, document_reminders} when reminders != [] and document_reminders != reminders ->
+        %{reminders: reminders}
+
+      _unchanged_or_unreadable ->
+        %{}
+    end
+  end
+
+  defp replayed_reminders(event, _unmarked), do: %{reminders: event.reminders}
 
   # All-day events are modelled with `start_date`/`end_date` only, leaving
   # `start_at`/`end_at` NULL — the 20260408110831 migration dropped those
@@ -403,10 +441,10 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.OfflineQueue do
   # one the row is filed under, then the integration's booking collection,
   # which is where `ClientManager.booking_client/1` writes and so where a
   # Tymeslot-created event with no href yet actually lives, and only then the
-  # first configured path. Taking the first path unconditionally is what built
+  # first configured path. Taking the first path unconditionally would build
   # the wrong URL for every integration whose booking calendar is not its
-  # first, and a CalDAV DELETE counts 404 as success, so that wrong URL
-  # reported the event deleted while it stayed on the server.
+  # first, and since a CalDAV DELETE counts 404 as success, would report the
+  # event deleted while it stays on the server.
   defp collection_path(row, integration) do
     case row.provider_calendar_id || CalendarPathResolver.resolve(integration) do
       path when is_binary(path) and path != "" -> {:ok, path}

@@ -21,11 +21,6 @@ msgstr "Тема %{theme_name}"
 msgid "%{theme_name} Theme Preview"
 msgstr "Попередній перегляд теми %{theme_name}"
 
-#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization_component.ex
-#, elixir-autogen, elixir-format
-msgid "An error occurred. Please refresh the page and try again."
-msgstr "Сталася помилка. Оновіть сторінку та спробуйте ще раз."
-
 #: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/background_panel.ex
 #, elixir-autogen, elixir-format
 msgid "Background Design"
@@ -140,16 +135,6 @@ msgid "Too many upload attempts. Please wait a few minutes and try again."
 msgstr "Забагато спроб завантаження. Зачекайте кілька хвилин і спробуйте ще раз."
 
 #: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/pickers/image_upload.ex
-#, elixir-autogen, elixir-format
-msgid "Upload Image"
-msgstr "Завантажити зображення"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/pickers/video_picker.ex
-#, elixir-autogen, elixir-format
-msgid "Upload Video"
-msgstr "Завантажити відео"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/pickers/image_upload.ex
 #: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/pickers/video_picker.ex
 #, elixir-autogen, elixir-format
 msgid "Upload not available"
@@ -164,11 +149,6 @@ msgstr "Відео"
 #, elixir-autogen, elixir-format
 msgid "Glass morphism design with elegant transparency effects and a 4-step booking flow."
 msgstr "Дизайн у стилі гласморфізму з елегантними ефектами прозорості та 4-кроковим процесом бронювання."
-
-#: lib/tymeslot_web/themes/rhythm/theme.ex
-#, elixir-autogen, elixir-format
-msgid "Modern sliding design with video background and a 4-slide booking flow."
-msgstr "Сучасний дизайн зі слайдами, відеофоном та процесом бронювання на 4 слайди."
 
 #: lib/tymeslot_web/live/dashboard/theme_settings/booking_text_form.ex
 #, elixir-autogen, elixir-format
@@ -227,11 +207,6 @@ msgstr "Ваш заголовок замінює:"
 
 #: lib/tymeslot_web/live/dashboard/theme_settings/booking_text_form.ex
 #, elixir-autogen, elixir-format
-msgid "Your own wording is shown to everyone, in whatever language they pick. Only the built-in text is translated."
-msgstr "Ваш власний текст бачать усі, незалежно від обраної мови. Перекладається лише вбудований текст."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/booking_text_form.ex
-#, elixir-autogen, elixir-format
 msgid "All changes saved"
 msgstr "Усі зміни збережено"
 
@@ -274,149 +249,6 @@ msgstr "Тип фону"
 #, elixir-autogen, elixir-format
 msgid "Current style"
 msgstr "Поточний стиль"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "Address"
-msgstr "Адреса"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "Booking page created"
-msgstr "Сторінку бронювання створено"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Booking page deleted"
-msgstr "Сторінку бронювання видалено"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Booking page saved"
-msgstr "Сторінку бронювання збережено"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "Booking pages"
-msgstr "Сторінки бронювання"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "Cancel"
-msgstr "Скасувати"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Changing the address stops the old one working at once. Links in emails you have already sent keep working."
-msgstr "Після зміни адреси стара одразу перестане працювати. Посилання в уже надісланих листах працюватимуть і далі."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Copy link"
-msgstr "Копіювати посилання"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "Could not create the booking page. Please try again."
-msgstr "Не вдалося створити сторінку бронювання. Спробуйте ще раз."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Could not delete the booking page. Please try again."
-msgstr "Не вдалося видалити сторінку бронювання. Спробуйте ще раз."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Could not update this page's meeting types. Please try again."
-msgstr "Не вдалося оновити типи зустрічей на цій сторінці. Спробуйте ще раз."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "Create page"
-msgstr "Створити сторінку"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Delete %{address}? Bookings made through it keep working and show your main page's look. Its colours and uploaded backgrounds are removed."
-msgstr "Видалити %{address}? Бронювання, зроблені через цю сторінку, залишаться чинними та матимуть вигляд вашої головної сторінки. Кольори та завантажені фони цієї сторінки буде видалено."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Delete booking page"
-msgstr "Видалити сторінку бронювання"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Delete page"
-msgstr "Видалити сторінку"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Inactive: not offered anywhere until you turn it back on."
-msgstr "Неактивний: ніде не пропонується, доки ви знову його не ввімкнете."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Meeting types on this page"
-msgstr "Типи зустрічей на цій сторінці"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "New booking page"
-msgstr "Нова сторінка бронювання"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "New page"
-msgstr "Нова сторінка"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "No meeting types yet."
-msgstr "Типів зустрічей поки немає."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Open"
-msgstr "Відкрити"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "Page name"
-msgstr "Назва сторінки"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Save"
-msgstr "Зберегти"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "The page starts with your main page's theme and colours, its own texts switched off, and no meeting types."
-msgstr "Сторінка отримає тему й кольори вашої головної сторінки, без власних текстів і без типів зустрічей."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/booking_text_form.ex
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "This booking page no longer exists."
-msgstr "Цієї сторінки бронювання більше не існує."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "This page"
-msgstr "Ця сторінка"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "You are editing %{address}"
-msgstr "Ви редагуєте %{address}"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "You have reached the limit of %{count} booking pages. Delete one to add another."
-msgstr "Ви досягли ліміту %{count} сторінок бронювання. Видаліть одну, щоб додати іншу."
 
 #: lib/tymeslot_web/live/dashboard/theme_settings/asset_uploads.ex
 #, elixir-autogen, elixir-format
@@ -731,7 +563,6 @@ msgstr "Колірна палітра"
 msgid "Could not save your theme customisation. Please try again."
 msgstr "Не вдалося зберегти налаштування теми. Спробуйте ще раз."
 
-#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/components.ex
 #: lib/tymeslot_web/live/dashboard/theme_settings_component.ex
 #, elixir-autogen, elixir-format
 msgid "Customise Style"
@@ -753,6 +584,31 @@ msgstr "Виберіть основні кольори для інтерфейс
 msgid "Solid Colour"
 msgstr "Суцільний колір"
 
+#: lib/tymeslot_web/themes/folio/theme.ex
+#, elixir-autogen, elixir-format
+msgid "An editorial page that introduces you, with a cover image, your portrait, headline and bio, and serif headings."
+msgstr "Сторінка в журнальному стилі, що представляє вас: обкладинка, ваш портрет, заголовок і біографія та заголовки шрифтом із засічками."
+
+#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/calendar_view_panel.ex
+#, elixir-autogen, elixir-format
+msgid "Calendar View"
+msgstr "Вигляд календаря"
+
+#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/calendar_view_panel.ex
+#, elixir-autogen, elixir-format
+msgid "Month"
+msgstr "Місяць"
+
+#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/calendar_view_panel.ex
+#, elixir-autogen, elixir-format
+msgid "Pick a day from a month, or see a whole week of free times at once."
+msgstr "Оберіть день із місяця або перегляньте одразу всі вільні години цілого тижня."
+
+#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/calendar_view_panel.ex
+#, elixir-autogen, elixir-format
+msgid "Week"
+msgstr "Тиждень"
+
 #: lib/tymeslot_web/themes/quill/theme.ex
 #, elixir-autogen, elixir-format
 msgid "My clients should feel they are booking someone established. The page should look as considered as my work."
@@ -768,10 +624,80 @@ msgstr "Коли хтось записується до мене, я хочу, �
 msgid "Invalid captions file. Please upload a WebVTT (.vtt) file."
 msgstr "Недійсний файл субтитрів. Завантажте файл WebVTT (.vtt)."
 
+#: lib/tymeslot_web/themes/paper/theme.ex
+#, elixir-autogen, elixir-format
+msgid "I don't want my booking page to have a personality. I want it clear, fast and in my colour, so people book and get on with their day."
+msgstr "Я не хочу, щоб моя сторінка бронювання мала характер. Я хочу, щоб вона була зрозумілою, швидкою і в моєму кольорі, щоб люди бронювали й поверталися до своїх справ."
+
+#: lib/tymeslot_web/themes/folio/theme.ex
+#, elixir-autogen, elixir-format
+msgid "People book me, not a time slot. Before they pick a date, they should know who I am, what I do, and whether we're a fit."
+msgstr "Люди бронюють мене, а не часовий слот. Перш ніж обрати дату, вони мають знати, хто я, чим займаюся і чи підходимо ми одне одному."
+
 #: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/pickers/video_picker.ex
 #, elixir-autogen, elixir-format
 msgid "MP4 or WebM. Max %{size} MB."
 msgstr "MP4 або WebM. Макс. %{size} МБ."
+
+#: lib/tymeslot_web/themes/rhythm/theme.ex
+#, elixir-autogen, elixir-format
+msgid "Modern sliding design: each step slides in on a glass card over a video background."
+msgstr "Сучасний дизайн зі слайдами: кожен крок висувається на скляній картці поверх відеофону."
+
+#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/components.ex
+#, elixir-autogen, elixir-format
+msgid "Customise %{theme_name}"
+msgstr "Налаштувати %{theme_name}"
+
+#: lib/tymeslot_web/themes/paper/theme.ex
+#, elixir-autogen, elixir-format
+msgid "A calm, flat booking page: choose a meeting type, then pick a time and book on one screen. Light and dark modes in the colour palette you choose."
+msgstr "Спокійна сторінка бронювання в пласкому стилі: спершу тип зустрічі, потім час і бронювання на одному екрані. Світлий і темний режими в колірній палітрі на ваш вибір."
+
+#: lib/tymeslot/theme_customizations/presets/colour_schemes.ex
+#, elixir-autogen, elixir-format
+msgid "Arctic Blue"
+msgstr "Арктична блакить"
+
+#: lib/tymeslot/theme_customizations/presets/colour_schemes.ex
+#, elixir-autogen, elixir-format
+msgid "Default Turquoise"
+msgstr "Стандартний бірюзовий"
+
+#: lib/tymeslot/theme_customizations/presets/colour_schemes.ex
+#, elixir-autogen, elixir-format
+msgid "Forest Green"
+msgstr "Лісова зелень"
+
+#: lib/tymeslot/theme_customizations/presets/colour_schemes.ex
+#, elixir-autogen, elixir-format
+msgid "Monochrome"
+msgstr "Монохромний"
+
+#: lib/tymeslot/theme_customizations/presets/colour_schemes.ex
+#, elixir-autogen, elixir-format
+msgid "Ocean Breeze"
+msgstr "Морський бриз"
+
+#: lib/tymeslot/theme_customizations/presets/colour_schemes.ex
+#, elixir-autogen, elixir-format
+msgid "Purple Dream"
+msgstr "Фіолетова мрія"
+
+#: lib/tymeslot/theme_customizations/presets/colour_schemes.ex
+#, elixir-autogen, elixir-format
+msgid "Rose Gold"
+msgstr "Рожеве золото"
+
+#: lib/tymeslot/theme_customizations/presets/colour_schemes.ex
+#, elixir-autogen, elixir-format
+msgid "Sunset Glow"
+msgstr "Захід сонця"
+
+#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/palette_panel.ex
+#, elixir-autogen, elixir-format
+msgid "The colours of your booking page, shown here light and dark. Colour Mode decides which one visitors see."
+msgstr "Кольори вашої сторінки бронювання, тут у світлому й темному варіантах. Який із них побачать відвідувачі, визначає колірний режим."
 
 #: lib/tymeslot/theme_customizations/assets.ex
 #, elixir-autogen, elixir-format
@@ -842,3 +768,24 @@ msgstr "Цей тип файлу не підтримується. Заванта
 #, elixir-autogen, elixir-format
 msgid "You are customising %{theme}, but your booking page uses %{current}. These changes appear on your booking page once you choose %{theme} as your style."
 msgstr "Ви налаштовуєте тему %{theme}, але ваша сторінка бронювання використовує %{current}. Ці зміни з’являться на сторінці бронювання, щойно ви оберете %{theme} як свій стиль."
+
+#: lib/tymeslot_web/live/dashboard/theme_settings/booking_text_form.ex
+#: lib/tymeslot_web/live/dashboard/theme_settings_component.ex
+#, elixir-autogen, elixir-format
+msgid "This booking page no longer exists."
+msgstr "Цієї сторінки бронювання більше не існує."
+
+#: lib/tymeslot_web/live/dashboard/theme_settings_component.ex
+#, elixir-autogen, elixir-format
+msgid "You are editing %{address}"
+msgstr "Ви редагуєте %{address}"
+
+#: lib/tymeslot_web/live/dashboard/theme_settings_component.ex
+#, elixir-autogen, elixir-format
+msgid "Theme for %{page} updated to %{theme_name}"
+msgstr "Тему для %{page} змінено на %{theme_name}"
+
+#: lib/tymeslot_web/live/dashboard/theme_settings/booking_text_form.ex
+#, elixir-autogen, elixir-format
+msgid "Your own wording is shown in every language unless you translate it under Languages. The built-in text is always translated."
+msgstr "Ваш власний текст показується всіма мовами, якщо ви не перекладете його в розділі «Мови». Вбудований текст завжди перекладається."

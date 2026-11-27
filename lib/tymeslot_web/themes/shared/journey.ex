@@ -16,26 +16,43 @@ defmodule TymeslotWeb.Themes.Shared.Journey do
   `build!/2` checks either while the theme compiles; at run time the theme
   builds the same literal with `new/1`.
 
-  The facts are `facts/0`: the four shipped ones, plus any fact module listed
+  A declared journey's address follows its facts (`url: :facts`,
+  `Runtime.follow_url/1`); the classic expansion keeps the route the visit
+  arrived on (`url: :route`).
+
+  The facts are `facts/0`: the six shipped ones, plus any fact module listed
   in `config :tymeslot, :extra_booking_facts` (read at compile time; empty in
   every shipped build).
   """
 
-  alias TymeslotWeb.Themes.Shared.Journey.Facts.{Answers, Attendee, MeetingType, Slot}
+  alias TymeslotWeb.Themes.Shared.Journey.Facts.{
+    Answers,
+    Attendee,
+    Length,
+    MeetingType,
+    Series,
+    Slot
+  }
+
   alias TymeslotWeb.Themes.Shared.Journey.Moment
   alias TymeslotWeb.Themes.Shared.Journey.Navigators.Paged
 
   require Logger
 
   @enforce_keys [:navigator, :moments, :outcomes]
-  defstruct [:navigator, :moments, :outcomes]
+  defstruct [:navigator, :moments, :outcomes, url: :facts]
 
   @type outcomes :: %{
           required(:confirmation) => module(),
           required(:awaiting_payment) => module() | :shared
         }
 
-  @type t :: %__MODULE__{navigator: module(), moments: [Moment.t()], outcomes: outcomes()}
+  @type t :: %__MODULE__{
+          navigator: module(),
+          moments: [Moment.t()],
+          outcomes: outcomes(),
+          url: :route | :facts
+        }
 
   # Plain atoms from config, read at compile time, so they add no
   # compile-time dependency.
@@ -45,7 +62,7 @@ defmodule TymeslotWeb.Themes.Shared.Journey do
   @outcome_keys [:confirmation, :awaiting_payment]
   @navigator_callbacks [entry: 3, visible: 2, continue: 2, back: 2, go_to: 3]
 
-  @doc "The fact modules by key: the shipped four and `:extra_booking_facts`."
+  @doc "The fact modules by key: the shipped six and `:extra_booking_facts`."
   @spec facts() :: %{atom() => module()}
   def facts, do: merge_facts!(shipped_facts(), @extra_facts)
 
@@ -55,7 +72,14 @@ defmodule TymeslotWeb.Themes.Shared.Journey do
   # function returning the module's name, `SchedulingLive`'s
   # `journey_module/0`).
   defp shipped_facts,
-    do: %{meeting_type: MeetingType, slot: Slot, answers: Answers, attendee: Attendee}
+    do: %{
+      meeting_type: MeetingType,
+      length: Length,
+      slot: Slot,
+      series: Series,
+      answers: Answers,
+      attendee: Attendee
+    }
 
   # Public (and undocumented) so a test can hand it a clashing module.
   @doc false
@@ -103,35 +127,51 @@ defmodule TymeslotWeb.Themes.Shared.Journey do
 
   @doc """
   The options of the classic journey for a `steps:` map: `Navigators.Paged`
-  over `overview` (the meeting type), `schedule` (the slot), `questions` (the
-  answers, shown only when the meeting type has questions) and `booking` (the
-  attendee), ending on the theme's confirmation or the shared payment wait.
+  over `overview` (the meeting type), `length` (the length, shown only when
+  the meeting type offers several, and only for a theme with a `length`
+  step), `schedule` (the slot), `series` (the series, shown only when the
+  meeting type offers one, and only for a theme with a `series` step),
+  `questions` (the answers, shown only when the meeting type has questions)
+  and `booking` (the attendee), ending on the theme's confirmation or the
+  shared payment wait.
   """
   @spec classic(%{atom() => module()}) :: keyword()
   def classic(steps) do
+    length_moments =
+      if steps[:length], do: [{:length, collects: [:length], component: steps.length}], else: []
+
+    series_moments =
+      if steps[:series], do: [{:series, collects: [:series], component: steps.series}], else: []
+
     [
       navigator: Paged,
-      moments: [
-        {:overview, collects: [:meeting_type], component: steps.overview},
-        {:schedule, collects: [:slot], component: steps.schedule},
-        {:questions, collects: [:answers], component: steps.questions},
-        {:booking, collects: [:attendee], component: steps.booking}
-      ],
-      outcomes: %{confirmation: steps.confirmation, awaiting_payment: :shared}
+      moments:
+        [{:overview, collects: [:meeting_type], component: steps.overview}] ++
+          length_moments ++
+          [{:schedule, collects: [:slot], component: steps.schedule}] ++
+          series_moments ++
+          [
+            {:questions, collects: [:answers], component: steps.questions},
+            {:booking, collects: [:attendee], component: steps.booking}
+          ],
+      outcomes: %{confirmation: steps.confirmation, awaiting_payment: :shared},
+      url: :route
     ]
   end
 
   @doc """
   The journey `opts` describe (`navigator:`, `moments:` as `{key, opts}`
-  entries, `outcomes:`), unchecked; `build!/2` is the checked form. The
-  payment wait defaults to the shared one.
+  entries, `outcomes:`, `url:`), unchecked; `build!/2` is the checked form.
+  The payment wait defaults to the shared one, and the address to following
+  the facts (`url: :facts`).
   """
   @spec new(keyword()) :: t()
   def new(opts) do
-    opts = Keyword.validate!(opts, [:navigator, :moments, :outcomes])
+    opts = Keyword.validate!(opts, [:navigator, :moments, :outcomes, url: :facts])
 
     %__MODULE__{
       navigator: Keyword.fetch!(opts, :navigator),
+      url: Keyword.fetch!(opts, :url),
       moments: Enum.map(Keyword.fetch!(opts, :moments), &Moment.new/1),
       outcomes:
         Map.merge(
@@ -151,7 +191,8 @@ defmodule TymeslotWeb.Themes.Shared.Journey do
   component that is not a loaded LiveComponent; a default for a fact the
   moment does not collect, or with a strategy its fact does not take; a
   navigator that is not one; a moment key used twice or named like an
-  outcome; an unknown outcome; a malformed entry.
+  outcome; an unknown outcome; a `url:` other than `:facts` or `:route`; a
+  malformed entry.
   """
   @spec build!(keyword(), Macro.Env.t()) :: t()
   def build!(opts, caller) do
@@ -227,6 +268,7 @@ defmodule TymeslotWeb.Themes.Shared.Journey do
 
     Enum.concat([
       navigator_problems(journey.navigator),
+      url_problems(journey.url),
       moment_key_problems(journey.moments),
       unknown_fact_problems(collected, facts),
       twice_problems(collected),
@@ -253,6 +295,9 @@ defmodule TymeslotWeb.Themes.Shared.Journey do
       ["navigator #{inspect(navigator)} is not a loaded module implementing Journey.Navigator"]
     end
   end
+
+  defp url_problems(url) when url in [:facts, :route], do: []
+  defp url_problems(url), do: ["url #{inspect(url)} is not :facts or :route"]
 
   defp moment_key_problems(moments) do
     keys = Enum.map(moments, & &1.key)

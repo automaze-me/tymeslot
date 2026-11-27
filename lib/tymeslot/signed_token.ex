@@ -15,10 +15,14 @@ defmodule Tymeslot.SignedToken do
   @type purpose ::
           :embed_session
           | :meeting_approval
+          | :booking_email_verification
           | :oauth_signup_confirmation
           | :booking_preview
           | :cursor_page
           | :slack_oauth_state
+          | :checkout_return
+          | :seat_checkout_return
+          | :stripe_connect_state
 
   @purposes %{
     embed_session: [salt: "embed_session", max_age: 6 * 3600],
@@ -26,6 +30,13 @@ defmodule Tymeslot.SignedToken do
     # fortnight covers a host coming back from leave to a request that has
     # long since lapsed, so they see "this expired" rather than a broken link.
     meeting_approval: [salt: "meeting approval", max_age: 28 * 24 * 3600],
+    # Two days outlasts the 30-minute hold, so a late click reads "expired"
+    # rather than "invalid", and ends soon after the prune of unverified rows
+    # would make the link unresolvable anyway.
+    booking_email_verification: [
+      salt: "booking email verification",
+      max_age: 2 * 24 * 3600
+    ],
     oauth_signup_confirmation: [
       salt: "oauth typed-email sign-up confirmation",
       max_age: 24 * 3600
@@ -36,7 +47,19 @@ defmodule Tymeslot.SignedToken do
     # cursor in the wild.
     cursor_page: [salt: "cursor-page:v1", max_age: :infinity],
     # Ten minutes to finish the Slack install it was issued for.
-    slack_oauth_state: [salt: "slack_oauth_state", max_age: 600]
+    slack_oauth_state: [salt: "slack_oauth_state", max_age: 600],
+    # Proves a visitor to a paid booking's checkout-cancelled page came back
+    # from that booking's own Stripe Checkout: the token rides in the cancel
+    # URL only Stripe and the guest's browser see. A day outlasts the longest
+    # checkout Stripe allows.
+    checkout_return: [salt: "checkout return", max_age: 24 * 3600],
+    # The same proof for a group seat's checkout, signed over the seat hold's
+    # id rather than the meeting's, which every booker on the slot shares.
+    seat_checkout_return: [salt: "seat checkout return", max_age: 24 * 3600],
+    # Far longer than Slack's: a host creating a new Stripe account fills in a
+    # long form and may stop to find bank details. Single use is enforced by
+    # the nonce on the connect_accounts row, not by this expiry.
+    stripe_connect_state: [salt: "stripe_connect_state", max_age: 24 * 3600]
   }
 
   @doc "Signs `payload` for `purpose`."

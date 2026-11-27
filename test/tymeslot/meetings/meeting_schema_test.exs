@@ -6,6 +6,7 @@ defmodule Tymeslot.Meetings.MeetingSchemaTest do
 
   alias Ecto.{Changeset, UUID}
   alias Tymeslot.Meetings.MeetingSchema, as: Meeting
+  alias Tymeslot.Meetings.UniqueInvitation
 
   @valid_base_attrs %{
     uid: "test-uid-123",
@@ -178,13 +179,13 @@ defmodule Tymeslot.Meetings.MeetingSchemaTest do
 
   describe "status enum" do
     test "accepts awaiting_payment" do
-      changeset = Meeting.changeset(%Meeting{}, %{status: "awaiting_payment"})
+      changeset = Meeting.changeset(%Meeting{}, %{status: :awaiting_payment})
 
       refute Map.has_key?(errors_on(changeset), :status)
     end
 
     test "accepts expired" do
-      changeset = Meeting.changeset(%Meeting{}, %{status: "expired"})
+      changeset = Meeting.changeset(%Meeting{}, %{status: :expired})
 
       refute Map.has_key?(errors_on(changeset), :status)
     end
@@ -218,7 +219,7 @@ defmodule Tymeslot.Meetings.MeetingSchemaTest do
   describe "unique_slot_violation?/1" do
     test "recognises a write refused by the organiser's unique slot index" do
       user = insert(:user)
-      existing = insert(:meeting, organizer_user_id: user.id, status: "confirmed")
+      existing = insert(:meeting, organizer_user_id: user.id, status: :confirmed)
 
       {:error, changeset} =
         %Meeting{}
@@ -230,7 +231,7 @@ defmodule Tymeslot.Meetings.MeetingSchemaTest do
               end_time: existing.end_time
           }
           |> Map.put(:organizer_user_id, user.id)
-          |> Map.put(:status, "confirmed")
+          |> Map.put(:status, :confirmed)
         )
         |> Repo.insert()
 
@@ -247,6 +248,36 @@ defmodule Tymeslot.Meetings.MeetingSchemaTest do
         )
 
       refute Meeting.unique_slot_violation?(changeset)
+    end
+  end
+
+  describe "UniqueInvitation.unavailable?/1" do
+    test "recognises an insert naming an invitation that no longer exists" do
+      user = insert(:user)
+
+      {:error, changeset} =
+        %Meeting{}
+        |> Meeting.changeset(
+          @valid_base_attrs
+          |> Map.put(:organizer_user_id, user.id)
+          |> Map.put(:invitation_id, 0)
+        )
+        |> Repo.insert()
+
+      assert UniqueInvitation.unavailable?(changeset)
+      refute UniqueInvitation.violation?(changeset)
+    end
+
+    test "ignores any other constraint error" do
+      changeset =
+        %Meeting{}
+        |> Changeset.change()
+        |> Changeset.add_error(:uid, "has already been taken",
+          constraint: :unique,
+          constraint_name: "meetings_uid_index"
+        )
+
+      refute UniqueInvitation.unavailable?(changeset)
     end
   end
 end

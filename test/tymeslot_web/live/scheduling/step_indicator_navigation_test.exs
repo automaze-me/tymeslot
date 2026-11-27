@@ -44,6 +44,17 @@ defmodule TymeslotWeb.Live.Scheduling.StepIndicatorNavigationTest do
   # draws none must still offer no step.
   defp renders_indicator?(view), do: has_element?(view, ".step-item-wrapper .step-circle")
 
+  # The shipped themes that draw the indicator. Pinned rather than read off
+  # the page, so the offered-step assertions below cannot go quiet by every
+  # theme dropping it.
+  @themes_with_indicator ["1"]
+
+  # A theme dropped from the matrix would otherwise take its indicator
+  # assertions with it unnoticed.
+  test "every theme expected to draw the step indicator is a shipped theme" do
+    assert @themes_with_indicator -- ThemeTestMatrix.ids() == []
+  end
+
   for theme <- ThemeTestMatrix.all() do
     @theme theme
 
@@ -60,17 +71,19 @@ defmodule TymeslotWeb.Live.Scheduling.StepIndicatorNavigationTest do
         refute has_element?(view, offered(1))
         refute has_element?(view, ".step-circle--clickable")
 
-        BookingDriver.pick_first_slot(view)
-        BookingDriver.continue(view)
+        BookingDriver.book(view, until: :attendee)
         assert has_element?(view, "form[phx-submit='submit']")
 
         refute has_element?(view, offered(1))
 
-        if renders_indicator?(view) do
+        if @theme.id in @themes_with_indicator do
           # The schedule behind the form is still offered: only the overview
           # is refused.
+          assert renders_indicator?(view)
           assert has_element?(view, offered(2))
           assert has_element?(view, "[aria-current='step']")
+        else
+          refute renders_indicator?(view)
         end
       end
 
@@ -83,11 +96,11 @@ defmodule TymeslotWeb.Live.Scheduling.StepIndicatorNavigationTest do
           BookingDriver.continue(view)
 
           assert renders_indicator?(view)
-          refute has_element?(view, "[data-testid='duration-option']")
+          refute has_element?(view, "[data-fact='meeting_type']")
 
           view |> element(offered(1)) |> render_click()
 
-          assert has_element?(view, "[data-testid='duration-option']")
+          assert has_element?(view, "[data-fact='meeting_type']")
         end
       end
     end

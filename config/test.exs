@@ -13,6 +13,14 @@ config :bcrypt_elixir, log_rounds: 4
 # Core tests must not enforce legal agreements.
 config :tymeslot, enforce_legal_agreements: false
 
+# Poll tests in async modules share a handful of addresses and request links
+# on one poll repeatedly, so the per-address and per-poll budgets are raised
+# beyond their reach. Tests of the limits fill the buckets explicitly.
+config :tymeslot, :poll_email_limits,
+  per_recipient_hour: 1_000,
+  per_recipient_day: 1_000,
+  link_requests_per_poll_hour: 1_000
+
 # Core uses Tymeslot.PubSub in tests
 config :tymeslot, :pubsub_name, Tymeslot.PubSub
 
@@ -64,10 +72,20 @@ config :tymeslot, :extra_themes, [
     module: TymeslotWeb.Test.JourneyFixtures.Express.Theme
   },
   %{
+    id: "93",
+    key: :fixture_two,
+    name: "Fixture Two",
+    heading_style: :generic,
+    customization_spec: Tymeslot.Test.JourneyFixtureSpec,
+    status: :beta,
+    module: TymeslotWeb.Test.JourneyFixtures.Two.Theme
+  },
+  %{
     id: "99",
     key: :fixture,
     name: "Fixture",
     heading_style: :generic,
+    shows_intro: true,
     customization_spec: Tymeslot.Test.FixtureThemeSpec,
     status: :beta,
     module: TymeslotWeb.Test.FixtureTheme.Theme
@@ -202,6 +220,15 @@ config :tymeslot, :email_service, Tymeslot.EmailServiceMock
 config :tymeslot, :transcoder, Tymeslot.Media.TranscoderMock
 config :tymeslot, :health_check_module, Tymeslot.Integrations.HealthCheckMock
 
+# Further stubs `TestMocks.setup_subscription_mocks/1` runs, as
+# `{module, function}` pairs called with its opts. None for Core alone.
+config :tymeslot, :test_subscription_mock_hooks, []
+
+# Flag a CalDAV integration on the first rejected sync, so tests about what
+# flagging does need not first fail the sync three times. The threshold itself
+# is tested with its own value.
+config :tymeslot, :caldav_reauth_after_failed_cycles, 1
+
 # MiroTalk test configuration
 config :tymeslot, :mirotalk_api,
   api_key: "test-api-key",
@@ -223,6 +250,14 @@ config :tymeslot, :radicale,
   username: "test",
   password: "test",
   calendar_path: "/test/calendar.ics/"
+
+# Every SSO provider off, whatever the shell exports: config/runtime.exs
+# does not read ENABLE_*_AUTH in test. Tests that need a provider on set
+# `:social_auth` themselves (see `Tymeslot.AppSettingsEnvHelpers`).
+config :tymeslot, :social_auth,
+  google_enabled: false,
+  github_enabled: false,
+  oauth_enabled: false
 
 # OAuth state secrets for test (signs/validates the `state` parameter).
 # Tests typically mock State.validate/2, but OAuthStateGuard still reads
@@ -280,9 +315,17 @@ config :tymeslot, :calendar_providers, %{
 config :tymeslot, :recaptcha, signup_enabled: false, booking_enabled: false
 
 # Payment system configuration for tests
-config :tymeslot, :stripe_provider, Tymeslot.Payments.StripeMock
 config :tymeslot, :subscription_manager, Tymeslot.Payments.SubscriptionManagerMock
-config :tymeslot, :stripe_adapter, Tymeslot.MeetingPayments.StripeAdapterMock
+
+config :tymeslot, :stripe_connect_client_id, "ca_test"
+
+# Stripe calls go to their own Req.Test stub, never retry with a delay, and
+# name their operation in a header the test stubs match on.
+config :tymeslot, Tymeslot.Integrations.Stripe,
+  retry_base_ms: 0,
+  req_options: [plug: {Req.Test, Tymeslot.Integrations.Stripe}],
+  tag_requests: true
+
 config :tymeslot, :show_branding, true
 
 # Pricing configuration for tests
@@ -303,8 +346,8 @@ config :tymeslot, Tymeslot.Integrations.HealthCheck,
 # so it respects the TEST_PORT env var.
 # Failure screenshots go to the system temp directory, not into the checkout:
 # they are disposable artefacts of a failed run, and writing them under test/
-# left untracked PNGs behind after every red e2e run. Wallaby mkdir_p's the
-# directory itself, so nothing has to create it.
+# would leave untracked PNGs behind. Wallaby mkdir_p's the directory itself,
+# so nothing has to create it.
 # CHROME_BINARY names the browser on machines without the snap, as in SaaS.
 # Wallaby's own lookup of google-chrome on PATH does not help: a configured
 # binary replaces whatever it found, even when the path does not exist.

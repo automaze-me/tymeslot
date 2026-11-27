@@ -187,7 +187,11 @@ defmodule TymeslotWeb.ZeroLengthFeedEventJourneyTest do
       |> ProviderCalendarEventQueries.list_for_range(moment, DateTime.add(moment, 1, :hour))
       |> Enum.filter(&(&1.uid == "moment@example.com"))
 
-    assert has_element?(lv, "[id^='event-#{cached.id}-']")
+    # The calendar draws its events in the browser: the first window comes
+    # back as the reply to the canvas's `calendar:ready`.
+    lv |> element("#calendar-canvas") |> render_hook("calendar:ready", %{})
+    assert_reply(lv, %{events: events})
+    assert Enum.any?(events, &(&1.id == "event-#{cached.id}"))
   end
 
   test "the slot running across the entry is offered and can be booked", %{
@@ -236,8 +240,8 @@ defmodule TymeslotWeb.ZeroLengthFeedEventJourneyTest do
   defp open_day(conn, profile, date) do
     {:ok, view, _html} = live(conn, "/#{profile.username}?timezone=Etc/UTC")
 
+    # Choosing the meeting type moves on to the calendar.
     view |> element("button[data-testid='duration-option']") |> render_click()
-    view |> element("button[data-testid='next-step']") |> render_click()
 
     day = "button[data-testid='calendar-day'][phx-value-date='#{date}']"
     eventually(fn -> has_element?(view, "button[data-testid='calendar-day']") end)

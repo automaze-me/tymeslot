@@ -33,7 +33,9 @@ defmodule TymeslotWeb.Hooks.PageViewHook do
   session referrer) is captured before spawning the Task. The signed-in
   viewer's id arrives in the session as `"viewer_user_id"`, resolved by the
   router from the request's current user, so an organiser's visit to their
-  own booking page can be skipped without a lookup here. The
+  own booking page can be skipped without a lookup here. It is also
+  assigned as `:viewer_user_id`, so the booking page can tell its own
+  organiser what only they can fix. The
   database lookups for user and meeting-type context run inside the
   Task, off the mount path.
   """
@@ -61,10 +63,15 @@ defmodule TymeslotWeb.Hooks.PageViewHook do
           {:cont, Phoenix.LiveView.Socket.t()}
   def on_mount(:default, params, session, socket) do
     referrer = session[@scheduling_referrer_session_key]
-    socket = assign(socket, :scheduling_referrer, referrer)
+    viewer_user_id = session[@viewer_user_id_session_key]
+
+    socket =
+      socket
+      |> assign(:scheduling_referrer, referrer)
+      |> assign(:viewer_user_id, viewer_user_id)
 
     if connected?(socket) and Analytics.enabled?() do
-      {:cont, track_connected(socket, params, referrer, session[@viewer_user_id_session_key])}
+      {:cont, track_connected(socket, params, referrer, viewer_user_id)}
     else
       {:cont, socket}
     end
@@ -82,9 +89,8 @@ defmodule TymeslotWeb.Hooks.PageViewHook do
     ip = ClientIP.get_from_mount(socket)
     session_id = socket.id
 
-    # Both the assign and the async page-view write feed the *same* raw inputs to
-    # `Fingerprint.hash/3`, which normalises the "unknown"/blank sentinels itself —
-    # so the event and the booking always derive one identical join key.
+    # Raw inputs go to `Fingerprint.hash/3` unmodified: it normalises the
+    # "unknown"/blank sentinels itself.
     socket = assign(socket, :visitor_hash, Fingerprint.hash(ip, user_agent, session_id))
 
     log_async(params, referrer, ip, user_agent, session_id, viewer_user_id)
@@ -124,8 +130,11 @@ defmodule TymeslotWeb.Hooks.PageViewHook do
     end
   end
 
+  # A booking page's URL (`/<username>/<page>/<slug>`) is the username's
+  # page view, under its own path.
   defp resolve_target(%{"username" => username} = params) when is_binary(username) do
     slug = params["slug"]
+    path = build_path([username, params["page"], slug])
 
     case {Profiles.get_profile_by_username(username), slug} do
       {%{user_id: user_id}, slug} when is_binary(slug) ->
@@ -135,18 +144,18 @@ defmodule TymeslotWeb.Hooks.PageViewHook do
             _other -> nil
           end
 
-        {user_id, meeting_type_id, build_path(username, slug)}
+        {user_id, meeting_type_id, path}
 
       {%{user_id: user_id}, _slug} ->
-        {user_id, nil, build_path(username, nil)}
+        {user_id, nil, path}
 
       {_profile, _slug} ->
-        {nil, nil, build_path(username, slug)}
+        {nil, nil, path}
     end
   end
 
   defp resolve_target(_params), do: {nil, nil, "/"}
 
-  defp build_path(username, nil), do: "/#{username}"
-  defp build_path(username, slug), do: "/#{username}/#{slug}"
+  defp build_path(segments),
+    do: "/" <> (segments |> Enum.filter(&is_binary/1) |> Enum.join("/"))
 end

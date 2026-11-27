@@ -27,6 +27,7 @@ msgid "%{day} hours updated"
 msgstr ""
 
 #: lib/tymeslot_web/live/dashboard/availability/day_card_component.ex
+#: lib/tymeslot_web/live/dashboard/availability/extra_availability_card.ex
 #, elixir-autogen, elixir-format
 msgid "Add"
 msgstr ""
@@ -67,7 +68,6 @@ msgid "Break deleted"
 msgstr ""
 
 #: lib/tymeslot_web/components/dashboard/availability/schedule_form_modal.ex
-#: lib/tymeslot_web/components/dashboard/availability/time_off_form_modal.ex
 #: lib/tymeslot_web/live/dashboard/availability/day_card_component.ex
 #: lib/tymeslot_web/live/dashboard/availability/travel_form.ex
 #, elixir-autogen, elixir-format
@@ -121,6 +121,7 @@ msgid "Failed to update availability"
 msgstr ""
 
 #: lib/tymeslot_web/live/dashboard/availability/day_card_component.ex
+#: lib/tymeslot_web/live/dashboard/availability/extra_availability_card.ex
 #, elixir-autogen, elixir-format
 msgid "From"
 msgstr ""
@@ -249,64 +250,9 @@ msgstr ""
 msgid "Time must be in HH:MM format (e.g., 09:30)"
 msgstr ""
 
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "%{minutes} min"
-msgstr ""
-
 #: lib/tymeslot_web/live/dashboard/availability/schedule_switcher.ex
 #, elixir-autogen, elixir-format
 msgid "%{name} (default)"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "1 day"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "1 hour"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "1 month"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "1 week"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "2 days"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "2 months"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "2 weeks"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "3 months"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "4 hours"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "6 months"
 msgstr ""
 
 #: lib/tymeslot_web/live/dashboard/schedule_settings_component.ex
@@ -323,11 +269,6 @@ msgstr ""
 #: lib/tymeslot_web/components/dashboard/availability/delete_travel_period_modal.ex
 #, elixir-autogen, elixir-format
 msgid "Are you sure you want to delete %{name}?"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "Custom"
 msgstr ""
 
 #: lib/tymeslot_web/live/dashboard/schedule_settings_component.ex
@@ -360,34 +301,14 @@ msgstr ""
 msgid "For example: Consulting hours"
 msgstr ""
 
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "How Far in Advance Can People Book"
-msgstr ""
-
 #: lib/tymeslot_web/live/dashboard/availability/schedule_switcher.ex
 #, elixir-autogen, elixir-format
 msgid "Make default"
 msgstr ""
 
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "Maximum number of days into the future that appointments can be booked."
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "Minimum Booking Notice"
-msgstr ""
-
 #: lib/tymeslot_web/live/dashboard/schedule_settings_component.ex
 #, elixir-autogen, elixir-format
 msgid "Minimum booking notice updated to %{hours} hours"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "Minimum hours of notice required before an appointment can be booked."
 msgstr ""
 
 #: lib/tymeslot_web/live/dashboard/schedule_settings_component.ex
@@ -399,11 +320,6 @@ msgstr ""
 #: lib/tymeslot_web/live/dashboard/availability/schedule_switcher.ex
 #, elixir-autogen, elixir-format
 msgid "New schedule"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "No buffer"
 msgstr ""
 
 #: lib/tymeslot_web/components/dashboard/availability/delete_schedule_modal.ex
@@ -422,7 +338,6 @@ msgid "Rename schedule"
 msgstr ""
 
 #: lib/tymeslot_web/components/dashboard/availability/schedule_form_modal.ex
-#: lib/tymeslot_web/components/dashboard/availability/time_off_form_modal.ex
 #: lib/tymeslot_web/live/dashboard/availability/travel_form.ex
 #, elixir-autogen, elixir-format
 msgid "Save"
@@ -433,7 +348,7 @@ msgstr ""
 msgid "Schedule created"
 msgstr ""
 
-#: lib/tymeslot_web/live/dashboard/availability/delete_modal_handler.ex
+#: lib/tymeslot_web/live/dashboard/schedule_settings_component.ex
 #, elixir-autogen, elixir-format
 msgid "Schedule deleted"
 msgstr ""
@@ -445,6 +360,7 @@ msgstr ""
 
 #: lib/tymeslot_web/components/dashboard/availability/schedule_form_modal.ex
 #: lib/tymeslot_web/live/dashboard/availability/schedule_failure_message.ex
+#: lib/tymeslot_web/live/dashboard/schedule_settings_component.ex
 #, elixir-autogen, elixir-format
 msgid "Schedule name"
 msgstr ""
@@ -454,12 +370,8 @@ msgstr ""
 msgid "Schedule renamed"
 msgstr ""
 
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "Scheduling Preferences"
-msgstr ""
-
 #: lib/tymeslot_web/live/dashboard/availability/schedule_failure_message.ex
+#: lib/tymeslot_web/live/dashboard/schedule_settings_component.ex
 #, elixir-autogen, elixir-format
 msgid "Something went wrong. Please try again."
 msgstr ""
@@ -469,34 +381,9 @@ msgstr ""
 msgid "These meeting types will fall back to your default schedule:"
 msgstr ""
 
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "These rules apply to every meeting type booked against this schedule."
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/delete_modal_handler.ex
+#: lib/tymeslot_web/live/dashboard/schedule_settings_component.ex
 #, elixir-autogen, elixir-format
 msgid "Your default schedule cannot be deleted. Make another schedule the default first."
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "days"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "hours"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "instant"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "min"
 msgstr ""
 
 #: lib/tymeslot_web/live/dashboard/availability/list_component.ex
@@ -522,6 +409,7 @@ msgstr ""
 
 #: lib/tymeslot_web/live/dashboard/availability/schedule_failure_message.ex
 #: lib/tymeslot_web/live/dashboard/availability/schedule_switcher.ex
+#: lib/tymeslot_web/live/dashboard/schedule_settings_component.ex
 #, elixir-autogen, elixir-format
 msgid "You have reached the limit of %{count} schedules. Delete one to add another."
 msgstr ""
@@ -561,263 +449,9 @@ msgstr ""
 msgid "Take bookings on %{day}"
 msgstr ""
 
-#: lib/tymeslot_web/live/dashboard/schedule_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Schedule duplicated. Its date overrides were not copied."
-msgstr ""
-
 #: lib/tymeslot_web/live/dashboard/availability/schedule_switcher.ex
 #, elixir-autogen, elixir-format
 msgid "Used by %{meeting_types}, and by every meeting type that has no schedule of its own."
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "1 year"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "12 hours"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "3 hours"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "6 hours"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/travel_section.ex
-#, elixir-autogen, elixir-format
-msgid "Add a trip"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/travel_section.ex
-#, elixir-autogen, elixir-format
-msgid "Dates when you are in another timezone, with the hours you are bookable there."
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/delete_travel_period_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Delete Trip"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/travel_section.ex
-#, elixir-autogen, elixir-format
-msgid "No trips yet."
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/travel_section.ex
-#, elixir-autogen, elixir-format
-msgid "Travel"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/delete_modal_handler.ex
-#, elixir-autogen, elixir-format
-msgid "Trip deleted"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/travel_form.ex
-#, elixir-autogen, elixir-format
-msgid "Bookable hours during this trip"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/travel_form.ex
-#: lib/tymeslot_web/live/dashboard/availability/travel_section.ex
-#, elixir-autogen, elixir-format
-msgid "Edit trip"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/travel_form.ex
-#, elixir-autogen, elixir-format
-msgid "End date"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/travel_form.ex
-#, elixir-autogen, elixir-format
-msgid "New trip"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/travel_section.ex
-#, elixir-autogen, elixir-format
-msgid "No bookable hours set. You are unavailable for this trip's entire span."
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/travel_form.ex
-#, elixir-autogen, elixir-format
-msgid "Start date"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/travel_form_handler.ex
-#, elixir-autogen, elixir-format
-msgid "Trip saved"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/travel_form_handler.ex
-#, elixir-autogen, elixir-format
-msgid "Unknown timezone"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "%{from} to %{to}"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "%{range}, from %{time}"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "%{range}, until %{time}"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "Add a period and those days stop being offered, without touching your calendars."
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/time_off_form_modal.ex
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "Add time off"
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/time_off_form_modal.ex
-#, elixir-autogen, elixir-format
-msgid "All day"
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/time_off_form_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Any day between the first and the last is blocked in full."
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "Could not remove your time off"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "Could not save your time off"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "Days you are away. These apply to every schedule and every meeting type, and nobody booking you sees why those days are closed."
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/time_off_form_modal.ex
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "Edit time off"
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/time_off_form_modal.ex
-#, elixir-autogen, elixir-format
-msgid "First day away"
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/time_off_form_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Holiday"
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/time_off_form_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Last day away"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "No time off booked"
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/time_off_form_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Note (only you see this)"
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/delete_time_off_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Remove"
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/delete_time_off_modal.ex
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "Remove time off"
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/delete_time_off_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Remove your time off for %{range}?"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "That time off no longer exists"
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/delete_time_off_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Those days become bookable again straight away."
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "Time Off"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "Time off added"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "Time off removed"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "Time off updated"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "You already have the maximum of %{count} time off periods"
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/time_off_form_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Away from (first day)"
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/time_off_form_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Back at (last day)"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "Past"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "Time off that ended in the last %{count} days. It no longer affects your availability."
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "Current and upcoming"
 msgstr ""
 
 #: lib/tymeslot/availability/schedules.ex
@@ -830,66 +464,9 @@ msgstr ""
 msgid "(copy) %{number}"
 msgstr ""
 
-#: lib/tymeslot_web/components/dashboard/availability/time_off_form_modal.ex
-#, elixir-autogen, elixir-format
-msgid "1 booking already sits inside these dates"
-msgid_plural "%{count} bookings already sit inside these dates"
-msgstr[0] ""
-msgstr[1] ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "1 booking sits inside this time off. It stays in your diary until you move or cancel it."
-msgid_plural "%{count} bookings sit inside this time off. They stay in your diary until you move or cancel them."
-msgstr[0] ""
-msgstr[1] ""
-
-#: lib/tymeslot_web/components/dashboard/availability/time_off_form_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Open your bookings in a new tab"
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/time_off_form_modal.ex
-#, elixir-autogen, elixir-format
-msgid "Time off only stops new bookings. These keep their times until you move or cancel them."
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/time_off_form_modal.ex
-#, elixir-autogen, elixir-format
-msgid "and 1 more"
-msgid_plural "and %{count} more"
-msgstr[0] ""
-msgstr[1] ""
-
-#: lib/tymeslot_web/live/dashboard/availability/travel_section.ex
-#, elixir-autogen, elixir-format
-msgid "Add a trip and the days it covers are offered in that timezone, on the hours you keep there."
-msgstr ""
-
-#: lib/tymeslot_web/components/dashboard/availability/delete_travel_period_modal.ex
-#: lib/tymeslot_web/live/dashboard/availability/travel_section.ex
-#, elixir-autogen, elixir-format
-msgid "Delete trip"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "Anything you add appears here."
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/time_off_card.ex
-#, elixir-autogen, elixir-format
-msgid "No upcoming time off"
-msgstr ""
-
 #: lib/tymeslot_web/live/dashboard/availability/schedule_switcher.ex
 #, elixir-autogen, elixir-format
 msgid "Schedules"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "Buffer Time"
 msgstr ""
 
 #: lib/tymeslot_web/live/dashboard/schedule_settings_component.ex
@@ -910,26 +487,6 @@ msgstr ""
 #: lib/tymeslot_web/live/dashboard/schedule_settings_component.ex
 #, elixir-autogen, elixir-format
 msgid "Buffer before meetings updated to %{minutes} minutes"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "A new booking can start this long after your previous meeting ends, at the earliest."
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "A new booking must end at least this long before your next meeting starts."
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "After a new booking"
-msgstr ""
-
-#: lib/tymeslot_web/live/dashboard/availability/policy_card.ex
-#, elixir-autogen, elixir-format
-msgid "Before a new booking"
 msgstr ""
 
 #: lib/tymeslot/availability/input_validation.ex
@@ -962,39 +519,79 @@ msgstr ""
 msgid "Delete schedule"
 msgstr ""
 
-#: lib/tymeslot/availability/policy_validation.ex
+#: lib/tymeslot_web/live/dashboard/availability/extra_availability_card.ex
 #, elixir-autogen, elixir-format
-msgid "%{setting} cannot be more than %{max}"
+msgid "%{from}–%{to}"
 msgstr ""
 
-#: lib/tymeslot/availability/policy_validation.ex
+#: lib/tymeslot_web/live/dashboard/availability/extra_availability_card.ex
 #, elixir-autogen, elixir-format
-msgid "%{setting} must be a whole number"
+msgid "A schedule can hold up to %{count} extra times."
 msgstr ""
 
-#: lib/tymeslot/availability/policy_validation.ex
+#: lib/tymeslot_web/live/dashboard/availability/extra_availability_card.ex
 #, elixir-autogen, elixir-format
-msgid "%{setting} must be at least %{min}"
+msgid "Date"
 msgstr ""
 
-#: lib/tymeslot/availability/policy_validation.ex
+#: lib/tymeslot_web/live/dashboard/availability/extra_availability_card.ex
 #, elixir-autogen, elixir-format
-msgid "Advance booking days"
+msgid "Dates you can be booked besides your weekly hours, such as office hours once a month. With every weekday switched off, only these are offered. They apply to the meeting types using this schedule; past dates are removed automatically."
 msgstr ""
 
-#: lib/tymeslot/availability/policy_validation.ex
+#: lib/tymeslot_web/live/dashboard/availability/extra_availability_card.ex
 #, elixir-autogen, elixir-format
-msgid "Buffer after"
+msgid "Enter a date, a from and a to time."
 msgstr ""
 
-#: lib/tymeslot/availability/policy_validation.ex
+#: lib/tymeslot_web/live/dashboard/availability/extra_availability_card.ex
 #, elixir-autogen, elixir-format
-msgid "Buffer before"
+msgid "Enter a from time before the to time."
 msgstr ""
 
-#: lib/tymeslot/availability/policy_validation.ex
+#: lib/tymeslot_web/live/dashboard/availability/extra_availability_card.ex
 #, elixir-autogen, elixir-format
-msgid "Minimum advance hours"
+msgid "Extra available times"
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/extra_availability_card.ex
+#, elixir-autogen, elixir-format
+msgid "Extra time added"
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/extra_availability_card.ex
+#, elixir-autogen, elixir-format
+msgid "Extra time removed"
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/extra_availability_card.ex
+#, elixir-autogen, elixir-format
+msgid "No extra times added."
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/extra_availability_card.ex
+#, elixir-autogen, elixir-format
+msgid "Remove this time"
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/schedule_settings_component.ex
+#, elixir-autogen, elixir-format
+msgid "Schedule duplicated. Its extra available times for specific dates were not copied."
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/extra_availability_card.ex
+#, elixir-autogen, elixir-format
+msgid "The date must be today or later."
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/extra_availability_card.ex
+#, elixir-autogen, elixir-format
+msgid "This time overlaps another extra time on that date."
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/extra_availability_card.ex
+#, elixir-autogen, elixir-format
+msgid "To"
 msgstr ""
 
 #: lib/tymeslot_web/live/dashboard/availability/list_component.ex
@@ -1005,4 +602,86 @@ msgstr ""
 #: lib/tymeslot_web/live/dashboard/availability/list_component/break_helpers.ex
 #, elixir-autogen, elixir-format
 msgid "The %{break} break on %{day} falls outside that day's hours. Move or delete it, then try again."
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/travel_section.ex
+#, elixir-autogen, elixir-format
+msgid "Add a trip"
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/travel_section.ex
+#, elixir-autogen, elixir-format
+msgid "Add a trip and the days it covers are offered in that timezone, on the hours you keep there."
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/travel_form.ex
+#, elixir-autogen, elixir-format
+msgid "Bookable hours during this trip"
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/travel_section.ex
+#, elixir-autogen, elixir-format
+msgid "Dates when you are in another timezone, with the hours you are bookable there."
+msgstr ""
+
+#: lib/tymeslot_web/components/dashboard/availability/delete_travel_period_modal.ex
+#, elixir-autogen, elixir-format
+msgid "Delete Trip"
+msgstr ""
+
+#: lib/tymeslot_web/components/dashboard/availability/delete_travel_period_modal.ex
+#: lib/tymeslot_web/live/dashboard/availability/travel_section.ex
+#, elixir-autogen, elixir-format
+msgid "Delete trip"
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/travel_form.ex
+#: lib/tymeslot_web/live/dashboard/availability/travel_section.ex
+#, elixir-autogen, elixir-format
+msgid "Edit trip"
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/travel_form.ex
+#, elixir-autogen, elixir-format
+msgid "End date"
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/travel_form.ex
+#, elixir-autogen, elixir-format
+msgid "New trip"
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/travel_section.ex
+#, elixir-autogen, elixir-format
+msgid "No bookable hours set. You are unavailable for this trip's entire span."
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/travel_section.ex
+#, elixir-autogen, elixir-format
+msgid "No trips yet."
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/travel_form.ex
+#, elixir-autogen, elixir-format
+msgid "Start date"
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/travel_section.ex
+#, elixir-autogen, elixir-format
+msgid "Travel"
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/delete_modal_handler.ex
+#, elixir-autogen, elixir-format
+msgid "Trip deleted"
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/travel_form_handler.ex
+#, elixir-autogen, elixir-format
+msgid "Trip saved"
+msgstr ""
+
+#: lib/tymeslot_web/live/dashboard/availability/travel_form_handler.ex
+#, elixir-autogen, elixir-format
+msgid "Unknown timezone"
 msgstr ""

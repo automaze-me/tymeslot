@@ -5,15 +5,20 @@ defmodule TymeslotWeb.Themes.Rhythm.Meeting.Reschedule do
   use Phoenix.Component
   use Gettext, backend: TymeslotWeb.Gettext
 
+  use TymeslotWeb.Components.CoreComponents, only: [icon: 1]
+
   import TymeslotWeb.Themes.Shared.Components.MeetingDetails, only: [meeting_detail_rows: 1]
 
   alias Phoenix.LiveView.JS
+  alias Tymeslot.ContentTranslations.AttendeeTexts
   alias TymeslotWeb.Themes.Rhythm.Scheduling.Wrapper
   alias TymeslotWeb.Themes.Shared.PathHandlers
 
   attr :theme_tokens, :any, required: true
   attr :locale, :string, required: true
   attr :language_dropdown_open, :boolean, required: true
+  attr :offered_locales, :list, default: nil
+  attr :legal_links, :map, required: true
   attr :meeting, :map, required: true
   attr :organizer_profile, :map, default: nil
 
@@ -27,9 +32,11 @@ defmodule TymeslotWeb.Themes.Rhythm.Meeting.Reschedule do
       theme_tokens={@theme_tokens}
       locale={@locale}
       language_dropdown_open={@language_dropdown_open}
+      offered_locales={assigns[:offered_locales]}
+      legal_links={@legal_links}
       show_language_switcher={true}
     >
-      <div class="scheduling-box booker-card">
+      <div class="scheduling-box booker-card" data-testid="rhythm-reschedule">
         <div class="slide-container">
           <div class="slide active">
             <div class="slide-content confirmation-slide">
@@ -37,14 +44,7 @@ defmodule TymeslotWeb.Themes.Rhythm.Meeting.Reschedule do
                 <div class="confirmation-header-section">
                   <div class="success-badge">
                     <div class="success-badge-inner success-badge-inner--info">
-                      <svg class="success-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                          stroke-width="2"
-                          d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
-                        />
-                      </svg>
+                      <.icon name="hero-arrow-path" class="success-icon stroke-2" />
                     </div>
                   </div>
 
@@ -71,6 +71,7 @@ defmodule TymeslotWeb.Themes.Rhythm.Meeting.Reschedule do
                     organizer_profile={@organizer_profile}
                     locale={@locale}
                     organizer_name={@meeting.organizer_name}
+                    meeting_type={AttendeeTexts.text(@meeting, :meeting_type, assigns[:locale])}
                     class="ticket-body"
                   />
 
@@ -93,20 +94,7 @@ defmodule TymeslotWeb.Themes.Rhythm.Meeting.Reschedule do
                     type="button"
                   >
                     <span>{dgettext("booking_manage", "Go to Calendar")}</span>
-                    <svg
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                      class="icon-sm"
-                    >
-                      <path
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
-                      >
-                      </path>
-                    </svg>
+                    <.icon name="hero-calendar" class="icon-sm" />
                   </button>
                 </div>
               </div>

@@ -126,8 +126,6 @@ defmodule TymeslotWeb.Live.Scheduling.ScheduleInteractionTest do
       |> element("button[data-testid='duration-option'][phx-value-duration='deep-dive']")
       |> render_click()
 
-      view |> element("button[data-testid='next-step']") |> render_click()
-
       assert :sys.get_state(view.pid).socket.assigns.booking_window_days == 180
     end
 
@@ -140,7 +138,6 @@ defmodule TymeslotWeb.Live.Scheduling.ScheduleInteractionTest do
       {:ok, view, _html} = live(conn, "/#{profile.username}?timezone=#{profile.timezone}")
 
       view |> element("button[data-testid='duration-option']") |> render_click()
-      view |> element("button[data-testid='next-step']") |> render_click()
 
       assert :sys.get_state(view.pid).socket.assigns.booking_window_days == 30
 
@@ -164,7 +161,6 @@ defmodule TymeslotWeb.Live.Scheduling.ScheduleInteractionTest do
       {:ok, view, _html} = live(conn, "/#{profile.username}?timezone=#{timezone}")
 
       view |> element("button[data-testid='duration-option']") |> render_click()
-      view |> element("button[data-testid='next-step']") |> render_click()
 
       today = timezone |> DateTime.now!() |> DateTime.to_date()
       target = Date.add(today, 1)
@@ -209,7 +205,6 @@ defmodule TymeslotWeb.Live.Scheduling.ScheduleInteractionTest do
 
       # Overview → schedule.
       view |> element("button[data-testid='duration-option']") |> render_click()
-      view |> element("button[data-testid='next-step']") |> render_click()
 
       today = timezone |> DateTime.now!() |> DateTime.to_date()
       target = Date.add(today, 1)
@@ -260,7 +255,10 @@ defmodule TymeslotWeb.Live.Scheduling.ScheduleInteractionTest do
       {:ok, view, _html} = live(conn, "/#{profile.username}?timezone=#{profile.timezone}")
 
       view |> element("button[data-testid='duration-option']") |> render_click()
-      view |> element("button[data-testid='next-step']") |> render_click()
+
+      # The choice moves on, and the step lands on the first bookable day
+      # once the month's fetch is in.
+      wait_until(fn -> has_element?(view, "button[data-testid='time-slot']") end)
 
       html = render(view)
 
@@ -273,6 +271,20 @@ defmodule TymeslotWeb.Live.Scheduling.ScheduleInteractionTest do
       assert Enum.any?(
                labels,
                &(&1 =~ ~r/(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), .+ \d{4}$/)
+             )
+
+      # The phone week strip names each day by its visible text first, then
+      # the full date, rather than an aria-label that hides "MON 2".
+      strip = html |> Floki.parse_document!() |> Floki.find("button.week-day-cell")
+      assert strip != []
+      assert Enum.flat_map(strip, &Floki.attribute(&1, "aria-label")) == []
+
+      assert Enum.all?(
+               strip,
+               &(&1
+                 |> Floki.text(sep: " ")
+                 |> String.split()
+                 |> Enum.join(" ") =~ ~r/^\S+ \d{1,2} , \S+, .+ \d{4}$/)
              )
 
       # A polite live region announces the slot-loading state. The schedule
@@ -314,18 +326,27 @@ defmodule TymeslotWeb.Live.Scheduling.ScheduleInteractionTest do
       {:ok, view, _html} = live(conn, "/#{profile.username}?timezone=#{profile.timezone}")
 
       view |> element("button[data-testid='duration-option']") |> render_click()
-      view |> element("button[data-testid='next-step']") |> render_click()
+
+      # The choice moves on, and the step lands on the first bookable day
+      # once the month's fetch is in.
+      wait_until(fn -> has_element?(view, "button[data-testid='time-slot']") end)
 
       html = render(view)
 
-      labels =
-        html |> Floki.parse_document!() |> Floki.attribute("button.calendar-day", "aria-label")
+      days = html |> Floki.parse_document!() |> Floki.find("button.calendar-day")
+      assert days != []
 
-      assert labels != []
+      # No aria-label overrides the visible "Mon 2", so the accessible name is
+      # the button's text: what is on screen first (WCAG 2.5.3, so speech
+      # input can say it), then the full date for screen readers.
+      assert Enum.flat_map(days, &Floki.attribute(&1, "aria-label")) == []
 
-      assert Enum.any?(
-               labels,
-               &(&1 =~ ~r/(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), .+ \d{4}$/)
+      names = Enum.map(days, &(&1 |> Floki.text(sep: " ") |> String.split() |> Enum.join(" ")))
+
+      assert Enum.all?(
+               names,
+               &(&1 =~
+                   ~r/^\S+ \d{1,2} , (Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), .+ \d{4}$/)
              )
 
       assert html =~ ~s(role="status")

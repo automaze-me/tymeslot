@@ -12,24 +12,32 @@ import topbar from "../../vendor/topbar.cjs"
 
 // Core utility hooks used everywhere
 import { initializeBundle } from "./bundle_utils"
-import { PageReload, VideoHoverPreview, PreventSummaryToggle, ModalFocusTrap, SidebarEscape } from "../ui_interaction_hooks"
+import { PageReload, VideoHoverPreview, ModalFocusTrap, SidebarEscape } from "../ui_interaction_hooks"
 import { Flash, ConnectionStatus, AutoFocus, ScrollReset, CopyOnClick, scrollPageToTop, shouldScrollToTopOnNavigate } from "../utility_hooks"
 import { ClipboardCopy } from "../clipboard_hook"
 import { RecaptchaV3Hook } from "../hooks/recaptcha_v3_hook"
 import { EmailLogoUpload } from "../hooks/email_logo_upload"
-import { AutoUpload } from "../hooks/auto_upload"
+import { CustomColourPicker } from "../hooks/custom_colour_picker"
 import { ScrollStrip } from "../hooks/scroll_strip"
+import { Select } from "../hooks/select"
+import { DateTimePicker } from "../hooks/date_time_picker"
+import { StageScale, prefitStages } from "../hooks/stage_scale"
+import { StickyNavClearance } from "../hooks/sticky_nav_clearance"
+import { ShareLink, StageIframe } from "../hooks/share_link"
 import { installAnalytics, installEventBridge, installClickTracking, AnalyticsView } from "../analytics"
 import { installImageFallback } from "../image_fallback"
 import { installClipboardCopy } from "../clipboard_copy"
+import { installTooltips } from "../tooltip"
 import { liveSocketPath } from "../live_socket_path"
 import { takeAttendeePrefill } from "../attendee_prefill"
+import { isPhone } from "../calendar/viewport.js"
 
 // Reveal image fallbacks on load error (replaces inline onerror handlers).
 installImageFallback()
 
 // Copy [data-clipboard-text] elements on click (replaces inline clipboard handlers).
 installClipboardCopy()
+installTooltips()
 
 // CSRF token
 let csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
@@ -48,7 +56,6 @@ const CoreHooks = {
   // UI interactions
   PageReload,
   VideoHoverPreview,
-  PreventSummaryToggle,
   ModalFocusTrap,
   SidebarEscape,
 
@@ -74,19 +81,35 @@ const CoreHooks = {
   // only on the element carrying phx-hook, so every other page ignores it.
   EmailLogoUpload,
 
-  // Onboarding's profile step mounts this for the avatar picker, and
-  // onboarding runs its own live_session with no route bundle (see
-  // RouteBundleHook), so the dashboard bundle's lazy-loaded copy never
-  // reaches it. Registered here for the same reason as EmailLogoUpload
-  // above; the dashboard bundle still overrides this with its lazy-loaded
-  // version for dashboard pages.
-  AutoUpload,
+  // The admin email accent uses the theme customiser's colour picker, and
+  // /admin has no route bundle (see EmailLogoUpload above).
+  CustomColourPicker,
 
   // Every tab strip and segmented control carries it, and those render on
   // pages without the dashboard bundle (the analytics page), so it
   // is registered for every page. It is a few lines.
-  ScrollStrip
+  ScrollStrip,
+
+  // `<.select>`, on every kind of page: the dashboard, onboarding, booking
+  // pages, and the marketing contact form.
+  Select,
+  DateTimePicker,
+
+  // The onboarding stage's page miniature and its sticky nav row; onboarding
+  // runs its own live_session with no route bundle (see RouteBundleHook), so
+  // they are registered here.
+  // Each is a few lines. So are the live step's share button and the
+  // iframe of the host's real page it switches on.
+  StageScale,
+  StickyNavClearance,
+  ShareLink,
+  StageIframe
 }
+
+// The onboarding stage's miniature is sized by a hook, which only mounts once
+// the socket connects; fitting it now keeps a reload from showing it small
+// and then growing (stage_scale.js).
+prefitStages()
 
 // /embed-live for framed pages and pages served as an embed (see liveSocketPath)
 const socketPath = liveSocketPath()
@@ -104,7 +127,10 @@ let liveSocket = new LiveSocket(socketPath, Socket, {
   params: {
     _csrf_token: csrfToken,
     timezone: getUserTimezone(),
-    attendee_prefill: attendeePrefill
+    attendee_prefill: attendeePrefill,
+    // The calendar picks its view by width before its hook has mounted
+    // (TymeslotWeb.Dashboard.Calendar.Viewport).
+    viewport: isPhone() ? "phone" : "wide"
   },
   hooks: CoreHooks
 })
@@ -135,6 +161,17 @@ window.addEventListener("phx:focus", (e) => {
   if (el) el.focus();
 });
 
+// Bring the first error inside a container into view after a rejected
+// submit (`push_event(socket, "scroll-to-error", %{id: ...})`): a field error
+// or an alert box below the fold of a scrolling dialog body is otherwise
+// never seen on a phone. Scrolls only; focusing the field would open the
+// on-screen keyboard and shrink the view again.
+window.addEventListener("phx:scroll-to-error", (e) => {
+  const container = document.getElementById(e.detail.id);
+  const target = container && container.querySelector('[role="alert"], [aria-invalid="true"]');
+  if (target) target.scrollIntoView({ block: "center", inline: "nearest" });
+});
+
 // Inline "Saved" pulse for the admin settings autosave inputs. The flash
 // toast still fires top-right, but when the trigger is blur (the user has
 // already moved their focus away from the input), an adjacent visual
@@ -150,17 +187,6 @@ window.addEventListener("phx:ts:setting-saved", (e) => {
   el.__tymeslot_savedPulseTimer = setTimeout(() => {
     el.classList.remove(...pulseClasses);
   }, 1200);
-});
-
-window.addEventListener("phx:copy-to-clipboard", (e) => {
-  const text = e.detail.text;
-  if (navigator.clipboard) {
-    navigator.clipboard.writeText(text).then(() => {
-      console.log('Copied to clipboard');
-    }).catch(err => {
-      console.error('Failed to copy:', err);
-    });
-  }
 });
 
 window.addEventListener("tymeslot:clip-copy", (e) => {

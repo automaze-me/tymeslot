@@ -8,7 +8,7 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Wrapper do
   use Phoenix.Component
 
   alias Tymeslot.Themes.Catalog
-  alias TymeslotWeb.Themes.Shared.Components.ThemeShell
+  alias TymeslotWeb.Themes.Shared.Components.{LegalLinks, ThemeShell}
   alias TymeslotWeb.Themes.Shared.ThemeStyle
 
   import TymeslotWeb.Components.BackgroundMotionToggle,
@@ -20,12 +20,23 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Wrapper do
   attr :theme_tokens, :any, default: nil
   attr :locale, :string, default: nil
   attr :current_state, :atom, default: nil
+  attr :offered_locales, :list, default: nil, doc: "the locale codes the organiser offers"
   attr :language_dropdown_open, :boolean, default: nil
   attr :organizer_user_id, :integer, default: nil
   attr :should_show_branding, :boolean, default: false
   attr :show_language_switcher, :boolean, default: nil
   attr :owner_preview, :boolean, default: false
+  attr :refused_calendars, :list, default: []
   attr :demo_mode, :boolean, doc: "handed to the theme extensions only when given"
+
+  attr :legal_links, :map,
+    required: true,
+    doc: "the organiser's legal links (`Profiles.public_legal_links/1`), or nil for none"
+
+  attr :show_extensions, :boolean,
+    default: true,
+    doc: "false on pages that are not booking-page impressions (the payment return pages)"
+
   slot :inner_block, required: true
 
   @doc """
@@ -77,27 +88,40 @@ defmodule TymeslotWeb.Themes.Rhythm.Scheduling.Wrapper do
             <div class="video-background-container"></div>
         <% end %>
       </:background>
-      <div class="booker-page video-background-theme theme-grid">
+      <div
+        class="booker-page video-background-theme theme-grid"
+        data-background={background_kind(@background)}
+      >
         <div class="content-area">
           <ThemeShell.chrome
+            locales={@language_locales}
             language_class="language-switcher-container"
             locale={@locale}
             language_dropdown_open={@language_dropdown_open}
             show_language_switcher={@show_language_switcher}
             owner_preview={@owner_preview}
+            refused_calendars={@refused_calendars}
           />
           {render_slot(@inner_block)}
         </div>
         <ThemeShell.extensions
+          :if={@show_extensions}
           theme_id={@theme_id}
           organizer_user_id={@organizer_user_id}
           should_show_branding={@should_show_branding}
+          owner_preview={@owner_preview}
           {Map.take(assigns, [:demo_mode])}
         />
+        <LegalLinks.footer links={@legal_links} />
       </div>
     </ThemeShell.theme_shell>
     """
   end
+
+  # Names the background kind for the stylesheet, which puts a dark floor
+  # under the box on a background it cannot vouch for (base.css).
+  defp background_kind(%{kind: kind}), do: kind
+  defp background_kind(_theme_default), do: nil
 
   defp theme_id do
     {:ok, id} = Catalog.key_to_id(:rhythm)

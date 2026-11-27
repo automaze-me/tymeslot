@@ -15,6 +15,7 @@ defmodule Tymeslot.Meetings.ExternalCalendarChangesTest do
   alias Tymeslot.Clock
   alias Tymeslot.Meetings.ExternalCalendarChanges
   alias Tymeslot.Meetings.MeetingQueries
+  alias Tymeslot.Meetings.MeetingTransitionQueries
   alias Tymeslot.TestMocks
 
   @armed_key :cancel_after_sync_status_update
@@ -59,10 +60,10 @@ defmodule Tymeslot.Meetings.ExternalCalendarChangesTest do
     refute Process.get(@armed_key)
 
     assert {:ok, reloaded} = MeetingQueries.get_meeting(meeting.id)
-    assert reloaded.status == "cancelled"
+    assert reloaded.status == :cancelled
     # A failed auto-cancel clears the status so the next sync retries; a lost
     # race must not, since there is nothing left to retry.
-    assert reloaded.calendar_sync_status == "externally_deleted"
+    assert reloaded.calendar_sync_status == :externally_deleted
     assert is_nil(reloaded.cancellation_reason)
   end
 
@@ -81,7 +82,7 @@ defmodule Tymeslot.Meetings.ExternalCalendarChangesTest do
         Process.delete(@armed_key)
 
         {:ok, _cancelled} =
-          MeetingQueries.transition_to_cancelled(meeting_id,
+          MeetingTransitionQueries.transition_to_cancelled(meeting_id,
             cancelled_at: DateTime.truncate(Clock.utc_now(), :second)
           )
 

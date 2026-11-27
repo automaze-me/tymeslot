@@ -39,20 +39,12 @@ defmodule TymeslotWeb.Shared.Auth.LayoutComponents do
     <%= if Config.logo_links_to_marketing?() do %>
       <a
         href={Config.site_home_path()}
-        class="hidden sm:flex fixed top-6 left-6 items-center px-6 py-3 text-base font-bold bg-linear-to-br from-turquoise-600 to-cyan-600 text-white rounded-token-2xl shadow-lg shadow-turquoise-500/20 hover:from-turquoise-700 hover:to-cyan-700 hover:-translate-y-1 hover:shadow-xl hover:shadow-turquoise-500/40 transition-glass duration-300 group z-50"
+        class="hidden sm:flex absolute top-6 left-6 items-center px-6 py-3 text-base font-bold bg-linear-to-br from-turquoise-600 to-cyan-600 text-white rounded-token-2xl shadow-lg shadow-turquoise-500/20 hover:from-turquoise-700 hover:to-cyan-700 hover:-translate-y-1 hover:shadow-xl hover:shadow-turquoise-500/40 transition-glass duration-300 group z-50"
       >
-        <svg
-          xmlns="http://www.w3.org/2000/svg"
+        <.icon
+          name="hero-arrow-left-mini"
           class="h-5 w-5 mr-2 transform group-hover:-translate-x-1 transition-transform duration-200"
-          viewBox="0 0 20 20"
-          fill="currentColor"
-        >
-          <path
-            fill-rule="evenodd"
-            d="M9.707 16.707a1 1 0 01-1.414 0l-6-6a1 1 0 010-1.414l6-6a1 1 0 011.414 1.414L5.414 9H17a1 1 0 110 2H5.414l4.293 4.293a1 1 0 010 1.414z"
-            clip-rule="evenodd"
-          />
-        </svg>
+        />
         {dgettext("auth", "Back to Website")}
       </a>
     <% end %>
@@ -70,7 +62,7 @@ defmodule TymeslotWeb.Shared.Auth.LayoutComponents do
       |> assign_new(:video, fn -> true end)
 
     ~H"""
-    <main class="min-h-screen relative overflow-hidden flex items-center justify-center p-4 sm:p-6">
+    <main class="min-h-screen relative overflow-hidden flex items-center justify-center p-4 pb-20 sm:p-6 sm:pt-24">
       <%!-- Video Background --%>
       <div :if={!@video} class="video-background-container fallback">
         <div class="absolute inset-0 bg-linear-to-br from-turquoise-600 to-blue-600 opacity-20"></div>
@@ -126,7 +118,7 @@ defmodule TymeslotWeb.Shared.Auth.LayoutComponents do
                   <div class="w-full border-t border-tymeslot-100"></div>
                 </div>
                 <div class="relative flex justify-center text-token-2xs font-black uppercase tracking-[0.2em]">
-                  <span class="bg-white px-4 text-tymeslot-400">
+                  <span class="bg-white px-4 text-tymeslot-500">
                     {dgettext("auth", "Or continue with")}
                   </span>
                 </div>
@@ -141,6 +133,16 @@ defmodule TymeslotWeb.Shared.Auth.LayoutComponents do
             </div>
           <% end %>
         </div>
+
+        <%!-- Phones have no room for the button above, so offer a quiet text link. --%>
+        <a
+          :if={Config.logo_links_to_marketing?()}
+          href={Config.site_home_path()}
+          class="sm:hidden mx-auto mt-4 flex w-fit items-center gap-1 rounded-token-full bg-white/80 px-3 py-1.5 text-sm font-semibold text-tymeslot-700 hover:bg-white transition-colors"
+        >
+          <.icon name="hero-arrow-left-mini" class="h-4 w-4" />
+          {dgettext("auth", "Back to Website")}
+        </a>
       </div>
     </main>
     """
@@ -152,7 +154,7 @@ defmodule TymeslotWeb.Shared.Auth.LayoutComponents do
       assigns
       |> assign_new(:"phx-click", fn -> nil end)
       |> assign_new(:href, fn -> nil end)
-      |> assign_new(:"phx-value-state", fn -> nil end)
+      |> assign_new(:"phx-value-to", fn -> nil end)
 
     ~H"""
     <div class="text-center">
@@ -161,7 +163,7 @@ defmodule TymeslotWeb.Shared.Auth.LayoutComponents do
         <button
           type="button"
           phx-click={assigns[:"phx-click"]}
-          phx-value-state={assigns[:"phx-value-state"]}
+          phx-value-to={assigns[:"phx-value-to"]}
           class="font-bold text-turquoise-600 hover:text-turquoise-700 transition-colors ml-2 bg-turquoise-50 hover:bg-turquoise-100 px-4 py-2 rounded-xl text-sm inline-block border-none cursor-pointer"
         >
           {@link_text}

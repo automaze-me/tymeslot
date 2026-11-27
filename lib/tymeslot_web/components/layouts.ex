@@ -18,11 +18,14 @@ defmodule TymeslotWeb.Layouts do
   alias Tymeslot.Profiles
   alias Tymeslot.Profiles.ProfileSchema
   alias Tymeslot.Themes.Catalog
+  alias TymeslotWeb.Analytics.Providers, as: AnalyticsProviders
   alias TymeslotWeb.AuthLive
   alias TymeslotWeb.Endpoint
   alias TymeslotWeb.MeetingRequestLive
   alias TymeslotWeb.Themes.Core.Dispatcher
   alias TymeslotWeb.Themes.Core.Registry
+  alias TymeslotWeb.Themes.Core.ThemeInfo
+  alias TymeslotWeb.Themes.Shared.FontPreload
 
   embed_templates "layouts/*"
 
@@ -137,6 +140,26 @@ defmodule TymeslotWeb.Layouts do
     """
   end
 
+  # The page's web fonts, preloaded from the head so the download starts with
+  # the stylesheet's: the font the customisation chose (`Tokens.media[:font]`),
+  # else the one the theme's stylesheet sets its text in.
+  @spec render_font_preloads(map()) :: Phoenix.LiveView.Rendered.t()
+  defp render_font_preloads(assigns) do
+    {theme_id, _key} = resolve_theme(assigns[:theme_id])
+
+    assigns = %{
+      font: chosen_font(assigns[:theme_tokens]) || ThemeInfo.get_font(theme_id),
+      locale: assigns[:locale]
+    }
+
+    ~H"""
+    <FontPreload.links font={@font} locale={@locale} />
+    """
+  end
+
+  defp chosen_font(%{media: %{font: font}}) when is_binary(font), do: font
+  defp chosen_font(_tokens), do: nil
+
   @doc """
   Renders a full-screen noscript warning for browsers with JavaScript disabled.
   """
@@ -147,19 +170,10 @@ defmodule TymeslotWeb.Layouts do
     ~H"""
     <noscript>
       <div style="position: fixed; top: 0; left: 0; width: 100%; z-index: 999999; background: #be123c; color: white; padding: 12px 24px; text-align: center; font-family: system-ui, -apple-system, sans-serif; box-shadow: 0 4px 12px rgba(0,0,0,0.3); display: flex; align-items: center; justify-content: center; gap: 16px; border-bottom: 1px solid rgba(255,255,255,0.1);">
-        <svg
+        <.icon
+          name="hero-exclamation-triangle"
           style="width: 20px; height: 20px; flex-shrink: 0; color: #fecdd3;"
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke="currentColor"
-        >
-          <path
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            stroke-width="2"
-            d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-          />
-        </svg>
+        />
         <span style="font-weight: 500; font-size: 14px; line-height: 1.4;">
           <strong style="text-transform: uppercase; font-size: 12px; letter-spacing: 0.05em; margin-right: 8px; color: #fecdd3;">
             {dgettext("common", "JavaScript Disabled")}
@@ -318,8 +332,7 @@ defmodule TymeslotWeb.Layouts do
   end
 
   def analytics_scripts(assigns) do
-    providers = Application.get_env(:tymeslot, :analytics_providers, nil)
-    assigns = assign(assigns, :providers, filter_valid_providers(providers))
+    assigns = assign(assigns, :providers, AnalyticsProviders.all())
 
     ~H"""
     <%= for provider <- @providers do %>
@@ -337,15 +350,7 @@ defmodule TymeslotWeb.Layouts do
   """
   @spec analytics_preconnect(map()) :: Phoenix.LiveView.Rendered.t()
   def analytics_preconnect(assigns) do
-    origins =
-      :tymeslot
-      |> Application.get_env(:analytics_providers, nil)
-      |> filter_valid_providers()
-      |> Enum.map(fn %{script_url: url} -> analytics_origin(url) end)
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
-
-    assigns = assign(assigns, :origins, origins)
+    assigns = assign(assigns, :origins, AnalyticsProviders.origins())
 
     ~H"""
     <%= for origin <- @origins do %>
@@ -353,27 +358,6 @@ defmodule TymeslotWeb.Layouts do
     <% end %>
     """
   end
-
-  # Origin (scheme://host[:port]) of an analytics script URL, or nil for a
-  # same-origin (relative) URL, which needs no preconnect.
-  defp analytics_origin(url) when is_binary(url) do
-    case URI.parse(url) do
-      %URI{scheme: scheme, host: host, port: port}
-      when scheme in ["http", "https"] and is_binary(host) and host != "" ->
-        default_port = if scheme == "https", do: 443, else: 80
-
-        if port && port != default_port do
-          "#{scheme}://#{host}:#{port}"
-        else
-          "#{scheme}://#{host}"
-        end
-
-      _uri ->
-        nil
-    end
-  end
-
-  defp analytics_origin(_url), do: nil
 
   defp render_provider_script(%{provider: :umami, script_url: url, website_id: id}, assigns)
        when is_binary(url) and is_binary(id) do
@@ -433,22 +417,4 @@ defmodule TymeslotWeb.Layouts do
   end
 
   defp render_provider_script(_other, assigns), do: ~H""
-
-  defp filter_valid_providers(nil), do: []
-  defp filter_valid_providers([]), do: []
-
-  defp filter_valid_providers(providers) when is_list(providers) do
-    Enum.filter(providers, fn provider ->
-      case provider do
-        %{provider: :umami, script_url: url, website_id: id}
-        when is_binary(url) and is_binary(id) and url != "" and id != "" ->
-          String.starts_with?(url, ["https://", "http://", "/"])
-
-        _other ->
-          false
-      end
-    end)
-  end
-
-  defp filter_valid_providers(_arg), do: []
 end

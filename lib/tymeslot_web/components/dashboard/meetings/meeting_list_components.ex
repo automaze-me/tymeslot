@@ -9,6 +9,7 @@ defmodule TymeslotWeb.Components.Dashboard.Meetings.MeetingListComponents do
   alias TymeslotWeb.Components.CoreComponents.Containers
   alias TymeslotWeb.Components.CoreComponents.Feedback
   alias TymeslotWeb.Components.CoreComponents.Navigation
+  alias TymeslotWeb.Components.CoreComponents.Select
   alias TymeslotWeb.Components.Dashboard.Meetings.MeetingCard
 
   # Filter Tabs
@@ -57,6 +58,49 @@ defmodule TymeslotWeb.Components.Dashboard.Meetings.MeetingListComponents do
   end
 
   @doc """
+  Narrows the list to the bookings made through one booking page, or through
+  the host's own page. Shown only to a host with booking pages.
+  """
+  attr :pages, :list, required: true
+  attr :selected, :any, required: true, doc: "nil (every page), `:main` or a page id"
+  attr :target, :any, required: true
+
+  @spec page_filter(map()) :: Phoenix.LiveView.Rendered.t()
+  def page_filter(assigns) do
+    ~H"""
+    <.form
+      for={%{}}
+      as={:page_filter}
+      id="meetings-page-filter"
+      phx-change="filter_booking_page"
+      phx-target={@target}
+      class="lg:w-64"
+      novalidate
+    >
+      <Select.select
+        id="meetings-page-filter-select"
+        name="page"
+        label={dgettext("dashboard_bookings", "Booked through")}
+        value={page_filter_value(@selected)}
+        options={page_filter_options(@pages)}
+      />
+    </.form>
+    """
+  end
+
+  defp page_filter_options(pages) do
+    [
+      {dgettext("dashboard_bookings", "All pages"), "all"},
+      {dgettext("dashboard_bookings", "Main page"), "main"}
+      | Enum.map(pages, &{&1.name, Integer.to_string(&1.id)})
+    ]
+  end
+
+  defp page_filter_value(nil), do: "all"
+  defp page_filter_value(:main), do: "main"
+  defp page_filter_value(id) when is_integer(id), do: Integer.to_string(id)
+
+  @doc """
   The notice above a list narrowed to one booking (`?meeting=<id>`, where a
   host's links to a booking land), with the way back to the whole list. When
   the link names no booking of theirs (someone else's, a deleted one, a
@@ -89,7 +133,11 @@ defmodule TymeslotWeb.Components.Dashboard.Meetings.MeetingListComponents do
   attr :time_format, :string, required: true
   attr :cancelling_meeting, :any, required: false
   attr :sending_reschedule, :any, required: false
-  attr :answering_request, :any, default: nil
+
+  attr :answering_request, :any,
+    default: MapSet.new(),
+    doc: "the ids of the requests whose answer is in flight"
+
   attr :move_offers, :map, default: %{}
   attr :target, :any, required: true
   attr :meetings_stream, :any, required: true

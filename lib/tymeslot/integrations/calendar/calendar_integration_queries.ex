@@ -9,7 +9,6 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationQueries do
   alias Tymeslot.Auth.UserSchema
   alias Tymeslot.Clock
   alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
-  alias Tymeslot.Profiles.ProfileSchema
   alias Tymeslot.Repo
 
   @doc """
@@ -38,6 +37,24 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationQueries do
     |> where([c], c.user_id == ^user_id and c.is_active == true)
     |> where([c], c.provider not in ^excluded_providers)
     |> Repo.exists?()
+  end
+
+  @doc "Whether the user has any calendar integration at all, active or not."
+  @spec exists_for_user?(integer()) :: boolean()
+  def exists_for_user?(user_id) do
+    CalendarIntegrationSchema
+    |> where([c], c.user_id == ^user_id)
+    |> Repo.exists?()
+  end
+
+  @doc "Names of the user's active integrations flagged `needs_reauth`, by name."
+  @spec active_needing_reauth_names(integer()) :: [String.t()]
+  def active_needing_reauth_names(user_id) do
+    CalendarIntegrationSchema
+    |> where([c], c.user_id == ^user_id and c.is_active == true and c.needs_reauth == true)
+    |> order_by([c], asc: c.name)
+    |> select([c], c.name)
+    |> Repo.all()
   end
 
   @doc "Of `user_ids`, those with at least one active calendar integration."
@@ -79,6 +96,9 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationQueries do
   order: at most `limit` of them with an id above `after_id` (`0` for the
   first page). Credentials are left encrypted, as for `list_all_active/0`.
 
+  An account waiting to be deleted is left out until restored, so nothing
+  flags its calendars or emails its owner meanwhile.
+
   Each page is its own short query, so a caller can act on one page (enqueue
   jobs, say) before reading the next without holding a transaction open
   across the whole walk.
@@ -86,7 +106,9 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationQueries do
   @spec list_active_page(non_neg_integer(), pos_integer()) :: [CalendarIntegrationSchema.t()]
   def list_active_page(after_id, limit) do
     CalendarIntegrationSchema
+    |> join(:inner, [c], u in UserSchema, on: u.id == c.user_id)
     |> where([c], c.is_active == true and c.needs_reauth == false and c.id > ^after_id)
+    |> where([_c, u], is_nil(u.deletion_scheduled_at))
     |> order_by([c], asc: c.id)
     |> limit(^limit)
     |> Repo.all()
@@ -133,9 +155,9 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationQueries do
       virtual fields) is included so callers can flag `needs_reauth` without
       needing to re-query.
 
-  Callers that previously only handled `{:ok, _}` and `{:error, :not_found}`
-  must add a `{:error, :requires_reencryption, integration}` clause and route
-  to `Calendar.Management.handle_reauth_required/1` (for background workers) or
+  Callers must handle the `{:error, :requires_reencryption, integration}`
+  clause as well as `{:ok, _}` and `{:error, :not_found}`, and route it to
+  `Calendar.Management.handle_reauth_required/1` (for background workers) or
   surface a reconnect prompt (for the web layer).
   """
   @spec get(integer()) ::
@@ -143,16 +165,9 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationQueries do
           | {:error, :not_found}
           | {:error, :requires_reencryption, CalendarIntegrationSchema.t()}
   def get(id) do
-    case Repo.get(CalendarIntegrationSchema, id) do
-      nil ->
-        {:error, :not_found}
-
-      integration ->
-        case CalendarIntegrationSchema.decryption_status(integration) do
-          :ok -> {:ok, CalendarIntegrationSchema.decrypt_credentials(integration)}
-          :requires_reencryption -> {:error, :requires_reencryption, integration}
-        end
-    end
+    CalendarIntegrationSchema
+    |> Repo.get(id)
+    |> fetch_decrypted()
   end
 
   @doc """
@@ -163,11 +178,7 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationQueries do
 
     * `{:ok, integration}` — found and credentials readable
     * `{:error, :not_found}` — no row with that ID for this user
-    * `{:error, :requires_reencryption, integration}` — found but one or more
-      encrypted credentials cannot be decrypted with the current keyring (e.g.
-      after SECRET_KEY_BASE rotation). The raw integration (without decrypted
-      virtual fields) is included so callers can flag `needs_reauth` without
-      needing to re-query.
+    * `{:error, :requires_reencryption, integration}` — as for `get/1`
 
   Callers that only need a two-outcome shape should use
   `Calendar.Management.fetch_integration_for_user/2`, which silently flags the
@@ -179,21 +190,10 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationQueries do
           | {:error, :not_found}
           | {:error, :requires_reencryption, CalendarIntegrationSchema.t()}
   def get_for_user(id, user_id) do
-    result =
-      CalendarIntegrationSchema
-      |> where([c], c.id == ^id and c.user_id == ^user_id)
-      |> Repo.one()
-
-    case result do
-      nil ->
-        {:error, :not_found}
-
-      integration ->
-        case CalendarIntegrationSchema.decryption_status(integration) do
-          :ok -> {:ok, CalendarIntegrationSchema.decrypt_credentials(integration)}
-          :requires_reencryption -> {:error, :requires_reencryption, integration}
-        end
-    end
+    CalendarIntegrationSchema
+    |> where([c], c.id == ^id and c.user_id == ^user_id)
+    |> Repo.one()
+    |> fetch_decrypted()
   end
 
   @doc """
@@ -207,16 +207,11 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationQueries do
   @spec get_by_user_and_provider(integer(), String.t()) ::
           {:ok, CalendarIntegrationSchema.t()} | {:error, :not_found}
   def get_by_user_and_provider(user_id, provider) do
-    result =
-      CalendarIntegrationSchema
-      |> where([c], c.user_id == ^user_id and c.provider == ^provider)
-      |> limit(1)
-      |> Repo.one()
-
-    case result do
-      nil -> {:error, :not_found}
-      integration -> {:ok, decrypt_if_readable(integration)}
-    end
+    CalendarIntegrationSchema
+    |> where([c], c.user_id == ^user_id and c.provider == ^provider)
+    |> limit(1)
+    |> Repo.one()
+    |> fetch_readable()
   end
 
   @doc """
@@ -226,22 +221,17 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationQueries do
           {:ok, CalendarIntegrationSchema.t()} | {:error, :not_found}
   def get_by_account_for_user(user_id, provider, provider_account_id)
       when is_integer(user_id) and is_binary(provider) and is_binary(provider_account_id) do
-    result =
-      CalendarIntegrationSchema
-      |> where(
-        [c],
-        c.user_id == ^user_id and
-          c.provider == ^provider and
-          c.provider_account_id == ^provider_account_id and
-          c.is_active == true
-      )
-      |> limit(1)
-      |> Repo.one()
-
-    case result do
-      nil -> {:error, :not_found}
-      integration -> {:ok, decrypt_if_readable(integration)}
-    end
+    CalendarIntegrationSchema
+    |> where(
+      [c],
+      c.user_id == ^user_id and
+        c.provider == ^provider and
+        c.provider_account_id == ^provider_account_id and
+        c.is_active == true
+    )
+    |> limit(1)
+    |> Repo.one()
+    |> fetch_readable()
   end
 
   @doc """
@@ -267,22 +257,17 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationQueries do
           {:ok, CalendarIntegrationSchema.t()} | {:error, :not_found}
   def get_any_by_account_for_user(user_id, provider, provider_account_id)
       when is_integer(user_id) and is_binary(provider) and is_binary(provider_account_id) do
-    result =
-      CalendarIntegrationSchema
-      |> where(
-        [c],
-        c.user_id == ^user_id and
-          c.provider == ^provider and
-          c.provider_account_id == ^provider_account_id
-      )
-      |> order_by([c], desc: c.is_active)
-      |> limit(1)
-      |> Repo.one()
-
-    case result do
-      nil -> {:error, :not_found}
-      integration -> {:ok, decrypt_if_readable(integration)}
-    end
+    CalendarIntegrationSchema
+    |> where(
+      [c],
+      c.user_id == ^user_id and
+        c.provider == ^provider and
+        c.provider_account_id == ^provider_account_id
+    )
+    |> order_by([c], desc: c.is_active)
+    |> limit(1)
+    |> Repo.one()
+    |> fetch_readable()
   end
 
   @doc """
@@ -422,6 +407,30 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationQueries do
   end
 
   @doc """
+  Which of `user_ids` have an active calendar integration awaiting
+  reconnection, or one flagged for it at or after `since` even if since
+  reconnected or deactivated.
+
+  An inactive integration is never read, so one still awaiting reconnection
+  explains no refusal; deactivating keeps the flag, and counting it would
+  hide its organiser for as long as it stays paused. A flag raised at or
+  after `since` explains the refusals made while it was still read, and
+  stops counting once `since` passes it.
+  """
+  @spec user_ids_flagged_for_reauth([pos_integer()], DateTime.t()) :: MapSet.t(pos_integer())
+  def user_ids_flagged_for_reauth([], _since), do: MapSet.new()
+
+  def user_ids_flagged_for_reauth(user_ids, %DateTime{} = since) do
+    CalendarIntegrationSchema
+    |> where([c], c.user_id in ^user_ids)
+    |> where([c], (c.needs_reauth and c.is_active) or c.reauth_flagged_at >= ^since)
+    |> distinct(true)
+    |> select([c], c.user_id)
+    |> Repo.all()
+    |> MapSet.new()
+  end
+
+  @doc """
   Counts the integrations newly flagged `needs_reauth` within `[from, to)`,
   per provider, whether or not the flag has since been cleared.
   """
@@ -444,105 +453,25 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationQueries do
   @spec reload(CalendarIntegrationSchema.t()) :: CalendarIntegrationSchema.t() | nil
   def reload(%CalendarIntegrationSchema{id: id}), do: Repo.get(CalendarIntegrationSchema, id)
 
-  @doc """
-  Sets the integration inactive, never the other way round: the write forces
-  `is_active` to false whatever the struct says, so a stale struct cannot turn
-  a pause into a no-op or a reactivation.
-  """
-  @spec deactivate(CalendarIntegrationSchema.t()) ::
-          {:ok, CalendarIntegrationSchema.t()} | {:error, Changeset.t()}
-  def deactivate(%CalendarIntegrationSchema{} = integration) do
-    integration
-    |> Changeset.change()
-    |> Changeset.force_change(:is_active, false)
-    |> Repo.update()
-  end
+  # The three-outcome lookup shape of `get/1` and `get_for_user/2`.
+  defp fetch_decrypted(nil), do: {:error, :not_found}
 
-  @doc """
-  Toggles the active status of an integration.
-
-  When reactivating, checks that no other active integration exists for the same
-  `(user_id, provider, provider_account_id)` to prevent a unique-constraint violation.
-  """
-  @spec toggle_active(CalendarIntegrationSchema.t()) ::
-          {:ok, CalendarIntegrationSchema.t()} | {:error, Ecto.Changeset.t() | :duplicate_account}
-  def toggle_active(%CalendarIntegrationSchema{} = integration) do
-    if integration.is_active do
-      integration
-      |> CalendarIntegrationSchema.activation_changeset(false)
-      |> Repo.update()
-    else
-      case check_reactivation_conflict(integration) do
-        :ok ->
-          integration
-          |> CalendarIntegrationSchema.activation_changeset(true)
-          |> Repo.update()
-
-        {:error, :duplicate_account} = err ->
-          err
-      end
+  defp fetch_decrypted(integration) do
+    case CalendarIntegrationSchema.decryption_status(integration) do
+      :ok -> {:ok, CalendarIntegrationSchema.decrypt_credentials(integration)}
+      :requires_reencryption -> {:error, :requires_reencryption, integration}
     end
   end
 
-  # Every uniqueness index here is predicated on `is_active = true`, so
-  # reactivating a row moves it *into* the index. A row whose account id is
-  # NULL falls under the legacy-row index on `(user_id, provider)`, and one
-  # whose account id is the empty string falls under the account index, because
-  # `''` is not NULL. Waving both through returned `:ok` for exactly the rows
-  # that contend, with no concurrency involved at all.
-  @spec check_reactivation_conflict(CalendarIntegrationSchema.t()) ::
-          :ok | {:error, :duplicate_account}
-  def check_reactivation_conflict(%{provider_account_id: nil} = integration) do
-    if active_null_account_exists?(integration.user_id, integration.provider) do
-      {:error, :duplicate_account}
-    else
-      :ok
-    end
-  end
-
-  def check_reactivation_conflict(integration) do
-    if active_account_exists?(
-         integration.user_id,
-         integration.provider,
-         integration.provider_account_id
-       ) do
-      {:error, :duplicate_account}
-    else
-      :ok
-    end
-  end
+  # The two-outcome lookup shape: an unreadable row is returned as stored.
+  defp fetch_readable(nil), do: {:error, :not_found}
+  defp fetch_readable(integration), do: {:ok, decrypt_if_readable(integration)}
 
   defp decrypt_if_readable(integration) do
     case CalendarIntegrationSchema.decryption_status(integration) do
       :ok -> CalendarIntegrationSchema.decrypt_credentials(integration)
       :requires_reencryption -> integration
     end
-  end
-
-  # Existence-only checks: the reactivation conflict check never needs the
-  # conflicting row's credentials, and decrypting them (as the equivalent
-  # `get_*` lookups do) can raise on a row whose ciphertext no longer decrypts
-  # under the current keyring — turning a refusal into a crash.
-  defp active_null_account_exists?(user_id, provider) do
-    CalendarIntegrationSchema
-    |> where(
-      [c],
-      c.user_id == ^user_id and c.provider == ^provider and
-        is_nil(c.provider_account_id) and c.is_active == true
-    )
-    |> Repo.exists?()
-  end
-
-  defp active_account_exists?(user_id, provider, provider_account_id) do
-    CalendarIntegrationSchema
-    |> where(
-      [c],
-      c.user_id == ^user_id and
-        c.provider == ^provider and
-        c.provider_account_id == ^provider_account_id and
-        c.is_active == true
-    )
-    |> Repo.exists?()
   end
 
   @doc """
@@ -561,54 +490,6 @@ defmodule Tymeslot.Integrations.Calendar.CalendarIntegrationQueries do
   end
 
   def owned_by?(_id, _user_id), do: false
-
-  @doc """
-  Whether the caller runs inside a transaction, so a write can leave what
-  must wait for the commit (dropping a cache) to the caller that commits.
-  """
-  @spec in_transaction?() :: boolean()
-  def in_transaction?, do: Repo.in_transaction?()
-
-  @doc """
-  Holds the user's row `FOR KEY SHARE` for the rest of the transaction, so the
-  account cannot be deleted under it: an account deletion locks that row
-  `FOR UPDATE` before its cascade reaches the user's calendars and meeting
-  types, and waits here, or this waits for it. `false` when the user is gone.
-
-  Must be called from inside a `Repo.transaction/1`.
-  """
-  @spec lock_owner(integer()) :: boolean()
-  def lock_owner(user_id) do
-    Repo.exists?(from(u in UserSchema, where: u.id == ^user_id, lock: "FOR KEY SHARE"))
-  end
-
-  @doc """
-  Locks the user's profile row, then every calendar integration row of theirs,
-  for the rest of the transaction. Every change that can move the user's
-  primary calendar takes it first (create, toggle, pause, delete, reconnect),
-  so those changes run one at a time per user and always lock in the same
-  order. A user without a profile has no primary to move, so locking nothing
-  there is harmless.
-
-  Must be called from inside a `Repo.transaction/1`.
-  """
-  @spec lock_user_profile_and_integrations(integer()) :: :ok
-  def lock_user_profile_and_integrations(user_id) do
-    _locked_profile =
-      Repo.one(from(p in ProfileSchema, where: p.user_id == ^user_id, lock: "FOR UPDATE"))
-
-    _locked_integration_ids =
-      Repo.all(
-        from(ci in CalendarIntegrationSchema,
-          where: ci.user_id == ^user_id,
-          order_by: ci.id,
-          select: ci.id,
-          lock: "FOR UPDATE"
-        )
-      )
-
-    :ok
-  end
 
   @doc """
   Checks whether the user already has a default booking calendar set.

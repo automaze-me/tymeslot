@@ -10,11 +10,12 @@ defmodule Tymeslot.Workers.DataRetentionWorkerTest do
 
   alias Tymeslot.Analytics.EventSchema
   alias Tymeslot.Analytics.SaltSchema
-  alias Tymeslot.Auth.UserSchema
+  alias Tymeslot.Availability.AvailabilityOverrideSchema
   alias Tymeslot.Integrations.Shared.OAuth.PendingFlow
   alias Tymeslot.Integrations.Shared.OAuth.PendingFlowSchema
+  alias Tymeslot.Meetings.MeetingSchema
+  alias Tymeslot.MeetingTypes.OfferedTimeSchema
   alias Tymeslot.Payments.Webhooks.StripeEventSchema
-  alias Tymeslot.Profiles.ProfileSchema
   alias Tymeslot.Repo
   alias Tymeslot.Slack.SlackDeliverySchema
   alias Tymeslot.Slack.SlackIntegrationSchema
@@ -24,6 +25,28 @@ defmodule Tymeslot.Workers.DataRetentionWorkerTest do
   alias Tymeslot.Workers.DataRetentionWorker
 
   import Tymeslot.Test.ClockHelpers
+
+  describe "perform/1 - never-verified bookings" do
+    test "the retention run prunes unverified bookings" do
+      user = insert(:user)
+      deadline = DateTime.add(DateTime.utc_now(:second), -25, :hour)
+
+      lapsed =
+        insert(:awaiting_verification_meeting,
+          organizer_user_id: user.id,
+          status: :expired,
+          verification_deadline_at: deadline
+        )
+
+      kept =
+        insert(:meeting, organizer_user_id: user.id, status: :expired)
+
+      assert :ok = perform_job(DataRetentionWorker, %{"retention_days" => 60})
+
+      refute Repo.get(MeetingSchema, lapsed.id)
+      assert Repo.get(MeetingSchema, kept.id)
+    end
+  end
 
   describe "perform/1 - outgoing webhook delivery cleanup" do
     test "removes delivery records older than the retention period" do
@@ -385,7 +408,7 @@ defmodule Tymeslot.Workers.DataRetentionWorkerTest do
     defp telegram_stub(user, attrs \\ []) do
       defaults = [
         user: user,
-        bot_mode: "shared",
+        bot_mode: :shared,
         chat_id: nil,
         link_token: "tok-#{System.unique_integer([:positive])}"
       ]
@@ -439,111 +462,48 @@ defmodule Tymeslot.Workers.DataRetentionWorkerTest do
     end
   end
 
-  describe "perform/1 - unverified account cleanup" do
-    defp days_ago(days), do: DateTime.add(DateTime.utc_now(:second), -days, :day)
+  describe "perform/1 - past extra available times" do
+    test "deletes extra times before yesterday, keeps yesterday's and later ones" do
+      today = ~D[2031-03-10]
+      freeze_clock(DateTime.new!(today, ~T[04:00:00], "Etc/UTC"))
+      schedule = insert(:availability_schedule)
 
-    test "deletes accounts still unverified 30 days after sign-up, keeps verified and newer ones" do
-      stale = insert(:unverified_user, inserted_at: days_ago(31), signup_ip: "203.0.113.9")
-      fresh = insert(:unverified_user, inserted_at: days_ago(10))
-      verified = insert(:user, inserted_at: days_ago(400))
-
-      assert :ok = perform_job(DataRetentionWorker, %{})
-
-      refute Repo.get(UserSchema, stale.id)
-      assert Repo.get(UserSchema, fresh.id)
-      assert Repo.get(UserSchema, verified.id)
-    end
-
-    test "spares an old account its owner was sent a fresh link for within the window" do
-      user =
-        insert(:unverified_user,
-          inserted_at: days_ago(60),
-          verification_sent_at: days_ago(2)
+      for date <- [~D[2031-02-01], ~D[2031-03-08], ~D[2031-03-09], today, ~D[2031-04-01]] do
+        insert(:availability_override,
+          schedule: schedule,
+          date: date,
+          override_type: :extra_hours,
+          start_time: ~T[09:00:00],
+          end_time: ~T[10:00:00]
         )
-
-      assert :ok = perform_job(DataRetentionWorker, %{})
-
-      assert Repo.get(UserSchema, user.id)
-    end
-
-    test "spares a social account left unverified when sign-in started requiring a verified email" do
-      legacy =
-        insert(:unverified_user,
-          provider: "oauth",
-          provider_uid: "sub-legacy",
-          password_hash: nil,
-          inserted_at: days_ago(400)
-        )
-
-      github =
-        insert(:unverified_user,
-          provider: "github",
-          github_user_id: "7001",
-          password_hash: nil,
-          inserted_at: days_ago(400)
-        )
-
-      assert :ok = perform_job(DataRetentionWorker, %{})
-
-      assert Repo.get(UserSchema, legacy.id)
-      assert Repo.get(UserSchema, github.id)
-    end
-
-    test "spares an admin, however long unverified" do
-      admin = insert(:unverified_user, is_admin: true, inserted_at: days_ago(400))
-
-      assert :ok = perform_job(DataRetentionWorker, %{})
-
-      assert Repo.get(UserSchema, admin.id)
-    end
-
-    test "spares an account that has had a session or finished onboarding" do
-      signed_in =
-        insert(:unverified_user, inserted_at: days_ago(400), last_active_at: days_ago(200))
-
-      onboarded =
-        insert(:unverified_user,
-          inserted_at: days_ago(400),
-          onboarding_completed_at: days_ago(399)
-        )
-
-      assert :ok = perform_job(DataRetentionWorker, %{})
-
-      assert Repo.get(UserSchema, signed_in.id)
-      assert Repo.get(UserSchema, onboarded.id)
-    end
-
-    test "deletes the account's dependent rows with it, as an erasure request would" do
-      stale = insert(:unverified_user, inserted_at: days_ago(31))
-      profile = insert(:profile, user: stale)
-
-      assert :ok = perform_job(DataRetentionWorker, %{})
-
-      refute Repo.get(UserSchema, stale.id)
-      refute Repo.get(ProfileSchema, profile.id)
-    end
-
-    test "respects the unverified_account_retention_days argument" do
-      user = insert(:unverified_user, inserted_at: days_ago(10))
-
-      assert :ok =
-               perform_job(DataRetentionWorker, %{"unverified_account_retention_days" => 40})
-
-      assert Repo.get(UserSchema, user.id)
-
-      assert :ok = perform_job(DataRetentionWorker, %{"unverified_account_retention_days" => 7})
-      refute Repo.get(UserSchema, user.id)
-    end
-
-    test "a zero or negative window deletes nothing" do
-      user = insert(:unverified_user, inserted_at: days_ago(1))
-
-      for days <- [0, -1] do
-        assert :ok =
-                 perform_job(DataRetentionWorker, %{"unverified_account_retention_days" => days})
       end
 
-      assert Repo.get(UserSchema, user.id)
+      assert :ok = perform_job(DataRetentionWorker, %{})
+
+      assert Repo.all(
+               from(o in AvailabilityOverrideSchema,
+                 where: o.schedule_id == ^schedule.id,
+                 select: o.date,
+                 order_by: o.date
+               )
+             ) == [~D[2031-03-09], today, ~D[2031-04-01]]
+    end
+  end
+
+  describe "perform/1 - offered times that have started" do
+    test "deletes them and keeps the ones still to come" do
+      freeze_clock(~U[2031-03-10 12:00:00Z])
+      meeting_type = insert(:meeting_type, max_participants: 1, fixed_dates: true)
+
+      for starts_at <- [~U[2031-03-10 11:00:00Z], ~U[2031-03-10 13:00:00Z]] do
+        Repo.insert!(%OfferedTimeSchema{meeting_type_id: meeting_type.id, starts_at: starts_at})
+      end
+
+      assert :ok = perform_job(DataRetentionWorker, %{})
+
+      assert Repo.all(from(t in OfferedTimeSchema, select: t.starts_at)) == [
+               ~U[2031-03-10 13:00:00Z]
+             ]
     end
   end
 
@@ -577,14 +537,14 @@ defmodule Tymeslot.Workers.DataRetentionWorkerTest do
         insert(:meeting,
           start_time: DateTime.add(old_end, -1, :hour),
           end_time: old_end,
-          status: "completed"
+          status: :completed
         )
 
       recent =
         insert(:meeting,
           start_time: DateTime.add(recent_end, -1, :hour),
           end_time: recent_end,
-          status: "completed"
+          status: :completed
         )
 
       assert :ok = perform_job(DataRetentionWorker, %{})
@@ -601,7 +561,7 @@ defmodule Tymeslot.Workers.DataRetentionWorkerTest do
         insert(:meeting,
           start_time: DateTime.add(ended, -1, :hour),
           end_time: ended,
-          status: "completed"
+          status: :completed
         )
 
       assert :ok = perform_job(DataRetentionWorker, %{"invitee_data_retention_days" => 30})

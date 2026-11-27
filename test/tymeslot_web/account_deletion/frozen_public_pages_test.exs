@@ -21,7 +21,6 @@ defmodule TymeslotWeb.AccountDeletion.FrozenPublicPagesTest do
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Meetings.ParticipantQueries
   alias Tymeslot.Polls
-  alias Tymeslot.Polls.PollParticipantQueries
   alias Tymeslot.Polls.PollParticipantSchema
   alias Tymeslot.Profiles.ProfileQueries
   alias Tymeslot.Repo
@@ -35,7 +34,7 @@ defmodule TymeslotWeb.AccountDeletion.FrozenPublicPagesTest do
 
   defp held_meeting(user) do
     insert(:meeting,
-      status: "awaiting_approval",
+      status: :awaiting_approval,
       organizer_user: user,
       organizer_user_id: user.id,
       attendee_name: "Alex Guest",
@@ -84,6 +83,23 @@ defmodule TymeslotWeb.AccountDeletion.FrozenPublicPagesTest do
     assert_error_sent(404, fn -> get(conn, "/meeting/#{meeting.uid}/cancel") end)
   end
 
+  test "the series links of a host pending deletion are 404, not a redirect", %{conn: conn} do
+    user = insert(:user)
+    insert(:profile, user: user, username: "frozen-series")
+    series = insert(:booking_series, organizer_user: user)
+
+    assert redirected_to(get(conn, "/series/#{series.uid}")) ==
+             "/frozen-series/series/#{series.uid}"
+
+    freeze(user)
+
+    assert_raise TymeslotWeb.NotFoundError, fn ->
+      live(build_conn(), "/frozen-series/series/#{series.uid}")
+    end
+
+    assert_error_sent(404, fn -> get(build_conn(), "/series/#{series.uid}") end)
+  end
+
   describe "the booking request link in the host's email" do
     test "shows nothing of the request once the host's account is pending deletion",
          %{conn: conn} do
@@ -113,7 +129,7 @@ defmodule TymeslotWeb.AccountDeletion.FrozenPublicPagesTest do
 
       assert html =~ "Link not recognised"
       refute html =~ "changed since"
-      assert Repo.get!(MeetingSchema, meeting.id).status == "awaiting_approval"
+      assert Repo.get!(MeetingSchema, meeting.id).status == :awaiting_approval
     end
   end
 
@@ -199,17 +215,15 @@ defmodule TymeslotWeb.AccountDeletion.FrozenPublicPagesTest do
         |> render_submit()
 
       assert html =~ "Voting has closed for this poll."
-      assert PollParticipantQueries.count_for_poll(poll.id) == 0
+      refute Repo.get_by(PollParticipantSchema, poll_id: poll.id)
     end
 
+    # Votes are cast from a participant's own link, so the page is opened
+    # through one before the freeze.
     test "takes no votes from a page opened before the freeze",
-         %{user: user, poll: poll, slot: slot, view: view} do
-      view
-      |> form("form[data-testid='poll-register-form']", %{
-        "name" => "Grace",
-        "email" => "grace@example.com"
-      })
-      |> render_submit()
+         %{conn: conn, user: user, poll: poll, slot: slot, path: path} do
+      participant = insert(:poll_participant, poll: poll, name: "Grace")
+      {:ok, view, _html} = live(conn, path <> "?p=" <> participant.token)
 
       freeze(user)
 

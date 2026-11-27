@@ -5,7 +5,7 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
 
   alias TymeslotWeb.Components.CoreComponents.Feedback
   alias TymeslotWeb.Components.CoreComponents.Icons
-  alias TymeslotWeb.Components.Icons.IconComponents
+  alias TymeslotWeb.Components.FlagHelpers
 
   # ========== NAVIGATION ==========
 
@@ -48,7 +48,10 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
 
   Each entry is a map with `:id` and `:label`, and optionally:
 
-    * `:icon`: a `hero-…` name, or a brand-mark atom for `IconComponents.icon/1`
+    * `:icon`: an icon name for `<.icon>` (`hero-…` or a custom icon such as `brand-slack`)
+    * `:flag`: a language code whose flag leads the label, for tabs that
+      stand for languages; unlike an icon it stays on narrow screens, where
+      it tells the languages apart at a glance
     * `:count`: a number shown in a small pill after the label
     * `:badge`: a short word in a neutral pill, such as "Disabled"
     * `:status` and `:status_label`: a pill tone (`:warning`, `:danger`, …)
@@ -118,11 +121,12 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
 
   slot :tab_action,
     doc: """
-    A control rendered inside the active tab, sharing its pill: a menu whose
+    A control drawn inside the active tab, sharing its pill: a menu whose
     actions belong to that tab and nowhere else. Receives the tab map, and is
-    rendered only for the active one. It cannot be nested in the tab `<button>`
-    itself, so both sit in a wrapper marked `role="presentation"`, which keeps
-    the button the tablist's only meaningful child.
+    rendered only for the active one. ARIA lets a tablist own nothing but tabs,
+    so the control is rendered after the tablist, next in the tab order, and
+    pinned over the active tab's padding with CSS anchor positioning. A browser
+    without anchor positioning shows it beside the strip instead.
     """
 
   @spec tab_bar(map()) :: Phoenix.LiveView.Rendered.t()
@@ -130,14 +134,18 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
     assigns =
       assign(assigns,
         links?: links?(assigns.tabs, assigns.id),
-        focus_id: focus_id(assigns.tabs, assigns.active_tab)
+        focus_id: focus_id(assigns.tabs, assigns.active_tab),
+        action_tab:
+          assigns.tab_action != [] && Enum.find(assigns.tabs, &(&1.id == assigns.active_tab)),
+        anchor: "--#{assigns.id}-active"
       )
 
     ~H"""
     <div class={[
       "p-1",
       shell_class(@variant),
-      @trailing != [] && "flex flex-wrap items-center gap-2",
+      (@trailing != [] || @action_tab) && "flex flex-wrap items-center gap-2",
+      @action_tab && "relative",
       @class
     ]}>
       <.dynamic_tag
@@ -149,7 +157,7 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
         class={[
           "flex gap-1 sm:gap-2 p-1",
           strip_class(@overflow),
-          @trailing != [] && "grow min-w-0"
+          (@trailing != [] || @action_tab) && "grow min-w-0"
         ]}
       >
         <div
@@ -185,16 +193,21 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
             phx-click={@event}
             phx-value-tab={tab.id}
             phx-target={@target}
-            class={tab_class(@size, @tab_action != [] && tab.id == @active_tab)}
+            style={@action_tab && tab.id == @active_tab && "anchor-name: #{@anchor}"}
+            class={tab_class(@size, @action_tab && tab.id == @active_tab)}
           >
             <.tab_content tab={tab} active={tab.id == @active_tab} />
           </button>
-
-          <div :if={@tab_action != [] && tab.id == @active_tab} class="pr-2">
-            {render_slot(@tab_action, tab)}
-          </div>
         </div>
       </.dynamic_tag>
+
+      <div
+        :if={@action_tab}
+        style={"position-anchor: #{@anchor}; top: anchor(top); bottom: anchor(bottom); right: anchor(right)"}
+        class="flex items-center supports-[anchor-name:--a]:absolute supports-[anchor-name:--a]:pr-2"
+      >
+        {render_slot(@tab_action, @action_tab)}
+      </div>
 
       <div :if={@trailing != []} class="flex items-center gap-2 shrink-0">
         {render_slot(@trailing)}
@@ -211,6 +224,7 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
 
     ~H"""
     <.strip_icon :if={@tab[:icon]} icon={@tab.icon} class="hidden sm:block w-5 h-5" />
+    <FlagHelpers.locale_flag :if={@tab[:flag]} locale={@tab.flag} class="w-5 h-4 shrink-0" />
     <span
       :if={@tab[:dot] && !@active}
       class={["w-2.5 h-2.5 shrink-0 rounded-token-full", @tab.dot]}
@@ -294,7 +308,8 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
       "flex min-w-0 items-center gap-2 whitespace-nowrap rounded-token-xl font-bold text-token-sm",
       "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-turquoise-400 disabled:cursor-not-allowed",
       tab_padding(size),
-      with_action? && "pr-2 sm:pr-3"
+      # Room for the anchored action (`pr-2` plus its 32px trigger) to sit in.
+      with_action? && "supports-[anchor-name:--a]:pr-12 sm:supports-[anchor-name:--a]:pr-13"
     ]
   end
 
@@ -340,10 +355,16 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
   instead of wrapping. It may shrink below its content (`min-w-0`), so beside
   a label in a flex row it scrolls rather than pushing the label aside. Focus
   rings are drawn inside each option, where the scrolling row cannot clip them.
+
+  `overflow={:wrap}` wraps the options onto further rows instead, for a
+  control that is a set of choices on its own line rather than a toolbar
+  beside other controls, where a cut option would read as a broken label.
   """
   attr :id, :string, required: true
   attr :value, :any, required: true, doc: "the chosen option's value"
   attr :on_change, :any, required: true, doc: "event pushed when an option is chosen"
+  # LiveView sends a clicked button's own `value` under "value", over any
+  # phx-value-value, so each button carries its option's value as well.
   attr :param, :string, default: "value", doc: "the parameter the chosen value is sent under"
 
   attr :values, :map,
@@ -352,8 +373,19 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
 
   attr :target, :any, default: nil
   attr :aria_label, :string, required: true, doc: "what the options choose"
-  attr :size, :atom, default: :md, values: [:sm, :md]
+
+  attr :size, :atom,
+    default: :md,
+    values: [:sm, :md, :lg],
+    doc: "`:lg` gives each option a 44px touch target"
+
   attr :disabled, :boolean, default: false
+
+  attr :overflow, :atom,
+    default: :scroll,
+    values: [:scroll, :wrap],
+    doc: "whether options that do not fit on one row scroll sideways or wrap"
+
   attr :class, :any, default: nil, doc: "layout classes for the group"
 
   slot :option, required: true do
@@ -376,7 +408,7 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
       phx-hook="ScrollStrip"
       class={[
         "inline-flex min-w-0 max-w-full gap-0.5 rounded-token-lg border border-tymeslot-200 bg-white p-0.5",
-        strip_class(:scroll),
+        strip_class(@overflow),
         @class
       ]}
     >
@@ -384,6 +416,7 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
         :for={option <- @option}
         type="button"
         id={"#{@id}-#{option.value}"}
+        value={option.value}
         aria-pressed={to_string(chosen?(option, @value))}
         disabled={@disabled || option[:disabled]}
         data-testid={option[:testid]}
@@ -396,7 +429,7 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
           "disabled:cursor-not-allowed disabled:opacity-50",
           segment_size_class(@size),
           if(chosen?(option, @value),
-            do: "bg-turquoise-600 text-white shadow-sm",
+            do: "bg-turquoise-700 text-white shadow-sm",
             else: "text-tymeslot-600 hover:bg-tymeslot-50 hover:text-tymeslot-900"
           )
         ]}
@@ -425,6 +458,7 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
 
   defp segment_size_class(:sm), do: "px-2.5 py-1 text-token-xs"
   defp segment_size_class(:md), do: "px-3 py-1.5 text-token-sm"
+  defp segment_size_class(:lg), do: "min-h-11 px-4 py-2 text-token-sm"
 
   attr :count, :integer, required: true
   attr :active, :boolean, required: true
@@ -435,7 +469,7 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
     <span class={[
       "inline-flex shrink-0 items-center justify-center min-w-5 h-5 px-1.5 rounded-token-full text-token-xs font-bold tabular-nums",
       cond do
-        @active -> "bg-white/25 text-white"
+        @active -> "bg-white text-turquoise-800"
         @attention -> "bg-amber-100 text-amber-700"
         true -> "bg-tymeslot-100 text-tymeslot-600"
       end
@@ -445,14 +479,8 @@ defmodule TymeslotWeb.Components.CoreComponents.Navigation do
     """
   end
 
-  attr :icon, :any, required: true
+  attr :icon, :string, required: true
   attr :class, :string, required: true
-
-  defp strip_icon(%{icon: icon} = assigns) when is_atom(icon) do
-    ~H"""
-    <IconComponents.icon name={@icon} class={"shrink-0 #{@class}"} />
-    """
-  end
 
   defp strip_icon(assigns) do
     ~H"""

@@ -4,7 +4,7 @@ defmodule TymeslotWeb.Live.Scheduling.Handlers.BookingGuards do
   booking domain.
 
   Booking is unauthenticated and creates records, sends mail and can take
-  payment, so it is the most attractive endpoint in the product to abuse. Four
+  payment, so it is the most attractive endpoint in the product to abuse. Five
   independent defences guard it, each covering a gap the others leave:
 
     * **Honeypot** — a hidden `website` field no human fills in. Checked before
@@ -45,6 +45,7 @@ defmodule TymeslotWeb.Live.Scheduling.Handlers.BookingGuards do
   alias Tymeslot.Security.RateLimiter
   alias Tymeslot.Security.SecurityLogger
   alias TymeslotWeb.Helpers.ClientIP
+  alias TymeslotWeb.Live.Scheduling.PreviewMode
   alias TymeslotWeb.Live.Shared.Flash
 
   require Logger
@@ -140,14 +141,14 @@ defmodule TymeslotWeb.Live.Scheduling.Handlers.BookingGuards do
 
   # An owner preview persists nothing — no meeting, no mail, no calendar event
   # — so charging it to the public allowance means an organiser testing their
-  # own page locks real visitors out of booking it (issue #96).
+  # own page locks real visitors out of booking it.
   #
   # Keyed on `:owner_preview`, never `:theme_preview`. Only the former requires
   # a signed, owner-bound token; the latter is a bare `?preview=true` anyone can
   # type, and exempting it would hand every attacker a one-parameter bypass of
   # the limit. An unbacked claim is refused later, but it still costs an
   # outbound reCAPTCHA verification, so it stays rate-limited.
-  defp preview_submission?(socket), do: socket.assigns[:owner_preview] == true
+  defp preview_submission?(socket), do: PreviewMode.owner_preview?(socket)
 
   defp check_rate_limit(socket) do
     if preview_submission?(socket) do

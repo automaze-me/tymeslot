@@ -16,8 +16,8 @@ defmodule Tymeslot.Payments.SubscriptionInvoices do
       upserts on the invoice's own id (`SubscriptionInvoiceQueries.upsert/1`),
       owned by the user `CustomerLookup.find_user_id/1` resolves for it —
       never re-derived from `payment_transactions` heuristics here.
-    * `coordinate_renewal/1` — pre-existing renewal-transaction creation,
-      unrelated to invoice documents beyond sharing the same webhook event.
+    * `coordinate_renewal/1` — renewal-transaction creation, unrelated to
+      invoice documents beyond sharing the same webhook event.
   """
 
   require Logger
@@ -58,6 +58,14 @@ defmodule Tymeslot.Payments.SubscriptionInvoices do
     |> SubscriptionInvoiceQueries.list_for_user(limit)
     |> Enum.map(&SubscriptionInvoice.from_schema/1)
   end
+
+  @doc """
+  The payments a user has made for subscriptions, oldest first: each paid
+  invoice that took money (a trial's zero invoice is not a payment), with
+  the subscription it billed and when it was paid.
+  """
+  @spec payments(pos_integer()) :: [%{subscription_id: String.t() | nil, paid_at: DateTime.t()}]
+  def payments(user_id), do: SubscriptionInvoiceQueries.payments_for_user(user_id)
 
   @doc """
   Captures (inserts or merges) the invoice document described by `event`.
@@ -185,7 +193,7 @@ defmodule Tymeslot.Payments.SubscriptionInvoices do
     %{
       user_id: transaction.user_id,
       amount: event.amount_paid || transaction.amount,
-      status: "completed",
+      status: :completed,
       # Use the invoice ID as the stripe_id for this transaction
       stripe_id: event.id,
       stripe_customer_id: transaction.stripe_customer_id,

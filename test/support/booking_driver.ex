@@ -5,6 +5,8 @@ defmodule TymeslotWeb.BookingDriver do
   so one walk books on every theme, whatever its journey and its markup:
 
     * `data-fact="meeting_type"`, `data-value` the meeting type's slug;
+    * `data-fact="length"`, `data-value` the length in minutes, on a
+      meeting type that offers several;
     * `data-fact="date"`, `data-value` an ISO date, then `data-fact="time"`,
       `data-value` the time as `select_time` sends it;
     * `data-fact="slot"`, `data-date` and `data-time`: a day and a time in
@@ -18,13 +20,13 @@ defmodule TymeslotWeb.BookingDriver do
       `restart`, `earlier` and `later` on a picker's period arrows, and
       `edit` (an answered moment's Edit, `phx-value-step` the moment's key).
 
-  Finding and clicking go through those attributes only. Waiting does not:
-  nothing on a page says that the month's availability has arrived or that
-  a week of slots has been fetched, so the waits read the LiveView's
-  assigns, as the flow's own tests do. LiveViewTest runs no client
-  bindings, so `load/1` sends the pushes a page's `phx-mounted` bindings
-  carry, as a browser does on mount (the shared `WeekGrid` asks for its
-  week this way).
+  Finding and clicking go through those attributes only, skipping any
+  `data-alternate` copy for another screen size. Waiting does not: nothing on
+  a page says that the month's availability has arrived or that a week of
+  slots has been fetched, so the waits read the LiveView's assigns, as the
+  flow's own tests do. LiveViewTest runs no client bindings, so `load/1` sends
+  the pushes a page's `phx-mounted` bindings carry, as a browser does on mount
+  (the shared `WeekGrid` asks for its week this way).
 
   A day past the picker's window is brought into view through
   `data-intent="later"`, clicked until the day is shown; a picker that
@@ -32,10 +34,14 @@ defmodule TymeslotWeb.BookingDriver do
 
   A page that moves on by itself renders no way on: there `continue/1`
   checks, through `data-moment` and `data-moment-state` on the moments'
-  roots, that the next moment opened. A page that defaulted the meeting type
+  roots, that the next moment opened. That includes every shipped
+  overview, where choosing a meeting type is the way on. A page that defaulted the meeting type
   renders no choice: there `choose_meeting_type/2` reads the type the
   booking holds (`:selected_duration`) and does nothing when it is the one
-  asked for.
+  asked for. It does nothing either when that type is already chosen in a
+  moment the page has moved past (a continuous page opened on a reschedule
+  keeps its list of types above the calendar), since choosing it again
+  moves nothing.
 
   `book/2` composes the steps in the order the page asks for them; the other
   functions are the steps, for a test that drives one itself. Reading the
@@ -48,18 +54,19 @@ defmodule TymeslotWeb.BookingDriver do
 
   alias Phoenix.LiveViewTest.View
 
-  @meeting_type "[data-fact='meeting_type']"
-  @date "[data-fact='date']"
-  @time "[data-fact='time']"
-  @slot "[data-fact='slot']"
-  @answer "[data-fact='answer']"
-  @attendee "form[data-fact='attendee']"
-  @continue "[data-intent='continue']"
-  @back "[data-intent='back']"
-  @edit "[data-intent='edit']"
-  @restart "[data-intent='restart']"
-  @earlier "[data-intent='earlier']"
-  @later "[data-intent='later']"
+  @meeting_type "[data-fact='meeting_type']:not([data-alternate])"
+  @length "[data-fact='length']:not([data-alternate])"
+  @date "[data-fact='date']:not([data-alternate])"
+  @time "[data-fact='time']:not([data-alternate])"
+  @slot "[data-fact='slot']:not([data-alternate])"
+  @answer "[data-fact='answer']:not([data-alternate])"
+  @attendee "form[data-fact='attendee']:not([data-alternate])"
+  @continue "[data-intent='continue']:not([data-alternate])"
+  @back "[data-intent='back']:not([data-alternate])"
+  @edit "[data-intent='edit']:not([data-alternate])"
+  @restart "[data-intent='restart']:not([data-alternate])"
+  @earlier "[data-intent='earlier']:not([data-alternate])"
+  @later "[data-intent='later']:not([data-alternate])"
   @enabled ":not([disabled])"
 
   @max_periods 6
@@ -110,16 +117,27 @@ defmodule TymeslotWeb.BookingDriver do
 
   @doc """
   What `choose_meeting_type/2` does on the page `html`, `chosen` being the
-  meeting type the booking holds (`:selected_duration`): `:click` while the
-  page renders a meeting-type choice; `:chosen` when it renders none and
-  `duration` is the type held; otherwise `{:stuck, reason}`. Public so the
-  driver's tests pin the decision without a page of each kind.
+  meeting type the booking holds (`:selected_duration`): `:chosen` when
+  `duration` is the type held and its choice sits in a moment marked done;
+  `:click` while the page renders a meeting-type choice; `:chosen` when it
+  renders none and `duration` is the type held; otherwise
+  `{:stuck, reason}`. Public so the driver's tests pin the decision without
+  a page of each kind.
   """
   @spec choice_move(String.t(), String.t() | nil, String.t()) ::
           :click | :chosen | {:stuck, String.t()}
   def choice_move(html, chosen, duration) do
+    doc = Floki.parse_document!(html)
+
     cond do
-      html |> Floki.parse_document!() |> Floki.find(@meeting_type) != [] ->
+      chosen == duration and
+          Floki.find(
+            doc,
+            "[data-moment-state='done'] #{@meeting_type}[data-value='#{duration}']"
+          ) != [] ->
+        :chosen
+
+      Floki.find(doc, @meeting_type) != [] ->
         :click
 
       chosen == duration ->
@@ -130,6 +148,31 @@ defmodule TymeslotWeb.BookingDriver do
          "the page renders no meeting-type choice and holds #{inspect(chosen)}, " <>
            "not #{inspect(duration)}"}
     end
+  end
+
+  # The length
+
+  @doc "The lengths the page offers for the meeting type: their `data-value`s, in page order."
+  @spec lengths(View.t()) :: [String.t()]
+  def lengths(view), do: attribute(view, @length, "data-value")
+
+  @doc """
+  Chooses the length whose `data-value` is `minutes`, on a meeting type that
+  offers several. Fails by name when the page offers no such length.
+  """
+  @spec choose_length(View.t(), pos_integer() | String.t()) :: :ok
+  def choose_length(view, minutes) do
+    value = to_string(minutes)
+    offered = lengths(view)
+
+    unless value in offered,
+      do:
+        flunk(
+          "BookingDriver.choose_length/2: the page offers no length #{inspect(value)} " <>
+            "(offered: #{inspect(offered)})"
+        )
+
+    click(view, "#{@length}[data-value='#{value}']")
   end
 
   # The slot
@@ -241,7 +284,7 @@ defmodule TymeslotWeb.BookingDriver do
     cond do
       has_element?(view, "form" <> question) ->
         remember(view)
-        view |> form("form" <> question, %{"value" => value}) |> render_change()
+        fill_answer_form(view, "form" <> question, value)
         sync(view)
 
       is_list(value) ->
@@ -272,7 +315,7 @@ defmodule TymeslotWeb.BookingDriver do
 
     case continue_move(render(view), last) do
       :click ->
-        click(view, @continue)
+        view |> tap(&click(&1, @continue)) |> remember()
 
       # The move is used up: a second `continue/1` with no action between
       # must see the page move on again, not this move once more.
@@ -290,8 +333,9 @@ defmodule TymeslotWeb.BookingDriver do
   acted, or the page marks no moments):
 
     * `:opened` - the page has moved on by itself since that action: the
-      moment `last` is now marked done (`data-moment-state="done"`) and
-      another is current. A way on the newly opened moment renders is not
+      moment `last` is now marked done (`data-moment-state="done"`) or
+      gone from the page (a paged journey replaced it), and another is
+      current. A way on the newly opened moment renders is not
       taken (it belongs to that moment, which has asked nothing yet);
     * `:click` - otherwise, the page renders a way on
       (`data-intent="continue"`), enabled or about to be;
@@ -345,7 +389,7 @@ defmodule TymeslotWeb.BookingDriver do
   @doc "Types `attrs` into the booking form, as the visitor typing would (`phx-change`)."
   @spec fill_attendee(View.t(), attendee()) :: :ok
   def fill_attendee(view, attrs) do
-    view |> form(@attendee, %{"booking" => booking_params(attrs)}) |> render_change()
+    view |> form(@attendee, %{"booking" => form_params(attrs)}) |> render_change()
     sync(view)
   end
 
@@ -356,7 +400,7 @@ defmodule TymeslotWeb.BookingDriver do
   """
   @spec submit(View.t(), attendee()) :: String.t() | {:error, term()}
   def submit(view, attrs \\ %{}) do
-    case view |> form(@attendee, %{"booking" => booking_params(attrs)}) |> render_submit() do
+    case view |> form(@attendee, %{"booking" => form_params(attrs)}) |> render_submit() do
       html when is_binary(html) ->
         sync(view)
         render(view)
@@ -370,7 +414,8 @@ defmodule TymeslotWeb.BookingDriver do
 
   @doc """
   Books on whatever page `view` shows, doing what the page asks for next:
-  the meeting type (`:meeting_type`, else the first offered), the slot
+  the meeting type (`:meeting_type`, else the first offered), the length
+  where the type offers several (`:length`, else the first offered), the slot
   (`:date` and `:time`; the first free time on `:date` when only that is
   given; else the first free time), each question on show (`:answers`, a
   map of question id to value; a question with no entry is left as it is),
@@ -392,7 +437,7 @@ defmodule TymeslotWeb.BookingDriver do
   end
 
   defp drive(view, opts, done, moves_left) do
-    case next_ask(view, done, opts[:meeting_type]) do
+    case view |> tap(&render_async/1) |> next_ask(done, opts[:meeting_type]) do
       :attendee ->
         finish(view, opts)
 
@@ -409,6 +454,7 @@ defmodule TymeslotWeb.BookingDriver do
     ask =
       cond do
         :meeting_type not in done and has_element?(view, @meeting_type) -> :meeting_type
+        :length not in done and has_element?(view, @length) -> :length
         :slot not in done and slot_picker?(view) -> :slot
         true -> question_or_attendee(view, done)
       end
@@ -427,6 +473,9 @@ defmodule TymeslotWeb.BookingDriver do
 
   defp do_ask(view, :meeting_type, opts),
     do: choose_meeting_type(view, opts[:meeting_type] || first_meeting_type(view))
+
+  defp do_ask(view, :length, opts),
+    do: choose_length(view, opts[:length] || first_length(view))
 
   defp do_ask(view, :slot, opts), do: book_slot(view, opts[:date], opts[:time])
 
@@ -476,6 +525,13 @@ defmodule TymeslotWeb.BookingDriver do
     end
   end
 
+  defp first_length(view) do
+    case lengths(view) do
+      [minutes | _rest] -> minutes
+      [] -> flunk("the page offers no length")
+    end
+  end
+
   # A page is a slot picker when it shows a day or a slot control, before or
   # after `load/1` runs its mounted pushes (a week grid shows its slots only
   # once it has asked for its week).
@@ -514,19 +570,6 @@ defmodule TymeslotWeb.BookingDriver do
         {iso, time} = slot_of(node)
         click(view, "#{@slot}[data-date='#{iso}'][data-time='#{time}']")
         {iso, time}
-    end
-  end
-
-  defp slot_of(node) do
-    case {Floki.attribute(node, "data-date"), Floki.attribute(node, "data-time")} do
-      {[iso], [time]} ->
-        {iso, time}
-
-      _missing ->
-        flunk(
-          "a data-fact=\"slot\" button lacks its data-date or data-time: " <>
-            Floki.raw_html(node)
-        )
     end
   end
 
@@ -603,6 +646,4 @@ defmodule TymeslotWeb.BookingDriver do
     view |> element(selector <> @enabled) |> render_click()
     sync(view)
   end
-
-  defp booking_params(attrs), do: Map.new(attrs, fn {key, value} -> {to_string(key), value} end)
 end

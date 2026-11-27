@@ -51,21 +51,55 @@ defmodule TymeslotWeb.Themes.Core.PollVotingMountTest do
 
         # Slot rows carry a compact date with no zone on it, so this line is
         # the only thing telling a voter which clock the times are on.
-        assert html =~ "Times shown in Europe/Berlin"
+        # It names the zone as a time, not a place; the offset is today's.
+        assert html =~ ~r/Times shown in Berlin time \(UTC\+[12]\)/
 
         # 08:00 UTC in June is 10:00 in Berlin (CEST). The row names the
         # weekday and drops the year the long format would carry.
         assert html =~ "Monday 15 June, 10:00"
         refute html =~ "15 June 2026"
       end
+
+      test "never shows a voter's address in the #{theme.slug} theme", %{conn: conn} do
+        %{user: user, profile: profile} =
+          seed_booking_account(unquote(theme.id), "noaddr-#{unquote(theme.slug)}", "Etc/UTC")
+
+        poll = insert(:poll, user: user)
+        insert(:poll_time_slot, poll: poll)
+        invitee = insert(:poll_participant, poll: poll, name: nil, email: "ada@example.com")
+
+        {:ok, personal, _html} =
+          live(conn, poll_path(profile.username, poll.token) <> "?p=#{invitee.token}")
+
+        refute render(personal) =~ "ada@example.com"
+
+        assert has_element?(
+                 personal,
+                 "[data-testid='poll-participant-name']",
+                 "voting with your personal link"
+               )
+
+        {:ok, shared, _html} = live(conn, poll_path(profile.username, poll.token))
+
+        html =
+          shared
+          |> form("form[data-testid='poll-register-form']", %{
+            "name" => "Grace Hopper",
+            "email" => "grace@example.com"
+          })
+          |> render_submit()
+
+        assert has_element?(shared, "[data-testid='poll-link-sent']")
+        refute html =~ "grace@example.com"
+      end
     end
   end
 
   describe "not-found handling" do
-    test "an unknown token redirects to / without crashing", %{conn: conn} do
+    test "an unknown token redirects to the host's booking page", %{conn: conn} do
       %{profile: profile} = seed_booking_account("1", "unknown-token-host", "Etc/UTC")
 
-      assert {:error, {:redirect, %{to: "/"}}} =
+      assert {:error, {:redirect, %{to: "/unknown-token-host"}}} =
                live(conn, poll_path(profile.username, "does-not-exist"))
     end
 
@@ -77,7 +111,7 @@ defmodule TymeslotWeb.Themes.Core.PollVotingMountTest do
       insert(:poll_time_slot, poll: other_poll)
 
       # The token is real, but it belongs to owner-host, not viewer-host.
-      assert {:error, {:redirect, %{to: "/"}}} =
+      assert {:error, {:redirect, %{to: "/viewer-host"}}} =
                live(conn, poll_path(viewer.username, other_poll.token))
     end
   end
@@ -110,31 +144,198 @@ defmodule TymeslotWeb.Themes.Core.PollVotingMountTest do
       %{view: view, poll: poll, slot: slot, profile: profile}
     end
 
-    test "registering creates a participant and patches the URL with ?p=", %{
-      view: view,
+    test "a name the rules refuse on a first vote is named in the message", %{
+      conn: conn,
       poll: poll,
+      slot: slot,
       profile: profile
     } do
-      view
-      |> form("form[data-testid='poll-register-form']", %{
-        "name" => "Ada Lovelace",
-        "email" => "ada@example.com"
-      })
-      |> render_submit()
+      invitee = insert(:poll_participant, poll: poll, name: nil, email: "ada@example.com")
+
+      {:ok, view, _html} =
+        live(conn, poll_path(profile.username, poll.token) <> "?p=#{invitee.token}")
+
+      html =
+        view
+        |> form("form[data-testid='poll-vote-form']", %{
+          "name" => "A",
+          "votes" => %{slot.id => "yes"}
+        })
+        |> render_submit()
+
+      assert html =~ "Name is too short (minimum 2 characters)"
+      refute html =~ "Please enter your name"
+      assert Repo.get!(PollParticipantSchema, invitee.id).voted_at == nil
+    end
+
+    test "a missing name on a first vote asks for one", %{
+      conn: conn,
+      poll: poll,
+      slot: slot,
+      profile: profile
+    } do
+      invitee = insert(:poll_participant, poll: poll, name: nil, email: "ada@example.com")
+
+      {:ok, view, _html} =
+        live(conn, poll_path(profile.username, poll.token) <> "?p=#{invitee.token}")
+
+      html = render_submit(view, "cast_votes", %{"name" => "", "votes" => %{slot.id => "yes"}})
+
+      assert html =~ "Please enter your name, then save your responses again."
+      # The unsaved pick is still there to save once a name is given.
+      assert has_element?(view, "[data-testid='vote-#{slot.id}-yes'][checked]")
+      assert has_element?(view, "[data-testid='poll-voter-name-error']")
+      assert has_element?(view, "form[data-testid='poll-vote-form'][novalidate]")
+    end
+
+    test "submitting the request form empty shows each field's error beside it", %{view: view} do
+      assert has_element?(view, "form[data-testid='poll-register-form'][novalidate]")
+
+      render_submit(view, "register_participant", %{"name" => "", "email" => ""})
+
+      assert has_element?(view, "[data-testid='poll-name-error']", "Please enter your name.")
+
+      assert has_element?(
+               view,
+               "[data-testid='poll-email-error']",
+               "Please enter your email address."
+             )
+    end
+
+    test "a refused address leaves the name and address as the visitor typed them", %{view: view} do
+      render_submit(view, "register_participant", %{"name" => "Ada", "email" => "not-an-email"})
+
+      assert has_element?(view, "[data-testid='poll-email-error']")
+      assert has_element?(view, "#poll-name[value='Ada']")
+      assert has_element?(view, "#poll-email[value='not-an-email']")
+    end
+
+    test "a link request with a refused name or address says which and why", %{view: view} do
+      html =
+        render_submit(view, "register_participant", %{
+          "name" => "A",
+          "email" => "ada@example.com"
+        })
+
+      assert html =~ "Name is too short (minimum 2 characters)"
+
+      html =
+        render_submit(view, "register_participant", %{
+          "name" => "Ada Lovelace",
+          "email" => "not-an-address"
+        })
+
+      assert html =~ "Email format is invalid"
+
+      html =
+        render_submit(view, "register_participant", %{
+          "name" => "",
+          "email" => "ada@example.com"
+        })
+
+      assert html =~ "Please enter your name."
+
+      html =
+        render_submit(view, "register_participant", %{
+          "name" => "Ada Lovelace",
+          "email" => ""
+        })
+
+      assert html =~ "Please enter your email address."
+    end
+
+    test "a voter whose link died while the page was open is sent back to the request form", %{
+      conn: conn,
+      poll: poll,
+      slot: slot,
+      profile: profile
+    } do
+      grace = insert(:poll_participant, poll: poll, name: "Grace")
+      insert(:poll_vote, participant: grace, time_slot: slot, response: :yes)
+
+      {:ok, view, _html} =
+        live(conn, poll_path(profile.username, poll.token) <> "?p=#{grace.token}")
+
+      assert has_element?(view, ".poll-tally--yes .poll-tally-count", "1")
+
+      # Deleted directly, as the host's removal lands while the vote is on its
+      # way: no broadcast reloads the page first. Grace's vote goes with her.
+      Repo.delete!(Repo.get!(PollParticipantSchema, grace.id))
+
+      html =
+        view
+        |> form("form[data-testid='poll-vote-form']", %{"votes" => %{slot.id => "yes"}})
+        |> render_submit()
+
+      assert html =~ "no longer valid"
+      assert has_element?(view, "form[data-testid='poll-register-form']")
+      refute has_element?(view, "form[data-testid='poll-vote-form']")
+
+      # The tallies are the poll's as it now stands, without her vote.
+      assert has_element?(view, ".poll-tally--yes .poll-tally-count", "0")
+    end
+
+    test "asking for a link creates an unconfirmed participant and never shows the link", %{
+      view: view,
+      poll: poll
+    } do
+      html =
+        view
+        |> form("form[data-testid='poll-register-form']", %{
+          "name" => "Ada Lovelace",
+          "email" => "ada@example.com"
+        })
+        |> render_submit()
 
       participant = Repo.get_by!(PollParticipantSchema, poll_id: poll.id)
       assert participant.email == "ada@example.com"
+      assert participant.confirmed_at == nil
 
-      assert_patched(view, poll_path(profile.username, poll.token) <> "?p=#{participant.token}")
-      assert has_element?(view, "[data-testid='poll-participant-name']", "Ada Lovelace")
+      refute html =~ participant.token
+      assert has_element?(view, "[data-testid='poll-link-sent']", "the address you entered")
+      refute html =~ "ada@example.com"
+      refute has_element?(view, "form[data-testid='poll-vote-form']")
     end
 
-    test "the patched ?p= URL is a live route that resumes the participant", %{
-      conn: conn,
+    test "an address already on the poll is told so and gets nobody's link", %{
       view: view,
-      poll: poll,
-      profile: profile
+      poll: poll
     } do
+      ada = insert(:poll_participant, poll: poll, name: "Ada Lovelace", email: "ada@example.com")
+
+      html =
+        view
+        |> form("form[data-testid='poll-register-form']", %{
+          "name" => "Mallory",
+          "email" => "ada@example.com"
+        })
+        |> render_submit()
+
+      refute html =~ ada.token
+      refute html =~ "Ada Lovelace"
+      refute html =~ "ada@example.com"
+
+      assert has_element?(
+               view,
+               "[data-testid='poll-link-sent']",
+               "sent its voting link again"
+             )
+
+      refute has_element?(view, "form[data-testid='poll-vote-form']")
+    end
+
+    test "a known address whose link went out minutes ago is told to check that inbox", %{
+      view: view,
+      poll: poll
+    } do
+      insert(:poll_participant,
+        poll: poll,
+        name: "Ada Lovelace",
+        email: "ada@example.com",
+        confirmed_at: nil,
+        link_sent_at: DateTime.utc_now(:second)
+      )
+
       view
       |> form("form[data-testid='poll-register-form']", %{
         "name" => "Ada Lovelace",
@@ -142,28 +343,53 @@ defmodule TymeslotWeb.Themes.Core.PollVotingMountTest do
       })
       |> render_submit()
 
-      participant = Repo.get_by!(PollParticipantSchema, poll_id: poll.id)
-      resume_url = poll_path(profile.username, poll.token) <> "?p=#{participant.token}"
-
-      # The page patches to a path it builds itself. Only `/:username/poll/:token`
-      # reaches this LiveView: a username-less `/poll/<token>` lands on a
-      # different live_session, which `push_patch/2` refuses and crashes on, so
-      # this asserts the built path both patches and mounts.
-      {:ok, resumed, _html} = live(conn, resume_url)
-      assert has_element?(resumed, "[data-testid='poll-participant-name']", "Ada Lovelace")
+      assert has_element?(view, "[data-testid='poll-link-sent']", "sent a few minutes ago")
     end
 
-    test "casting votes persists responses and re-renders the tallies", %{
+    test "a visitor giving someone else's address cannot change that person's responses", %{
       view: view,
       poll: poll,
       slot: slot
     } do
+      ada = insert(:poll_participant, poll: poll, name: "Ada Lovelace", email: "ada@example.com")
+      insert(:poll_vote, participant: ada, time_slot: slot, response: :yes)
+
       view
       |> form("form[data-testid='poll-register-form']", %{
-        "name" => "Grace",
-        "email" => "grace@example.com"
+        "name" => "Mallory",
+        "email" => "ada@example.com"
       })
       |> render_submit()
+
+      html = render_submit(view, "cast_votes", %{"votes" => %{slot.id => "no"}})
+
+      assert html =~ "personal voting link"
+
+      ada = PollParticipantSchema |> Repo.get!(ada.id) |> Repo.preload(:votes)
+      assert [%{response: :yes}] = ada.votes
+      assert ada.name == "Ada Lovelace"
+    end
+
+    test "the emailed link opens the vote form, and saving through it confirms the participant",
+         %{
+           conn: conn,
+           poll: poll,
+           slot: slot,
+           profile: profile
+         } do
+      pending =
+        insert(:poll_participant,
+          poll: poll,
+          name: "Grace",
+          confirmed_at: nil,
+          link_sent_at: DateTime.utc_now(:second)
+        )
+
+      {:ok, view, _html} =
+        live(conn, poll_path(profile.username, poll.token) <> "?p=#{pending.token}")
+
+      assert has_element?(view, "[data-testid='poll-participant-name']", "Grace")
+      assert has_element?(view, "[data-testid='poll-link-notice']", "confirm your email address")
 
       html =
         view
@@ -172,8 +398,63 @@ defmodule TymeslotWeb.Themes.Core.PollVotingMountTest do
 
       {:ok, reloaded} = Polls.get_poll_for_voting(poll.token)
       assert Polls.tallies(reloaded)[slot.id].yes == 1
+      assert %DateTime{} = Repo.get!(PollParticipantSchema, pending.id).confirmed_at
 
       assert html =~ "poll-tally--yes"
+      assert html =~ "your responses count now"
+      assert has_element?(view, "[data-testid='poll-link-notice']", "your personal link")
+    end
+
+    test "someone invited without a name is asked for it with their first responses", %{
+      conn: conn,
+      poll: poll,
+      slot: slot,
+      profile: profile
+    } do
+      invitee = insert(:poll_participant, poll: poll, name: nil, email: "ada@example.com")
+
+      {:ok, view, _html} =
+        live(conn, poll_path(profile.username, poll.token) <> "?p=#{invitee.token}")
+
+      assert has_element?(
+               view,
+               "[data-testid='poll-participant-name']",
+               "voting with your personal link"
+             )
+
+      refute render(view) =~ "ada@example.com"
+      assert has_element?(view, "[data-testid='poll-voter-name']")
+
+      view
+      |> form("form[data-testid='poll-vote-form']", %{
+        "name" => "Ada Lovelace",
+        "votes" => %{slot.id => "yes"}
+      })
+      |> render_submit()
+
+      assert Repo.get!(PollParticipantSchema, invitee.id).name == "Ada Lovelace"
+      assert has_element?(view, "[data-testid='poll-participant-name']", "Ada Lovelace")
+      refute has_element?(view, "[data-testid='poll-voter-name']")
+    end
+
+    test "an unconfirmed link past its lifetime opens the request form instead", %{
+      conn: conn,
+      poll: poll,
+      profile: profile
+    } do
+      expired =
+        insert(:poll_participant,
+          poll: poll,
+          confirmed_at: nil,
+          inserted_at: DateTime.add(DateTime.utc_now(), -3, :day),
+          link_sent_at: DateTime.add(DateTime.utc_now(), -3, :day)
+        )
+
+      {:ok, view, _html} =
+        live(conn, poll_path(profile.username, poll.token) <> "?p=#{expired.token}")
+
+      assert has_element?(view, "form[data-testid='poll-register-form']")
+      refute has_element?(view, "form[data-testid='poll-vote-form']")
     end
 
     test "a bot filling the honeypot is silently rejected", %{view: view, poll: poll} do
@@ -189,6 +470,32 @@ defmodule TymeslotWeb.Themes.Core.PollVotingMountTest do
                from(p in PollParticipantSchema, where: p.poll_id == ^poll.id),
                :count
              ) == 0
+    end
+
+    test "a bot sending a non-text address to the honeypot gets the fake success, not a crash",
+         %{view: view, poll: poll} do
+      render_submit(view, "register_participant", %{
+        "name" => "Bot",
+        "email" => %{"nested" => "value"},
+        "website" => "http://spam.example"
+      })
+
+      assert has_element?(view, "[data-testid='poll-link-sent']")
+      assert participant_count(poll) == 0
+    end
+
+    test "a non-text address outside the honeypot is refused with a message, not a crash", %{
+      view: view,
+      poll: poll
+    } do
+      html =
+        render_submit(view, "register_participant", %{
+          "name" => "Ada Lovelace",
+          "email" => %{"nested" => "value"}
+        })
+
+      assert html =~ "Please check your name and email"
+      assert participant_count(poll) == 0
     end
   end
 

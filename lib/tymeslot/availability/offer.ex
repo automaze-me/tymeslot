@@ -26,35 +26,22 @@ defmodule Tymeslot.Availability.Offer do
   capture it whole and nothing here depends on the web layer.
   """
 
-  alias Tymeslot.Availability.{Calculate, GroupSlots, Reach, Schedules, TimeSlots}
+  alias Tymeslot.Availability.{
+    BusyIntervals,
+    Calculate,
+    GroupSlots,
+    Reach,
+    Schedules,
+    SessionSlots
+  }
+
+  alias Tymeslot.Availability.Offer.{HostCalendar, Moving, Range, Request}
   alias Tymeslot.Availability.Travel
-  alias Tymeslot.Bookings.{Orchestrator, RescheduleSeat}
   alias Tymeslot.Demo
   alias Tymeslot.Infrastructure.AvailabilityCache
-  alias Tymeslot.Integrations.Calendar.Events, as: CalendarEvents
-  alias Tymeslot.Meetings
-  alias Tymeslot.Meetings.BookingLimits.Checker
-  alias Tymeslot.MeetingTypes.MeetingTypeSchema
-  alias Tymeslot.Profiles
+  alias Tymeslot.MeetingTypes.FixedDates
+  alias Tymeslot.MeetingTypes.Lengths
   alias Tymeslot.Scheduling.{RescheduleContext, SeatMoveContext}
-
-  @default_duration_minutes 30
-
-  # A day. The duration can come from a URL slug, which is visitor input, so an
-  # unbounded parse would let `/:username/99999/book` hold a multi-day slot.
-  defp max_duration_minutes, do: Reach.max_meeting_minutes()
-
-  # How far outside the dates being rendered the booking fetch reaches. A
-  # slot starting on the last rendered date can run for up to a day and keep
-  # its buffer after it, and the window's own bounds are UTC while the days
-  # are the booker's, up to a timezone offset away; nothing further out can
-  # touch a slot inside.
-  defp busy_window_padding_days, do: Reach.utc_padding_days()
-
-  # The longest range `slots_for_range/4` answers: six weeks, the month grid's
-  # display range. A week view asks for seven days; the bound keeps a caller's
-  # mistake from computing a year of slots.
-  @max_range_days 42
 
   @typedoc """
   What a booking page is showing, and to whom.
@@ -87,6 +74,19 @@ defmodule Tymeslot.Availability.Offer do
       fetch, provided it is the seat that token names; whether the move
       vacates its meeting is still decided afresh.
     * `:demo_mode?` - whether the page is running as a demo.
+    * `:window_until` - a `Date` the slots may reach past the schedule's
+      booking window: a series' later sessions, which the window does not
+      bind once the first lies inside it (`Tymeslot.BookingSeries.Check`).
+      The notice still applies, and the host's calendar is read over the
+      range itself. A reschedule of a series session reaches as far as its
+      context says (`Offer.Moving.with_reach/1`) without naming it here.
+    * `:cached_calendar` - read a range's calendar through the cache
+      (`Offer.HostCalendar`), as a preview may; a booking page reads it fresh.
+    * `:organiser_view` - the organiser's own view of their offer (the
+      calendar's bookable layer, the setup preview), not a guest's page. A
+      calendar that cannot be read refuses it all the same, but turns no
+      guest away, so `Offer.HostCalendar` does not count it for
+      `Tymeslot.Integrations.HealthCheck.Alerting`.
   """
   @type request :: %{
           required(:profile) => %{required(:user_id) => integer(), optional(atom()) => any()},
@@ -96,7 +96,10 @@ defmodule Tymeslot.Availability.Offer do
           optional(:reschedule) => RescheduleContext.t() | nil,
           optional(:reschedule_seat_token) => String.t() | nil,
           optional(:seat_move) => SeatMoveContext.t() | nil,
-          optional(:demo_mode?) => boolean() | nil
+          optional(:demo_mode?) => boolean() | nil,
+          optional(:cached_calendar) => boolean(),
+          optional(:organiser_view) => boolean(),
+          optional(:window_until) => Date.t()
         }
 
   @doc """
@@ -114,17 +117,22 @@ defmodule Tymeslot.Availability.Offer do
           {:ok, [term()]} | {:error, any()}
   def slots_for_date(%{profile: %{user_id: user_id} = profile} = request, date_string, duration) do
     with {:ok, date} <- Date.from_iso8601(date_string) do
-      if demo?(request) do
-        Demo.get_available_slots(
-          date_string,
-          duration,
-          request.user_timezone,
-          user_id,
-          profile,
-          context(request)
-        )
-      else
-        free_slots(request, date, duration)
+      cond do
+        FixedDates.sessions?(request[:meeting_type]) ->
+          {:ok, SessionSlots.day_slots(request.meeting_type, date, request.user_timezone)}
+
+        Request.demo?(request) ->
+          Demo.get_available_slots(
+            date_string,
+            duration,
+            request.user_timezone,
+            user_id,
+            profile,
+            Request.demo_context(request)
+          )
+
+        true ->
+          free_slots(request, date, duration)
       end
     end
   end
@@ -143,28 +151,85 @@ defmodule Tymeslot.Availability.Offer do
   demo provider, as `slots_for_date/3` does.
 
   Returns `{:error, :invalid_range}` when `end_date` is before `start_date`,
-  `{:error, :range_too_long}` for a range of more than #{@max_range_days} days,
+  `{:error, :range_too_long}` for a range of more than 42 days (`Range.max_range_days/0`),
   and `{:error, reason}` when the organiser's calendar cannot be read.
   """
   @spec slots_for_range(request(), Date.t(), Date.t(), String.t() | integer() | nil) ::
           {:ok, %{String.t() => [term()]}} | {:error, any()}
   def slots_for_range(request, %Date{} = start_date, %Date{} = end_date, duration) do
-    cond do
-      Date.compare(start_date, end_date) == :gt ->
-        {:error, :invalid_range}
-
-      Date.diff(end_date, start_date) >= @max_range_days ->
-        {:error, :range_too_long}
-
-      demo?(request) ->
-        collect_days(start_date, end_date, fn date ->
-          slots_for_date(request, Date.to_iso8601(date), duration)
-        end)
-
-      true ->
-        free_slots_in_range(request, start_date, end_date, duration)
+    with {:ok, %{slots: slots}} <-
+           slots_and_busy_for_range(request, start_date, end_date, duration) do
+      {:ok, slots}
     end
   end
+
+  @doc """
+  `slots_for_range/4` together with the busy periods those slots were computed
+  from, for a view that shows both (a week preview).
+
+  The host's calendar is read once for the pair, so the free times and the busy
+  blocks cannot disagree and a caller does not pay two provider round trips.
+  `:starts` holds the same free times as `DateTime`s in the booker's zone.
+  `:busy` is every period that occupies the host's time in the range (blocking
+  calendar events and live bookings) as UTC `{start, end}` instants, unmerged,
+  buffers and notice not applied. `:windows` is the hours the host is actually
+  open on each date of the range: what `BusinessHours.owner_windows/4` resolves
+  (overrides, extra windows and overnight hours included) with time off taken
+  out, so a date wholly away has none and a part-day period can leave a window
+  in two pieces. A demo page has no starts, busy periods or windows. Fails
+  exactly as `slots_for_range/4` does.
+  """
+  @spec slots_and_busy_for_range(
+          request(),
+          Date.t(),
+          Date.t(),
+          String.t() | integer() | nil
+        ) :: {:ok, BusyIntervals.range_view()} | {:error, any()}
+  def slots_and_busy_for_range(request, %Date{} = start_date, %Date{} = end_date, duration) do
+    with :ok <- Range.check_range(start_date, end_date) do
+      if Request.demo?(request) do
+        with {:ok, slots} <-
+               Range.collect_days(start_date, end_date, fn date ->
+                 slots_for_date(request, Date.to_iso8601(date), duration)
+               end) do
+          {:ok, %{slots: slots, starts: %{}, busy: [], windows: []}}
+        end
+      else
+        Range.slots_and_busy_in_range(request, start_date, end_date, duration)
+      end
+    end
+  end
+
+  @doc """
+  The instants a meeting of `duration` can start at on every day of
+  `start_date..end_date` (inclusive), keyed by the booker's date (in
+  `request.user_timezone`): the starts `slots_for_range/4` labels, before
+  any labelling. Every day of the range is a key; a day with nothing free
+  maps to `[]`.
+
+  The organiser's calendar reads its bookable windows from here
+  (`Tymeslot.Availability.bookable_windows/4`), so the calendar and the
+  booking page cannot disagree. A group type's live sessions with a seat
+  free are not added: a start is listed only where a new meeting fits, so a
+  fixed-date type (`Tymeslot.MeetingTypes.FixedDates`), whose planned
+  sessions are joined and never started, lists none. A demo request is
+  answered from the real engine like any other.
+
+  `opts[:events]` picks where the host's calendar is read from: `:fresh`
+  (the default, what `slots_for_range/4` does) asks the calendar, `:cached`
+  reads the cached booking-window events `slots_for_date/3` uses, so the two
+  agree.
+
+  Returns the errors `slots_for_range/4` does.
+  """
+  @spec starts_in_range(
+          request(),
+          Date.t(),
+          Date.t(),
+          String.t() | integer() | nil,
+          [{:events, :fresh | :cached}]
+        ) :: {:ok, %{Date.t() => [DateTime.t()]}} | {:error, any()}
+  defdelegate starts_in_range(request, start_date, end_date, duration, opts \\ []), to: Range
 
   @doc """
   Which days in `start_date..end_date` (inclusive) have at least one free
@@ -182,38 +247,54 @@ defmodule Tymeslot.Availability.Offer do
         end_date,
         duration_minutes
       ) do
-    if demo?(request) do
-      Demo.get_range_availability(
-        user_id,
-        start_date,
-        end_date,
-        request.user_timezone,
-        profile,
-        context(request),
-        duration_minutes
-      )
-    else
-      free_days(request, start_date, end_date, duration_minutes)
+    cond do
+      FixedDates.sessions?(request[:meeting_type]) ->
+        {:ok,
+         SessionSlots.days(request.meeting_type, start_date, end_date, request.user_timezone)}
+
+      Request.demo?(request) ->
+        Demo.get_range_availability(
+          user_id,
+          start_date,
+          end_date,
+          request.user_timezone,
+          profile,
+          Request.demo_context(request),
+          duration_minutes
+        )
+
+      true ->
+        free_days(request, start_date, end_date, duration_minutes)
     end
   end
 
   @doc """
   The meeting length a booking is made for, in minutes.
 
-  The resolved meeting type's current duration is authoritative. Only when
-  there is none does `fallback` (a duration slug such as `"30min"`, or a
+  The resolved meeting type's current duration is authoritative, or `chosen`
+  when the type offers that length among several
+  (`Tymeslot.MeetingTypes.Lengths`); a length it does not offer is ignored.
+  Only when there is no type does `fallback` (a duration slug such as `"30min"`, or a
   persisted length in minutes) decide, and that is bounded to a day, with
-  anything unparseable resolving to #{@default_duration_minutes} minutes.
+  anything unparseable resolving to the default length
+  (`Offer.Request.default_duration_minutes/0`).
 
   The booking page, the booking submit and the reschedule submit all resolve
   the duration here, so the grid a time was offered from and the grid it is
   checked against cannot be stepped differently.
   """
-  @spec duration_minutes(map() | nil, String.t() | integer() | nil) :: pos_integer()
-  def duration_minutes(%{duration_minutes: minutes}, _fallback) when is_integer(minutes),
-    do: minutes
+  @spec duration_minutes(map() | nil, String.t() | integer() | nil, term()) :: pos_integer()
+  def duration_minutes(meeting_type, fallback, chosen \\ nil)
 
-  def duration_minutes(_meeting_type, fallback), do: bounded_duration(fallback)
+  def duration_minutes(%{duration_minutes: minutes} = meeting_type, _fallback, chosen)
+      when is_integer(minutes) do
+    case Lengths.resolve(meeting_type, chosen) do
+      resolved when is_integer(resolved) -> resolved
+      nil -> minutes
+    end
+  end
+
+  def duration_minutes(_meeting_type, fallback, _chosen), do: Request.bounded_duration(fallback)
 
   @doc """
   The config the slot engine computes a page's offer from: the scheduling
@@ -226,11 +307,7 @@ defmodule Tymeslot.Availability.Offer do
           (DateTime.t() -> boolean()) | nil,
           pos_integer() | nil
         ) :: map()
-  def config(schedule, meeting_type, limit_checker, duration_minutes) do
-    schedule
-    |> Schedules.config(meeting_type)
-    |> Map.merge(%{limit_checker: limit_checker, duration_minutes: duration_minutes})
-  end
+  defdelegate config(schedule, meeting_type, limit_checker, duration_minutes), to: Request
 
   @doc """
   Loads the travel periods overlapping an inclusive date window into `config`.
@@ -265,121 +342,46 @@ defmodule Tymeslot.Availability.Offer do
   def put_travel_periods(config, _organizer_profile, _first_date, _last_date), do: config
 
   defp free_slots(%{profile: %{user_id: user_id} = profile} = request, date, duration) do
-    moving = moving_meeting(request)
+    request = Moving.with_reach(request)
+    moving = Moving.meeting(request)
 
-    with {:ok, events} <- booking_window_events(request, date) do
-      duration_minutes = bounded_duration(duration)
+    with {:ok, events} <- HostCalendar.for_window(request, {date, date}) do
+      duration_minutes = Request.bounded_duration(duration)
       meeting_type = request[:meeting_type]
 
-      limit_checker = limit_checker(request, moving_uid(moving), date, date)
+      limit_checker = Request.limit_checker(request, Moving.uid(moving), date, date)
 
       config =
         meeting_type
         |> Schedules.resolve_for(profile)
-        |> config(meeting_type, limit_checker, duration_minutes)
+        |> Request.config(meeting_type, limit_checker, duration_minutes)
+        |> Request.reach_until(request)
         |> put_travel_periods(
           profile,
           Date.add(date, -Reach.owner_days()),
           Date.add(date, Reach.owner_days())
         )
 
-      busy = busy_periods(events, user_id, date, date, moving)
+      busy = Request.busy_periods(events, user_id, date, date, moving)
 
       with {:ok, starts} <-
              Calculate.available_starts(
                date,
                duration_minutes,
                request.user_timezone,
-               owner_timezone(profile),
+               Request.owner_timezone(profile),
                busy,
                config
              ) do
         {:ok,
-         offered_slots(starts, meeting_type, date, %{
+         Request.offered_slots(starts, meeting_type, date, %{
            user_timezone: request.user_timezone,
-           owner_timezone: owner_timezone(profile),
+           owner_timezone: Request.owner_timezone(profile),
            events: busy,
            config: config
          })}
       end
     end
-  end
-
-  # `free_slots/3` for every day of a range, with everything that does not
-  # depend on the day read once: the calendar (whose fetch covers the whole
-  # booking window whatever date it is given), the proven reschedule meeting,
-  # the booking-limit counts over the range, and the schedule's weekly hours,
-  # overrides and time off for the range and a day either side, which
-  # `Calculate.available_starts/6` then finds already in the config. The busy
-  # set is merged over the range, so each day sees every booking and event
-  # that `free_slots/3` would merge for it alone.
-  defp free_slots_in_range(
-         %{profile: %{user_id: user_id} = profile} = request,
-         start_date,
-         end_date,
-         duration
-       ) do
-    moving = moving_meeting(request)
-
-    with {:ok, events} <-
-           CalendarEvents.get_calendar_events_from_context(
-             start_date,
-             user_id,
-             calendar_context(request)
-           ) do
-      duration_minutes = bounded_duration(duration)
-      meeting_type = request[:meeting_type]
-      limit_checker = limit_checker(request, moving_uid(moving), start_date, end_date)
-
-      config =
-        meeting_type
-        |> Schedules.resolve_for(profile)
-        |> config(meeting_type, limit_checker, duration_minutes)
-
-      config =
-        Calculate.prefetch_schedule_data(
-          config,
-          config.schedule_id,
-          Date.add(start_date, -1),
-          Date.add(end_date, 1)
-        )
-
-      busy = busy_periods(events, user_id, start_date, end_date, moving)
-
-      group_context = %{
-        user_timezone: request.user_timezone,
-        owner_timezone: owner_timezone(profile),
-        events: busy,
-        config: config
-      }
-
-      collect_days(start_date, end_date, fn date ->
-        with {:ok, starts} <-
-               Calculate.available_starts(
-                 date,
-                 duration_minutes,
-                 request.user_timezone,
-                 owner_timezone(profile),
-                 busy,
-                 config
-               ) do
-          {:ok, offered_slots(starts, meeting_type, date, group_context)}
-        end
-      end)
-    end
-  end
-
-  # `day_slots` for every day of the range, keyed by ISO date; the first day
-  # that fails fails the range.
-  defp collect_days(start_date, end_date, day_slots) do
-    start_date
-    |> Date.range(end_date)
-    |> Enum.reduce_while({:ok, %{}}, fn date, {:ok, acc} ->
-      case day_slots.(date) do
-        {:ok, slots} -> {:cont, {:ok, Map.put(acc, Date.to_iso8601(date), slots)}}
-        {:error, _reason} = error -> {:halt, error}
-      end
-    end)
   end
 
   defp free_days(
@@ -388,9 +390,10 @@ defmodule Tymeslot.Availability.Offer do
          end_date,
          duration_minutes
        ) do
+    request = Moving.with_reach(request)
     meeting_type = request[:meeting_type]
-    moving = moving_meeting(request)
-    moving_uid = moving_uid(moving)
+    moving = Moving.meeting(request)
+    moving_uid = Moving.uid(moving)
 
     # Keyed on the proven uid only, so a mover's view is never served to
     # anyone else and an arbitrary link value cannot mint an entry of its own.
@@ -406,28 +409,29 @@ defmodule Tymeslot.Availability.Offer do
       )
 
     AvailabilityCache.get_or_compute_events(cache_key, fn ->
-      with {:ok, events} <- booking_window_events(request, start_date) do
+      with {:ok, events} <- HostCalendar.for_window(request, {start_date, end_date}) do
         config =
           meeting_type
           |> Schedules.resolve_for(profile)
-          |> config(
+          |> Request.config(
             meeting_type,
-            limit_checker(request, moving_uid, start_date, end_date),
-            duration_minutes || @default_duration_minutes
+            Request.limit_checker(request, moving_uid, start_date, end_date),
+            duration_minutes || Request.default_duration_minutes()
           )
+          |> Request.reach_until(request)
           |> put_travel_periods(
             profile,
             Date.add(start_date, -Reach.owner_days()),
             Date.add(end_date, Reach.owner_days())
           )
 
-        busy = busy_periods(events, user_id, start_date, end_date, moving)
+        busy = Request.busy_periods(events, user_id, start_date, end_date, moving)
 
         with {:ok, base_map} <-
                Calculate.range_availability(
                  start_date,
                  end_date,
-                 owner_timezone(profile),
+                 Request.owner_timezone(profile),
                  request.user_timezone,
                  busy,
                  config
@@ -435,7 +439,7 @@ defmodule Tymeslot.Availability.Offer do
           {:ok,
            GroupSlots.overlay_range(base_map, meeting_type, start_date, end_date, %{
              user_timezone: request.user_timezone,
-             owner_timezone: owner_timezone(profile),
+             owner_timezone: Request.owner_timezone(profile),
              events: busy,
              config: config
            })}
@@ -443,166 +447,4 @@ defmodule Tymeslot.Availability.Offer do
       end
     end)
   end
-
-  # Only a group type's times carry seat counts; everything else is the plain
-  # labels the booking page has always read. Every start is listed under the
-  # date it begins on, so a bare label plus the page's date is the instant.
-  defp offered_slots(starts, %MeetingTypeSchema{} = meeting_type, date, context) do
-    if MeetingTypeSchema.group?(meeting_type),
-      do: GroupSlots.enrich_day_slots(starts, meeting_type, date, context),
-      else: labels(starts)
-  end
-
-  defp offered_slots(starts, _meeting_type, _date, _context), do: labels(starts)
-
-  defp labels(starts), do: Enum.map(starts, &TimeSlots.format_datetime_slot/1)
-
-  # The provider fetch behind this is window-shaped, not month-shaped:
-  # `Events.get_calendar_events/3` ignores the date it is given and always asks
-  # for `today .. today + advance_booking_days`. Folding it under a key built
-  # from the 42-day *display* range would therefore store the same event list
-  # once per rendered month and guarantee a miss for anything that moves the
-  # calendar, worst of all the next-available forward search, which re-enters
-  # `days_in_range/4` once per hop and would otherwise buy an identical round
-  # trip to the host's calendar each time, on exactly the fully booked hosts
-  # the search exists to help.
-  #
-  # So the events get their own entry, keyed on the user alone because that is
-  # the fetch's entire input. The folded map keeps its display-range key: the
-  # fold is what actually differs between hops. A date click reads the same
-  # entry, so picking a day after the month view costs no provider round trip
-  # either. Its slots can therefore be up to the cache's lifetime old; the
-  # booking submit re-reads the calendars uncached
-  # (`Tymeslot.Bookings.CalendarCheck`), and that read is what refuses a slot
-  # taken in the meantime.
-  #
-  # Errors stay uncached, for the reason `get_or_compute_events/2` exists at
-  # all: a timed-out calendar must be retried on the next request, not pinned
-  # empty for the TTL. `Tymeslot.Availability.changed/1` drops this
-  # entry with the folded maps, so a calendar sync cannot leave the two
-  # disagreeing about how fresh they are.
-  defp booking_window_events(%{profile: %{user_id: user_id}} = request, start_date) do
-    AvailabilityCache.get_or_compute_events(
-      AvailabilityCache.booking_window_events_key(user_id),
-      fn ->
-        CalendarEvents.get_calendar_events_from_context(
-          start_date,
-          user_id,
-          calendar_context(request)
-        )
-      end
-    )
-  end
-
-  # Everything that occupies the host's time across `first_date..last_date`:
-  # their connected calendars, plus their own live bookings, which reach the
-  # page this way rather than waiting to be mirrored onto a provider calendar
-  # (see `Tymeslot.Meetings.BusyPeriods`). `moving` is then excluded from the
-  # merged set, dropping the rescheduling meeting along with its mirror so that
-  # a booking is never a conflict with itself.
-  defp busy_periods(events, user_id, first_date, last_date, moving) do
-    events
-    |> Meetings.merge_busy_periods(
-      user_id,
-      utc_day_start(Date.add(first_date, -busy_window_padding_days())),
-      utc_day_start(Date.add(last_date, 1 + busy_window_padding_days()))
-    )
-    |> Meetings.reject_calendar_event_mirrors(moving)
-  end
-
-  defp utc_day_start(date), do: DateTime.new!(date, ~T[00:00:00], "Etc/UTC")
-
-  # Nil when the host has no booking limits configured, keeping the common path
-  # free of extra queries. The dates are the booker's, so the counts cover
-  # every host date a slot under them can fall on. The meeting being moved is
-  # left out of the counts, exactly as the reschedule submit leaves it out.
-  defp limit_checker(
-         %{profile: %{user_id: user_id} = profile} = request,
-         moving_uid,
-         start_date,
-         end_date
-       ) do
-    Checker.build_slot_checker(
-      user_id,
-      profile,
-      request[:meeting_type],
-      start_date,
-      end_date,
-      exclude_uid: moving_uid,
-      booker_timezone: request.user_timezone
-    )
-  end
-
-  # The meeting a reschedule page is moving, once
-  # `Orchestrator.get_meeting_for_reschedule/2` proves it is this organiser's
-  # and still movable (the lookup the submit's own flow relies on); nil for
-  # anything else. The link parameter is visitor input, so it is never used
-  # unverified.
-  #
-  # The whole record, not just its uid, because the page has to leave the
-  # meeting out of two different counts: the host's booking limits, keyed on
-  # the uid, and the events read back from their connected calendar, where the
-  # meeting appears as the provider event Tymeslot wrote and is matched by
-  # whichever identifier that provider family preserves.
-  #
-  # A seat move vacates its meeting only when the mover is its last seat;
-  # `RescheduleSeat.vacated_meeting/2` is the submit's own rule for that.
-  defp moving_meeting(%{reschedule_seat_token: token, profile: %{user_id: user_id}} = request)
-       when is_binary(token) and is_integer(user_id) do
-    case request[:seat_move] do
-      %SeatMoveContext{token: ^token, seat: seat} -> RescheduleSeat.vacated_meeting(seat, user_id)
-      _not_loaded -> RescheduleSeat.vacated_meeting(token, user_id)
-    end
-  end
-
-  # The page's own load of the meeting, when it names the same meeting for
-  # the same organiser; a fetch then needs no lookup of its own.
-  defp moving_meeting(%{
-         reschedule_uid: uid,
-         reschedule: %RescheduleContext{
-           uid: uid,
-           meeting: %{organizer_user_id: user_id} = meeting
-         },
-         profile: %{user_id: user_id}
-       })
-       when is_binary(uid) and is_integer(user_id),
-       do: meeting
-
-  defp moving_meeting(%{reschedule_uid: uid, profile: %{user_id: user_id}})
-       when is_binary(uid) and is_integer(user_id) do
-    case Orchestrator.get_meeting_for_reschedule(uid, user_id) do
-      {:ok, meeting} -> meeting
-      {:error, _not_movable} -> nil
-    end
-  end
-
-  defp moving_meeting(_request), do: nil
-
-  defp moving_uid(nil), do: nil
-  defp moving_uid(%{uid: uid}), do: uid
-
-  defp demo?(%{profile: profile} = request) do
-    Demo.demo_profile?(profile) || request[:demo_mode?] == true
-  end
-
-  # The context map the calendar fetch reads. Its contract names this one key
-  # only, so the demo provider's extra keys stay out of it.
-  defp calendar_context(%{profile: profile}), do: %{organizer_profile: profile}
-
-  # The context map the demo provider reads.
-  defp context(request) do
-    request
-    |> calendar_context()
-    |> Map.merge(%{demo_mode: request[:demo_mode?] == true, meeting_type: request[:meeting_type]})
-  end
-
-  defp owner_timezone(profile), do: Profiles.timezone(profile)
-
-  defp bounded_duration(minutes) when is_integer(minutes) and minutes > 0,
-    do: min(minutes, max_duration_minutes())
-
-  defp bounded_duration(slug) when is_binary(slug),
-    do: slug |> TimeSlots.parse_duration() |> min(max_duration_minutes())
-
-  defp bounded_duration(_other), do: @default_duration_minutes
 end

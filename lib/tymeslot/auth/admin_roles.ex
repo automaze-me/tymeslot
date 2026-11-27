@@ -1,6 +1,8 @@
 defmodule Tymeslot.Auth.AdminRoles do
   @moduledoc """
-  Domain logic for the admin role lifecycle.
+  Domain logic for the admin role lifecycle, and the public entry point for
+  admin management: the user and admin reads the admin UI and the lockout
+  policy need, delegated to `Tymeslot.Auth.AdminUserQueries`.
 
   This module is the single entry point for promoting and demoting admin users.
   Both the LiveView admin UI and the CLI release helpers route through here,
@@ -127,6 +129,28 @@ defmodule Tymeslot.Auth.AdminRoles do
     ) > 0
   end
 
+  @doc """
+  Lists all users in the system, ordered by id ascending, profiles preloaded.
+  """
+  @spec list_users() :: [UserSchema.t()]
+  defdelegate list_users(), to: AdminUserQueries, as: :list_all_users
+
+  @doc "Counts all users in the system."
+  @spec count_users() :: non_neg_integer()
+  defdelegate count_users(), to: AdminUserQueries
+
+  @doc "Counts admin users in the system."
+  @spec count_admins() :: non_neg_integer()
+  defdelegate count_admins(), to: AdminUserQueries
+
+  @doc "Returns `true` if at least one admin can sign in via email + password."
+  @spec any_admin_uses_password_auth?() :: boolean()
+  defdelegate any_admin_uses_password_auth?(), to: AdminUserQueries
+
+  @doc "Returns `true` if at least one admin account exists."
+  @spec any_admin?() :: boolean()
+  defdelegate any_admin?(), to: AdminUserQueries
+
   # --- Private helpers ---
 
   defp demote_in_transaction(actor, target_user_id, force?) do
@@ -182,20 +206,38 @@ defmodule Tymeslot.Auth.AdminRoles do
     end
   end
 
-  # Runs inside the role-change transaction and rolls it back with
-  # `:forbidden` unless the actor may change roles. A user actor's admin flag
-  # is re-read rather than trusted from the struct, which may have been loaded
-  # before that user was demoted.
-  defp authorise!(:cli), do: :ok
+  @doc """
+  Whether `actor` may act as an admin right now: the admin UI is enabled and
+  the actor is `:cli` or a user who is an admin *now* (the flag is re-read
+  from the database, so a stale struct from a long-lived session does not
+  count). For admin actions outside this module, such as inviting a user.
+  """
+  @spec authorise(term()) :: :ok | {:error, :admin_ui_disabled | :forbidden}
+  def authorise(actor) do
+    with :ok <- ensure_admin_ui_enabled(), do: check_actor(actor)
+  end
 
-  defp authorise!(%UserSchema{is_admin: true, id: actor_id}) do
-    case UserQueries.get_user(actor_id) do
-      {:ok, %UserSchema{is_admin: true}} -> :ok
-      _demoted_or_deleted -> Repo.rollback(:forbidden)
+  # Runs inside the role-change transaction and rolls it back with
+  # `:forbidden` unless the actor may change roles.
+  defp authorise!(actor) do
+    case check_actor(actor) do
+      :ok -> :ok
+      {:error, :forbidden} -> Repo.rollback(:forbidden)
     end
   end
 
-  defp authorise!(_actor), do: Repo.rollback(:forbidden)
+  # A user actor's admin flag is re-read rather than trusted from the struct,
+  # which may have been loaded before that user was demoted.
+  defp check_actor(:cli), do: :ok
+
+  defp check_actor(%UserSchema{is_admin: true, id: actor_id}) do
+    case UserQueries.get_user(actor_id) do
+      {:ok, %UserSchema{is_admin: true}} -> :ok
+      _demoted_or_deleted -> {:error, :forbidden}
+    end
+  end
+
+  defp check_actor(_actor), do: {:error, :forbidden}
 
   # A forced CLI demotion skips the guard: it is the operator escape hatch.
   defp check_last_admin(_target, true = _force?), do: :ok

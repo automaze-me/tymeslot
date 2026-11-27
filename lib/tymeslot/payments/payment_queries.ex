@@ -38,7 +38,7 @@ defmodule Tymeslot.Payments.PaymentQueries do
     query =
       from(t in PaymentTransaction,
         where: t.subscription_id == ^subscription_id,
-        where: t.status == "completed",
+        where: t.status == :completed,
         order_by: [desc: t.inserted_at, desc: t.id],
         limit: 1
       )
@@ -59,7 +59,7 @@ defmodule Tymeslot.Payments.PaymentQueries do
       from(t in PaymentTransaction,
         where: t.stripe_customer_id == ^stripe_customer_id,
         where: is_nil(t.subscription_id),
-        where: t.status == "completed",
+        where: t.status == :completed,
         order_by: [desc: t.inserted_at, desc: t.id],
         limit: 1
       )
@@ -95,8 +95,7 @@ defmodule Tymeslot.Payments.PaymentQueries do
   Used by `Payments.CustomerLookup.find_user_id/1` as the last-resort step
   when no subscription manager is configured (Core standalone) to
   attribute an invoice to a user via a Stripe customer id. Restricted to
-  `completed` rows: a `pending` or `failed` transaction was never charged,
-  so it is not a reliable ownership signal.
+  `completed` rows, for the reason given in that function's docs.
   """
   @spec get_transaction_by_stripe_customer_id(String.t()) ::
           {:ok, PaymentTransaction.t()} | {:error, :transaction_not_found}
@@ -104,7 +103,7 @@ defmodule Tymeslot.Payments.PaymentQueries do
     query =
       from(t in PaymentTransaction,
         where: t.stripe_customer_id == ^stripe_customer_id,
-        where: t.status == "completed",
+        where: t.status == :completed,
         order_by: [desc: t.inserted_at, desc: t.id],
         limit: 1
       )
@@ -129,16 +128,87 @@ defmodule Tymeslot.Payments.PaymentQueries do
   @doc """
   Updates transaction status.
   """
-  @spec update_transaction_status(PaymentTransaction.t(), String.t()) ::
+  @spec update_transaction_status(PaymentTransaction.t(), PaymentTransaction.status()) ::
           {:ok, PaymentTransaction.t()} | {:error, Ecto.Changeset.t()}
   def update_transaction_status(transaction, status) do
     update_transaction(transaction, %{status: status})
   end
 
   @doc """
+  Applies `attrs` to a transaction only while it is still pending, under its
+  row lock, so a concurrent `fail_pending_transaction/2` either sees the
+  change or makes it fail. `{:error, :not_pending}` when the row has left
+  `:pending` (or gone).
+  """
+  @spec update_pending_transaction(PaymentTransaction.t(), map()) ::
+          {:ok, PaymentTransaction.t()} | {:error, :not_pending | Ecto.Changeset.t()}
+  def update_pending_transaction(%PaymentTransaction{id: id}, attrs) do
+    Repo.transaction(fn ->
+      with %PaymentTransaction{} = locked <- lock_pending(id),
+           {:ok, updated} <- locked |> PaymentTransaction.changeset(attrs) |> Repo.update() do
+        updated
+      else
+        nil -> Repo.rollback(:not_pending)
+        {:error, changeset} -> Repo.rollback(changeset)
+      end
+    end)
+  end
+
+  @doc """
+  Marks a pending transaction `:failed`, merging `metadata` into its own, under
+  its row lock. Returns the row as it stood before, whose `stripe_id` is the
+  session a concurrent `update_pending_transaction/2` may have just recorded.
+  `{:error, :not_pending}` when it has left `:pending` already.
+  """
+  @spec fail_pending_transaction(PaymentTransaction.t(), map()) ::
+          {:ok, PaymentTransaction.t()} | {:error, :not_pending | Ecto.Changeset.t()}
+  def fail_pending_transaction(%PaymentTransaction{id: id}, metadata) do
+    Repo.transaction(fn ->
+      with %PaymentTransaction{} = locked <- lock_pending(id),
+           {:ok, _failed} <-
+             locked
+             |> PaymentTransaction.changeset(%{
+               status: :failed,
+               metadata: Map.merge(locked.metadata, metadata)
+             })
+             |> Repo.update() do
+        locked
+      else
+        nil -> Repo.rollback(:not_pending)
+        {:error, changeset} -> Repo.rollback(changeset)
+      end
+    end)
+  end
+
+  defp lock_pending(id) do
+    Repo.one(
+      from(t in PaymentTransaction,
+        where: t.id == ^id and t.status == :pending,
+        lock: "FOR UPDATE"
+      )
+    )
+  end
+
+  @doc """
+  A user's pending transactions, leaving out any whose checkout is still being
+  prepared: no session recorded yet, and inserted less than `preparing_seconds`
+  ago by the database clock.
+  """
+  @spec list_supersedable_pending_transactions(pos_integer(), pos_integer()) ::
+          [PaymentTransaction.t()]
+  def list_supersedable_pending_transactions(user_id, preparing_seconds) do
+    Repo.all(
+      from(t in PaymentTransaction,
+        where: t.user_id == ^user_id and t.status == :pending,
+        where: not (is_nil(t.stripe_id) and t.inserted_at > ago(^preparing_seconds, "second"))
+      )
+    )
+  end
+
+  @doc """
   Gets transactions by status for a specific user.
   """
-  @spec get_transactions_by_status(String.t(), pos_integer()) ::
+  @spec get_transactions_by_status(PaymentTransaction.status(), pos_integer()) ::
           {:ok, [PaymentTransaction.t()]} | {:error, term()}
   def get_transactions_by_status(status, user_id) do
     query =
@@ -164,7 +234,7 @@ defmodule Tymeslot.Payments.PaymentQueries do
     query =
       from(t in PaymentTransaction,
         where: t.user_id == ^user_id,
-        where: t.status == "pending",
+        where: t.status == :pending,
         where: fragment("? ->> 'payment_type' = ?", t.metadata, "subscription"),
         order_by: [desc: t.inserted_at, desc: t.id],
         limit: 1
@@ -197,11 +267,10 @@ defmodule Tymeslot.Payments.PaymentQueries do
   removed.
 
   The snapshot uses `COALESCE` so a value already captured at creation time is
-  never overwritten — it only fills columns that are still null. This closes a
-  retention gap: new rows are not guaranteed to have the snapshot written at
-  creation, so without this fill the counterparty identity would be lost the
-  moment `user_id` is set to nil. The fill mirrors the original backfill
-  migration (`host_email = u.email`, `host_name = u.name`).
+  never overwritten — it only fills columns that are still null. Rows are not
+  guaranteed to have the snapshot written at creation, so without this fill
+  the counterparty identity would be lost the moment `user_id` is set to nil.
+  The fill takes `host_email = u.email` and `host_name = u.name`.
   """
   @spec anonymise_for_host(integer(), DateTime.t()) :: {non_neg_integer(), nil}
   def anonymise_for_host(user_id, now) do
@@ -268,7 +337,7 @@ defmodule Tymeslot.Payments.PaymentQueries do
     cutoff = Keyword.fetch!(opts, :cutoff)
 
     PaymentTransaction
-    |> where([t], t.status == "pending" and t.inserted_at < ^cutoff)
+    |> where([t], t.status == :pending and t.inserted_at < ^cutoff)
     |> filter_products(Keyword.get(opts, :product_identifiers))
     |> filter_payment_type(Keyword.get(opts, :payment_type))
   end

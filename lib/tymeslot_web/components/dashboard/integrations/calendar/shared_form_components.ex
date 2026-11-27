@@ -192,28 +192,132 @@ defmodule TymeslotWeb.Components.Dashboard.Integrations.Calendar.SharedFormCompo
     do: dgettext("dashboard_calendar_providers", "Password / App Password")
 
   @doc """
-  Guidance telling a Nextcloud user where to create an app password.
+  Guidance telling the user where to create the app password their provider
+  insists on: Nextcloud and mailbox.org once two-factor authentication is on,
+  iCloud always. Renders nothing for a provider that takes an ordinary login.
 
-  Shown by both the Nextcloud connect form and the CalDAV reconnect modal, so
-  the two cannot drift apart.
+  Shown by both the connect form and the CalDAV reconnect modal, so the two
+  cannot drift apart. iCloud adds a line to each: on connecting, that revoking
+  the password disconnects Tymeslot; on reconnecting, that a revoked password
+  will not work again, which is the usual reason an iCloud calendar needs
+  reconnecting at all.
   """
-  @spec nextcloud_app_password_hint(map()) :: Phoenix.LiveView.Rendered.t()
-  def nextcloud_app_password_hint(assigns) do
+  attr :provider, :any, required: true, doc: "provider key, as an atom or a string"
+  attr :reconnecting, :boolean, default: false
+
+  @spec app_password_hint(map()) :: Phoenix.LiveView.Rendered.t()
+  def app_password_hint(assigns) do
+    assigns = assign(assigns, :provider, to_string(assigns.provider))
+
     ~H"""
-    <p class="text-sm text-tymeslot-600 leading-relaxed">
-      {raw(
-        dgettext(
-          "dashboard_calendar_providers",
-          "Create an app password in Nextcloud under %{location} and enter it below together with your login name. A login password stops working here once two-factor authentication is switched on.",
-          location:
-            ~s(<span class="font-semibold">) <>
-              dgettext("dashboard_calendar_providers", "Personal settings → Security") <>
-              ~s(</span>)
-        )
-      )}
-    </p>
+    <div :if={@provider in ~w(nextcloud mailbox_org apple)} class="space-y-2">
+      <p class="text-sm text-tymeslot-600 leading-relaxed">{raw(app_password_where(@provider))}</p>
+      <p :if={@provider == "apple"} class="text-sm text-tymeslot-600 leading-relaxed">
+        {apple_password_lifetime(@reconnecting)}
+      </p>
+    </div>
     """
   end
+
+  @apple_account_url "https://account.apple.com"
+
+  @doc """
+  The same guidance for iCloud as `app_password_hint/1`, as three short
+  numbered steps rather than a paragraph, for the onboarding wizard's
+  Apple Calendar form. The second step opens Apple's account page in a new
+  tab, so the form keeps what has been typed into it.
+  """
+  attr :class, :any, default: nil, doc: "layout classes for the list"
+
+  @spec apple_password_steps(map()) :: Phoenix.LiveView.Rendered.t()
+  def apple_password_steps(assigns) do
+    assigns = assign(assigns, :url, @apple_account_url)
+
+    ~H"""
+    <ol class={["onboarding-apple-steps", @class]} data-role="apple-steps">
+      <li>
+        {dgettext(
+          "dashboard_calendar_providers",
+          "iCloud needs an app-specific password, not your Apple ID password."
+        )}
+      </li>
+      <li>
+        <a
+          href={@url}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-baseline gap-1 font-semibold text-turquoise-700 underline underline-offset-2 hover:text-turquoise-800"
+        >
+          {dgettext("dashboard_calendar_providers", "Open your Apple Account")}
+          <.icon
+            name="hero-arrow-top-right-on-square-mini"
+            class="w-4 h-4 self-center shrink-0"
+          />
+        </a>
+        {dgettext(
+          "dashboard_calendar_providers",
+          "Under Sign-In and Security, choose App-Specific Passwords and create one."
+        )}
+      </li>
+      <li>
+        {dgettext(
+          "dashboard_calendar_providers",
+          "Enter your Apple ID email and that password below."
+        )}
+      </li>
+    </ol>
+    """
+  end
+
+  defp app_password_where("nextcloud"),
+    do:
+      dgettext(
+        "dashboard_calendar_providers",
+        "Create an app password in Nextcloud under %{location} and enter it below together with your login name. A login password stops working here once two-factor authentication is switched on.",
+        location: bold(dgettext("dashboard_calendar_providers", "Personal settings → Security"))
+      )
+
+  defp app_password_where("mailbox_org"),
+    do:
+      dgettext(
+        "dashboard_calendar_providers",
+        "If you have two-factor authentication enabled, generate an application-specific password under %{location} on mailbox.org and use that here instead of your regular password.",
+        location: bold(dgettext("dashboard_calendar_providers", "Settings → Security"))
+      )
+
+  defp app_password_where("apple"),
+    do:
+      dgettext(
+        "dashboard_calendar_providers",
+        "iCloud will not accept your Apple ID password here. Generate an %{app_specific_password} at %{link} under %{location}, then enter it below with your Apple ID email.",
+        app_specific_password:
+          bold(dgettext("dashboard_calendar_providers", "app-specific password")),
+        link:
+          ~s(<a href="https://appleid.apple.com" target="_blank" rel="noopener noreferrer" class="font-semibold text-turquoise-600 hover:text-turquoise-700 underline">appleid.apple.com</a>),
+        location:
+          bold(
+            dgettext(
+              "dashboard_calendar_providers",
+              "Sign-In and Security → App-Specific Passwords"
+            )
+          )
+      )
+
+  defp apple_password_lifetime(false),
+    do:
+      dgettext(
+        "dashboard_calendar_providers",
+        "Keep this password for as long as you use Tymeslot. Revoking it, or changing your Apple ID password, disconnects iCloud, and your booking page offers no times until you reconnect."
+      )
+
+  defp apple_password_lifetime(true),
+    do:
+      dgettext(
+        "dashboard_calendar_providers",
+        "If you revoked the old app-specific password or changed your Apple ID password since connecting, the old one will not work again: generate a new one and enter it here."
+      )
+
+  defp bold(text), do: ~s(<span class="font-semibold">) <> text <> ~s(</span>)
 
   attr :form_errors, :map, required: true
   attr :suggested_name, :string, required: true
@@ -287,26 +391,26 @@ defmodule TymeslotWeb.Components.Dashboard.Integrations.Calendar.SharedFormCompo
 
   @spec locked_url_field(map()) :: Phoenix.LiveView.Rendered.t()
   def locked_url_field(assigns) do
+    assigns =
+      assign(assigns, :hint_id, "locked-url-hint-" <> String.replace(assigns.name, ~r/\W+/, "-"))
+
     ~H"""
     <div class="form-field-wrapper">
-      <div class="flex items-center gap-1.5 mb-2">
+      <div class="mb-2">
         <span class="label mb-0">{dgettext("dashboard_calendar_providers", "Server URL")}</span>
-        <span class="text-tymeslot-400 shrink-0">
-          <.icon name="hero-information-circle-mini" class="w-3.5 h-3.5" />
-        </span>
       </div>
       <input type="hidden" name={@name} value={@value} />
-      <div class="relative" title={@tooltip}>
-        <div class="absolute left-4 top-1/2 -translate-y-1/2 text-tymeslot-300 pointer-events-none">
-          <.icon name="hero-lock-closed" class="w-5 h-5" />
-        </div>
-        <input
-          type="text"
-          value={@value}
-          disabled
-          class="input input-with-icon opacity-60 cursor-not-allowed bg-tymeslot-100 text-tymeslot-500"
-        />
-      </div>
+      <%!-- Why it is locked is shown under the field: a disabled control
+           receives no pointer events or focus, so nothing can reveal a hint
+           on it, and touch screens could not anyway. --%>
+      <.input
+        type="text"
+        value={@value}
+        disabled
+        icon="hero-lock-closed"
+        aria-describedby={@hint_id}
+      />
+      <p id={@hint_id} class="mt-2 text-token-xs text-tymeslot-500">{@tooltip}</p>
     </div>
     """
   end

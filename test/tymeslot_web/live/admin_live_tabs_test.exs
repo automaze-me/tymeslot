@@ -38,7 +38,7 @@ defmodule TymeslotWeb.AdminLiveTabsTest do
       end
 
       # The active pill is the one carrying the selected styling.
-      assert html =~ ~r/href="\/admin\/email"[^>]*class="[^"]*bg-turquoise-600/
+      assert html =~ ~r/href="\/admin\/email"[^>]*class="[^"]*bg-turquoise-700/
     end
 
     test "Back to Dashboard navigates rather than patches, as it leaves this LiveView", %{
@@ -51,6 +51,23 @@ defmodule TymeslotWeb.AdminLiveTabsTest do
                ~s(a[href="/dashboard"][data-phx-link="redirect"]),
                "Back to Dashboard"
              )
+    end
+  end
+
+  describe "the installed version" do
+    test "is shown on every tab", %{conn: conn} do
+      version = to_string(Application.spec(:tymeslot, :vsn))
+
+      for path <- [
+            ~p"/admin/authentication",
+            ~p"/admin/email",
+            ~p"/admin/general",
+            ~p"/admin/users"
+          ] do
+        {:ok, lv, _html} = live(conn, path)
+
+        assert lv |> element("#admin-version") |> render() =~ "Version #{version}"
+      end
     end
   end
 end

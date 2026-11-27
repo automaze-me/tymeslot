@@ -7,7 +7,6 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.BookingComponent do
   use Gettext, backend: TymeslotWeb.Gettext
 
   alias Tymeslot.Meetings.Approval
-  alias TymeslotWeb.Live.Scheduling.OrganizerHelpers
   alias TymeslotWeb.Themes.Shared.BookingLabels
   alias TymeslotWeb.Themes.Shared.BookingLocation
   alias TymeslotWeb.Themes.Shared.BookingText
@@ -15,9 +14,13 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.BookingComponent do
   alias TymeslotWeb.Themes.Shared.Components.BookingForm
   alias TymeslotWeb.Themes.Shared.Components.GuestField
   alias TymeslotWeb.Themes.Shared.Components.LocationField
+  alias TymeslotWeb.Themes.Shared.Components.MeetingPrice
+  alias TymeslotWeb.Themes.Shared.Components.VerificationNotice
   alias TymeslotWeb.Themes.Shared.GuestBooking
+  alias TymeslotWeb.Themes.Shared.Journey.Components, as: JourneyComponents
   alias TymeslotWeb.Themes.Shared.Journey.Runtime
   alias TymeslotWeb.Themes.Shared.LocalizationHelpers
+  alias TymeslotWeb.Themes.Shared.SeriesSummary
   alias TymeslotWeb.Themes.Shared.StepEvents
 
   use TymeslotWeb.Components.CoreComponents
@@ -30,14 +33,30 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.BookingComponent do
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
-    assigns = assign(assigns, :navigable_steps, Runtime.navigable_steps(assigns))
-    assigns = assign(assigns, :next_day_end, LocalizationHelpers.booking_next_day_end(assigns))
+    assigns =
+      assign(assigns,
+        navigable_steps: Runtime.navigable_steps(assigns),
+        step_numbers: Runtime.step_numbers(assigns)
+      )
+
+    assigns =
+      assign(assigns,
+        next_day_end: LocalizationHelpers.booking_next_day_end(assigns),
+        series_count: SeriesSummary.pending_count(assigns)
+      )
 
     ~H"""
-    <div class="container quill-container flex-1" data-locale={@locale}>
+    <div
+      class="container quill-container flex-1"
+      data-locale={@locale}
+      id={assigns[:moment] && "#{assigns[:moment]}-step"}
+      data-moment={assigns[:moment]}
+      data-moment-state={assigns[:moment_state]}
+    >
       <.page_layout
         show_steps={true}
         navigable_steps={@navigable_steps}
+        step_numbers={@step_numbers}
         current_step={3}
         slug={@duration}
         username_context={@username_context}
@@ -45,31 +64,46 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.BookingComponent do
         <div class="stack">
           <div class="flex-1 flex items-center justify-center px-4 py-4">
             <div class="w-full">
-              <.glass_morphism_card class="booker-card booking-form-card">
+              <.glass_morphism_card class="booker-card booking-form-card" data-testid="booker-card">
                 <div class="booking-card-body">
-                  <h1 class="section-header booking-heading booking-heading-wrapper">
+                  <JourneyComponents.moment_heading
+                    tag="h1"
+                    moment={assigns[:moment]}
+                    moment_state={assigns[:moment_state]}
+                    focus={assigns[:journey_focus]}
+                    class="section-header booking-heading booking-heading-wrapper"
+                  >
                     {dgettext("booking", "Enter Your Details")}
-                  </h1>
+                  </JourneyComponents.moment_heading>
 
-                  <p class="booking-subtitle text-quill-primary">
+                  <p class="booking-subtitle text-quill-primary" data-testid="chosen-meeting-type">
                     <%= if @organizer_profile do %>
-                      {dgettext("booking", "You're booking a %{duration} meeting with %{name}",
+                      {dgettext("booking", "You're booking %{meeting} (%{duration}) with %{name}",
+                        meeting: @meeting_type.name,
                         duration: BookingText.duration_label(assigns),
                         name: get_organizer_name(@organizer_profile, @username_context)
                       )}
                     <% else %>
-                      {dgettext("booking", "You're booking a %{duration} meeting",
+                      {dgettext("booking", "You're booking %{meeting} (%{duration})",
+                        meeting: @meeting_type.name,
                         duration: BookingText.duration_label(assigns)
                       )}
                     <% end %>
                   </p>
 
-                  <p class="booking-datetime text-quill-secondary">
+                  <p :if={is_nil(@series_count)} class="booking-datetime text-quill-secondary">
                     {LocalizationHelpers.format_booking_datetime(
                       @selected_date,
                       @selected_time,
                       @user_timezone
                     )}
+                  </p>
+                  <p
+                    :if={@series_count}
+                    class="booking-datetime text-quill-secondary"
+                    data-testid="booking-series-summary"
+                  >
+                    {SeriesSummary.summary_line(assigns, @series_count)}
                   </p>
                   <p
                     :if={@next_day_end}
@@ -78,6 +112,13 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.BookingComponent do
                   >
                     {@next_day_end}
                   </p>
+
+                  <MeetingPrice.hint
+                    :if={!@is_rescheduling}
+                    meeting_type={@meeting_type}
+                    currency={@host_currency}
+                    locale={@locale}
+                  />
 
                   <LocationField.location_field
                     :if={BookingLocation.choice_required?(assigns)}
@@ -106,6 +147,8 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.BookingComponent do
                     target={@myself}
                     class="space-y-2"
                     contact_class="booking-inline-fields"
+                    organizer_name={get_organizer_name(@organizer_profile, @username_context)}
+                    privacy_policy_url={BookingForm.privacy_policy_url(assigns[:legal_links])}
                   >
                     <GuestField.guest_field
                       :if={guests_allowed?(assigns)}
@@ -126,6 +169,18 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.BookingComponent do
                     stage={:before}
                   />
 
+                  <VerificationNotice.line meeting_type={@meeting_type} />
+
+                  <SeriesSummary.price
+                    meeting_type={@meeting_type}
+                    currency={@host_currency}
+                    locale={@locale}
+                    rescheduling={@is_rescheduling}
+                    count={@series_count}
+                    seats={SeriesSummary.seats(assigns)}
+                    class="booking-submit-price"
+                  />
+
                   <div class="booking-actions">
                     <.action_button
                       type="button"
@@ -135,9 +190,10 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.BookingComponent do
                       data-intent="back"
                       variant={:secondary}
                       disabled={@submitting}
-                      class="flex-1"
+                      class="flex-1 gap-2"
                     >
-                      ← {dgettext("booking", "Back")}
+                      <.icon name="hero-arrow-left" class="inline-icon" />
+                      {dgettext("booking", "Back")}
                     </.action_button>
 
                     <.loading_button
@@ -146,13 +202,15 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.BookingComponent do
                       id="submit-booking-button"
                       loading={@submitting}
                       loading_text={dgettext("booking", "Verifying...")}
-                      disabled={!OrganizerHelpers.form_valid?(@form)}
                       data-testid="submit-booking"
+                      aria-describedby={SeriesSummary.price_describedby(assigns, @series_count)}
                       data-intent="submit"
                       class="flex-1"
-                      title={get_submit_title(@submitting, @form)}
                     >
-                      {submit_label(@is_rescheduling, @meeting_type)}
+                      {SeriesSummary.submit_label(
+                        assigns,
+                        single_label(@is_rescheduling, @meeting_type)
+                      )}
                     </.loading_button>
                   </div>
                 </div>
@@ -172,7 +230,7 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.BookingComponent do
   # part of this whole feature and the one a visitor reads last — including
   # on a reschedule, which re-enters the approval gate on a gated type just
   # as a fresh submission does.
-  defp submit_label(is_rescheduling, meeting_type) do
+  defp single_label(is_rescheduling, meeting_type) do
     BookingLabels.submit_label(
       is_rescheduling,
       meeting_type,
@@ -185,18 +243,5 @@ defmodule TymeslotWeb.Themes.Quill.Scheduling.Components.BookingComponent do
 
   defp get_organizer_name(organizer_profile, username_context) do
     BookingLabels.organizer_display_name(organizer_profile, username_context)
-  end
-
-  defp get_submit_title(submitting, form) do
-    cond do
-      submitting ->
-        dgettext("booking", "Verifying slot availability and creating your meeting...")
-
-      !OrganizerHelpers.form_valid?(form) ->
-        dgettext("booking", "Please fill in all required fields")
-
-      true ->
-        dgettext("booking", "Click to schedule your meeting")
-    end
   end
 end

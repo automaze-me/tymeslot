@@ -116,9 +116,7 @@ msgstr "Tout se trouve ici"
 #: lib/tymeslot/onboarding/dashboard_tour.ex
 #, elixir-autogen, elixir-format
 msgid "Your calendar is home. Meetings, availability, integrations, and your profile are all one click away."
-msgstr ""
-"Votre calendrier est la page d'accueil. Vos rendez-vous, vos disponibilités, "
-"vos intégrations et votre profil sont à un clic."
+msgstr "Votre calendrier est la page d’accueil. Vos réunions, vos disponibilités, vos intégrations et votre profil sont à un clic."
 
 #: lib/tymeslot/onboarding/dashboard_tour.ex
 #, elixir-autogen, elixir-format
@@ -151,12 +149,12 @@ msgstr "Se retrouver sur Jitsi, kMeet ou Nextcloud Talk"
 #: lib/tymeslot/announcements/catalog.ex
 #, elixir-autogen, elixir-format
 msgid "Three more video providers join Zoom, Google Meet, Teams and MiroTalk in the integrations picker. Point Tymeslot at your own Jitsi or Nextcloud and every booking gets a room of its own: a Talk conversation keeps its lobby shut until the meeting starts, moves when you reschedule and is deleted when you cancel. kMeet needs no setup at all."
-msgstr "Trois fournisseurs vidéo de plus rejoignent Zoom, Google Meet, Teams et MiroTalk dans le sélecteur d'intégrations. Indiquez à Tymeslot votre propre Jitsi ou Nextcloud et chaque réservation obtient sa propre salle : une conversation Talk garde son salon d'attente fermé jusqu'au début du rendez-vous, se déplace quand vous reportez et est supprimée quand vous annulez. kMeet ne demande aucune configuration."
+msgstr "Trois fournisseurs vidéo de plus rejoignent Zoom, Google Meet, Teams et MiroTalk dans le sélecteur d’intégrations. Indiquez à Tymeslot votre propre Jitsi ou Nextcloud et chaque réservation obtient sa propre salle : une conversation Talk garde son salon d’attente fermé jusqu’au début de la réunion, se déplace quand vous reportez et est supprimée quand vous annulez. kMeet ne demande aucune configuration."
 
 #: lib/tymeslot/announcements/catalog.ex
 #, elixir-autogen, elixir-format
 msgid "A meeting type can now offer several places to meet: in person at an address, a video call or a phone call. The person booking picks the one that suits them, and can change it when they reschedule. Offer more than one video service and they choose which one the meeting runs on."
-msgstr "Un type de rendez-vous peut désormais proposer plusieurs lieux : en personne à une adresse, un appel vidéo ou un appel téléphonique. La personne qui réserve choisit celui qui lui convient et peut le changer en reprogrammant. Proposez plusieurs services vidéo et elle choisit celui sur lequel se tient la réunion."
+msgstr "Un type de réunion peut désormais proposer plusieurs lieux : en personne à une adresse, un appel vidéo ou un appel téléphonique. La personne qui réserve choisit celui qui lui convient et peut en changer lors d’un report. Proposez plusieurs services vidéo et elle choisit celui sur lequel se tient la réunion."
 
 #: lib/tymeslot/announcements/catalog.ex
 #, elixir-autogen, elixir-format
@@ -171,4 +169,64 @@ msgstr "Animez webinaires, ateliers et cours"
 #: lib/tymeslot/announcements/catalog.ex
 #, elixir-autogen, elixir-format
 msgid "Turn any meeting type into a group session. Set how many people can join and each slot stays open until it's full, so one booking page can run your webinar, workshop, class or office hours. Everyone books themselves in, gets their own confirmation and calendar invite, and can cancel or reschedule without asking you."
-msgstr "Transformez n'importe quel type de rendez-vous en session de groupe. Fixez le nombre de participants et chaque créneau reste ouvert jusqu'à ce qu'il soit complet, si bien qu'une seule page de réservation suffit pour votre webinaire, atelier, cours ou permanence. Chacun s'inscrit seul, reçoit sa propre confirmation et son invitation de calendrier, et peut annuler ou reporter sans vous solliciter."
+msgstr "Transformez n’importe quel type de réunion en session de groupe. Fixez le nombre de participants et chaque créneau reste ouvert jusqu’à ce qu’il soit complet, si bien qu’une seule page de réservation suffit pour votre webinaire, atelier, cours ou permanence. Chacun s’inscrit seul, reçoit sa propre confirmation et son invitation de calendrier, et peut annuler ou reporter sans vous solliciter."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Two new booking page themes: Folio and Paper"
+msgstr "Deux nouveaux thèmes pour la page de réservation : Folio et Paper"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Folio introduces you before anyone picks a time: a cover image, your portrait, headline and bio, in serif type on one continuous page. Paper does the opposite: one calm card in the colour palette you choose, light or dark, and the time and details on a single screen. Open the Theme page to preview either on your own booking page before you switch."
+msgstr "Folio vous présente avant même qu’on choisisse un horaire : image de couverture, portrait, accroche et biographie, en caractères à empattements sur une seule page continue. Paper prend le contre-pied : une carte sobre dans la palette de couleurs de votre choix, claire ou sombre, avec l’horaire et les détails réunis sur un seul écran. Ouvrez la page Thème pour prévisualiser l’un ou l’autre sur votre propre page de réservation avant de changer."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Polls that invite, confirm and keep you posted"
+msgstr "Des sondages qui invitent, confirment et vous tiennent au courant"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "A poll can be open, so anyone with the link asks for a voting link by email, or invite-only. You can be emailed as votes arrive. After sending you can change the deadline, add times, resend an invitation and remove people; reminders go to invited people who haven't voted. The meeting a poll confirms is yours: everyone on it is a guest, and only you can move or cancel it."
+msgstr "Un sondage peut être ouvert, auquel cas toute personne disposant du lien demande par e-mail un lien de vote, ou réservé aux invités. Vous pouvez recevoir un e-mail à chaque nouveau vote. Après l'envoi, vous pouvez modifier la date limite, ajouter des créneaux, renvoyer une invitation et retirer des personnes ; les rappels sont envoyés aux invités qui n'ont pas encore voté. La réunion qu'un sondage confirme est la vôtre : tous les participants y sont des invités, et vous seul pouvez la déplacer ou l'annuler."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Tymeslot now speaks Spanish"
+msgstr "Tymeslot parle désormais espagnol"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Your dashboard, booking pages and every email are now available in Spanish. Tymeslot follows your browser's language, or you can choose one yourself in Account Settings. People who book you see booking pages and confirmations in their own language too."
+msgstr "Votre tableau de bord, vos pages de réservation et tous les e-mails sont désormais disponibles en espagnol. Tymeslot suit la langue de votre navigateur, ou vous pouvez en choisir une vous-même dans les Paramètres du compte. Les personnes qui réservent avec vous voient aussi les pages de réservation et les confirmations dans leur propre langue."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Book a whole course of sessions at once"
+msgstr "Réservez tout un cycle de séances en une fois"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Clients can now book a series in one go: the same time every week or month, or a set of sessions at times they choose. Each session is a normal booking with its own reminders and links, and a series can be paid upfront. Turn it on for each meeting type, under Series."
+msgstr "Vos clients peuvent désormais réserver une série en une seule fois : à la même heure chaque semaine ou chaque mois, ou plusieurs séances aux horaires de leur choix. Chaque séance est une réservation ordinaire, avec ses propres rappels et liens, et la série peut être réglée à l’avance. Activez-la pour chaque type de réunion, sous Série."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Your dashboard calendar, redesigned"
+msgstr "Le calendrier de votre tableau de bord, repensé"
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "We've redesigned the calendar from the ground up: a fresh look, a clearer layout with more room for your week, and quicker ways to plan, create and change your meetings. Have a look around, or read the docs for a tour of everything that's new."
+msgstr "Nous avons repensé le calendrier de fond en comble : un nouveau look, une mise en page plus claire qui laisse plus de place à votre semaine, et des moyens plus rapides de planifier, créer et modifier vos réunions. Faites le tour, ou lisez la documentation pour découvrir toutes les nouveautés."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "A group meeting type can now take payment. Set a price and each person pays for their own spot when they book, including any guests they bring. Their spot is held while they pay, and if you cancel the session, everyone still booked can be refunded in full."
+msgstr "Un type de réunion de groupe peut désormais être payant. Fixez un prix : chaque personne paie sa place au moment de réserver, ainsi que celle des invités qu’elle amène. Sa place reste bloquée le temps du paiement et, si vous annulez la session, toutes les personnes encore inscrites peuvent bénéficier d’un remboursement intégral."
+
+#: lib/tymeslot/announcements/catalog.ex
+#, elixir-autogen, elixir-format
+msgid "Charge for your group sessions"
+msgstr "Faites payer vos sessions de groupe"

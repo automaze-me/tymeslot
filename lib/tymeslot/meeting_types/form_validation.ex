@@ -34,6 +34,8 @@ defmodule Tymeslot.MeetingTypes.FormValidation do
   alias Tymeslot.Integrations.Calendar
   alias Tymeslot.Integrations.Calendar.Management
   alias Tymeslot.Integrations.Video
+  alias Tymeslot.MeetingTypes.LocationOption
+  alias Tymeslot.MeetingTypes.SeriesSettings
   alias Tymeslot.Profiles
   alias Tymeslot.Utils.UriUtils
   alias Tymeslot.Venues
@@ -51,6 +53,7 @@ defmodule Tymeslot.MeetingTypes.FormValidation do
           | :no_writable_calendars
           | :invalid_availability_schedule
           | :group_bookings_not_allowed
+          | :recurring_bookings_not_allowed
           | atom()
 
   @doc """
@@ -60,10 +63,11 @@ defmodule Tymeslot.MeetingTypes.FormValidation do
   write: 1 when creating. Only a write raising the limit above both it and 1
   needs group-bookings access.
   """
-  @spec check(integer(), map(), pos_integer()) :: :ok | {:error, error()}
-  def check(user_id, attrs, current_max_participants \\ 1) do
+  @spec check(integer(), map(), pos_integer(), atom() | nil) :: :ok | {:error, error()}
+  def check(user_id, attrs, current_max_participants \\ 1, current_series_mode \\ nil) do
     with :ok <- gate_custom_fields(user_id, attrs),
          :ok <- gate_group_bookings(user_id, attrs, current_max_participants),
+         :ok <- gate_series(user_id, attrs, current_series_mode),
          :ok <- gate_payment(user_id, attrs),
          :ok <- validate_availability_schedule(attrs, user_id),
          :ok <- validate_video_integration(attrs, user_id),
@@ -92,7 +96,7 @@ defmodule Tymeslot.MeetingTypes.FormValidation do
 
   defp validate_video_locations(locations, user_id) do
     locations
-    |> Enum.filter(&(location_field(&1, "kind") == "video"))
+    |> Enum.filter(&(kind(&1) == {:ok, :video}))
     |> Enum.flat_map(&video_integration_ids/1)
     |> Enum.reduce_while(:ok, fn id, :ok ->
       case video_integration_active?(id, user_id) do
@@ -109,7 +113,7 @@ defmodule Tymeslot.MeetingTypes.FormValidation do
   defp validate_venues(locations, user_id) do
     ids =
       locations
-      |> Enum.filter(&(location_field(&1, "kind") == "in_person"))
+      |> Enum.filter(&(kind(&1) == {:ok, :in_person}))
       |> Enum.flat_map(&(&1 |> location_field("venue_ids") |> List.wrap()))
       |> Enum.reject(&(&1 in [nil, ""]))
 
@@ -138,6 +142,10 @@ defmodule Tymeslot.MeetingTypes.FormValidation do
       ids -> ids
     end
   end
+
+  # The kind is a string in posted params and an atom in params built from a
+  # stored option, so both are read.
+  defp kind(location), do: location |> location_field("kind") |> LocationOption.parse_kind()
 
   defp location_field(location, key) when is_map(location) do
     Map.get(location, key) || Map.get(location, String.to_existing_atom(key))
@@ -233,6 +241,19 @@ defmodule Tymeslot.MeetingTypes.FormValidation do
   end
 
   defp gate_group_bookings(_user_id, _attrs, _current), do: :ok
+
+  # Switching a series on needs access; changing the settings of a series that
+  # is already on, or switching it off, never does, so a host who lost Pro
+  # keeps what they set up.
+  defp gate_series(user_id, %{series_mode: mode}, nil) when mode != nil do
+    case Features.check_access(user_id, SeriesSettings.feature()) do
+      :ok -> :ok
+      {:error, :feature_access_checker_failed} = error -> error
+      {:error, _denied} -> {:error, :recurring_bookings_not_allowed}
+    end
+  end
+
+  defp gate_series(_user_id, _attrs, _current), do: :ok
 
   # Mirrors `Features.meeting_payments_allowed?/1`'s yes/no decision
   # (`:stripe_required` counts as allowed: the host has the plan but no

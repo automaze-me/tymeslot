@@ -98,6 +98,9 @@ defmodule TymeslotWeb.Components.Dashboard.Integrations.Calendar.CaldavFamilyCon
           # hidden field above is submitted.
           assert [shown] = Floki.find(doc, "input[type='text'][value='#{url}']")
           assert Floki.attribute(shown, "disabled") != []
+
+          [hint_id] = Floki.attribute(shown, "aria-describedby")
+          assert doc |> Floki.find("##{hint_id}") |> Floki.text() =~ "cannot"
           assert Floki.attribute(shown, "name") == []
         end
       end
@@ -114,6 +117,14 @@ defmodule TymeslotWeb.Components.Dashboard.Integrations.Calendar.CaldavFamilyCon
 
       {apple, _doc} = render_form(:apple)
       assert apple =~ "iCloud will not accept your Apple ID password here."
+    end
+
+    # Revoking the password, or changing the Apple ID password, is the usual
+    # way an iCloud connection breaks, so the owner is told before it happens.
+    test "iCloud warns that revoking the password disconnects the booking page" do
+      {apple, _doc} = render_form(:apple)
+
+      assert apple =~ "Revoking it, or changing your Apple ID password, disconnects iCloud"
     end
 
     test "servers that take an ordinary login show no app-password hint" do

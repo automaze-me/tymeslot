@@ -132,7 +132,7 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.QueueWiring do
 
   # The columns a local change may describe. Everything else on the cache row —
   # notably `organiser`, `attachments`, `links` and `provider_metadata` — is
-  # server-sourced, so the queue neither writes it nor, now, erases it.
+  # server-sourced, so the queue neither writes nor erases it.
   @content_fields ~w(summary description location timezone visibility colour
                      attendees reminders recurrence_rule recurrence_exceptions
                      provider_event_id etag raw_ical)a
@@ -141,8 +141,8 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.QueueWiring do
   # exactly the columns present here and leaves every other one on the existing
   # row untouched. So a field is supplied only when the local change actually
   # carried one. A queued delete, whose callers pass `%{}`, therefore writes
-  # nothing but the queue marker, where it used to null the `etag`,
-  # `provider_event_id` and `raw_ical` the replay needs to address the event.
+  # nothing but the queue marker, leaving the `etag`, `provider_event_id` and
+  # `raw_ical` the replay needs to address the event.
   #
   # The retry bookkeeping is reset deliberately: a new tag is a new intent, and
   # the attempt count and last error belong to the intent it replaces.
@@ -155,22 +155,42 @@ defmodule Tymeslot.Integrations.Calendar.CalDAV.QueueWiring do
       calendar_integration_id: integration.id,
       provider: integration.provider,
       # Only meaningful on a first insert, since the upsert never replaces it.
-      # The booking collection is where `ClientManager.booking_client/1` wrote
-      # the event this tag is retrying, so it is the collection the row belongs
-      # in; the integration's first configured path is not the same thing
-      # whenever the booking calendar is not the first one.
+      # The booking collection, not the first configured path (see
+      # `OfflineQueue`'s `collection_path/2`).
       provider_calendar_id: CalendarPathResolver.resolve(integration),
       synced_at: now,
       sync_state: sync_state_for(action),
       sync_attempts: 0,
       sync_last_attempt_at: now,
       sync_last_error: nil,
-      sync_deferred_since: nil,
-      created_by_tymeslot: true
+      sync_deferred_since: nil
     }
+    |> Map.merge(ownership_attrs(meeting, action))
     |> Map.merge(content_attrs(event_data))
+    |> Map.merge(reminders_change_attrs(event_data))
     |> Map.merge(timing_attrs(event_data))
   end
+
+  # The row holds the reminders a change left, not whether it changed them,
+  # and an empty list cannot say which: a row cached before the sync read
+  # alarms holds none whatever its document says. So a change that carries
+  # reminders marks the row, and the replay sends them even when it removed
+  # every one (`OfflineQueue`). A change without them leaves the mark alone:
+  # a rename queued behind a reminder edit that has not reached the server
+  # yet must not hide it. A successful replay clears it
+  # (`QueueQueries.mark_synced/3`).
+  defp reminders_change_attrs(%{reminders: _reminders}), do: %{sync_reminders_changed: true}
+  defp reminders_change_attrs(_event_data), do: %{}
+
+  # A meeting's event is a booking, and an event the grid is creating is
+  # Tymeslot's own, so both are marked. Any other grid write is about an
+  # event the cache row already describes, and leaves the row's flag as it
+  # is: marking an organiser's edit of somebody else's event would hide it
+  # from the agenda for good (a sync never clears the flag) and grant its
+  # replay the `:keep_local` force-write over the owner's own changes.
+  defp ownership_attrs(%MeetingSchema{}, _action), do: %{created_by_tymeslot: true}
+  defp ownership_attrs(_grid_target, :create), do: %{created_by_tymeslot: true}
+  defp ownership_attrs(_grid_target, _action), do: %{}
 
   # Carried straight through when present. `status` and `transparency` are
   # converted rather than copied, and are dropped when nil because both columns

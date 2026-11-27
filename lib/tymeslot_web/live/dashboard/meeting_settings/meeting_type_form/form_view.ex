@@ -2,16 +2,16 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FormView do
   @moduledoc """
   Markup for the meeting type form.
 
-  Extracted from `MeetingTypeForm` so that module stays focused on lifecycle
-  and event routing, matching how `CalendarSettings.ComponentView` sits behind
-  `CalendarSettingsComponent`. `form/1` receives the component's assigns
-  unchanged (its `render/1` delegates straight to it), so LiveView change
-  tracking is preserved.
+  `MeetingTypeForm` keeps to lifecycle and event routing; the markup lives here,
+  as `CalendarSettings.ComponentView` sits behind `CalendarSettingsComponent`.
+  `form/1` receives the component's assigns unchanged (its `render/1` delegates
+  straight to it), so LiveView change tracking is preserved.
 
   The sections are grouped into five panels behind a tab bar, one panel shown
   at a time. Inactive panels are hidden with CSS rather than conditionally
   rendered, preserving the custom-questions component's state across tab
-  switches.
+  switches. The Details panel's fields render from `DetailsPanel`, and the
+  tab strip's tabs (labels, error dots, disabled state) come from `FormTabs`.
 
   A new meeting type uses the same form. Auto-save needs a record to save
   into, so until it exists only the Details panel renders, the other tabs are
@@ -21,8 +21,7 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FormView do
   use TymeslotWeb, :html
   use Gettext, backend: TymeslotWeb.Gettext
 
-  alias Tymeslot.Meetings.Guests
-  alias Tymeslot.Validation.Constraints
+  alias TymeslotWeb.Dashboard.Languages.TranslationStatus
   alias TymeslotWeb.Dashboard.MeetingSettings.Helpers
   alias TymeslotWeb.Dashboard.MeetingSettings.PageVisibility
 
@@ -31,6 +30,10 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FormView do
     Autosave,
     AvailabilitySection,
     CustomQuestionsSection,
+    DetailsPanel,
+    EmailVerificationSection,
+    FixedDatesSection,
+    FormTabs,
     GroupBookingsSection,
     GroupRules,
     GuestsSection,
@@ -39,8 +42,11 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FormView do
     LocationsSection,
     PaymentsSection,
     QuestionEditorComponent,
+    SchedulingRulesSection,
+    SeriesHandlers,
+    SeriesSection,
+    SessionHandlers,
     ShowAsFreeSection,
-    SlotIntervalField,
     VisibilitySection
   }
 
@@ -48,30 +54,20 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FormView do
   alias TymeslotWeb.Live.Shared.FormValidationHelpers
 
   import ApprovalSection, only: [approval_section: 1]
+  import DetailsPanel, only: [details_panel: 1]
+  import EmailVerificationSection, only: [email_verification_section: 1]
   import AvailabilitySection, only: [availability_section: 1]
+  import FixedDatesSection, only: [fixed_dates_section: 1]
   import GroupBookingsSection, only: [group_bookings_section: 1]
   import GuestsSection, only: [guests_section: 1]
   import LimitsSection, only: [limits_section: 1]
+  import SchedulingRulesSection, only: [scheduling_rules_section: 1]
+  import SeriesSection, only: [series_section: 1]
   import ShowAsFreeSection, only: [show_as_free_section: 1]
   import PaymentsSection, only: [payments_section: 1]
   import VisibilitySection, only: [visibility_section: 1]
   import TymeslotWeb.Dashboard.MeetingSettings.Components.BookingComponents
   import TymeslotWeb.Components.Shared.ReminderPicker, only: [reminder_picker: 1]
-
-  # Which form-error fields surface an indicator on which tab. Errors on
-  # fields absent here (e.g. :base) render below the panels and need no dot.
-  @tab_error_fields %{
-    "details" => [:name, :duration, :slot_interval, :description, :icon],
-    "location" => [:locations, :video_integration, :calendar_integration, :target_calendar],
-    "booking" => [
-      :payment_required,
-      :price_cents,
-      :max_participants,
-      :last_spots_threshold,
-      :approval_window_hours
-    ],
-    "reminders" => [:reminder_config]
-  }
 
   @tabs_id "meeting-type-form-tabs"
 
@@ -87,7 +83,17 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FormView do
     assigns =
       assign(assigns,
         tabs_id: @tabs_id,
-        create_hint_id: "meeting-type-form-#{assigns.id}-create-hint"
+        create_hint_id: "meeting-type-form-#{assigns.id}-create-hint",
+        translation_status:
+          if(assigns.is_edit,
+            do:
+              TranslationStatus.build(
+                assigns.profile,
+                :meeting_types,
+                :meeting_type,
+                assigns.type
+              )
+          )
       )
 
     ~H"""
@@ -99,13 +105,15 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FormView do
         class="space-y-6"
         novalidate
       >
+        <TranslationStatus.strip status={@translation_status} />
+
         <div class="space-y-2">
           <.tab_bar
             id={@tabs_id}
             aria_label={dgettext("dashboard_meeting_form", "Meeting type settings")}
             active_tab={@active_tab}
             target={@myself}
-            tabs={form_tabs(@form_errors, @is_edit, @create_hint_id)}
+            tabs={FormTabs.tabs(@form_errors, @is_edit, @create_hint_id)}
           />
           <p
             :if={!@is_edit}
@@ -125,133 +133,14 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FormView do
           hidden={@active_tab != "details"}
           class={panel_class(@active_tab, "details")}
         >
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <.input
-              name="meeting_type[name]"
-              label={dgettext("dashboard_meeting_form", "Name")}
-              value={Map.get(@form_data, "name", if(@type, do: @type.name, else: ""))}
-              required
-              maxlength={Constraints.name_length_opts()[:max]}
-              placeholder={dgettext("dashboard_meeting_form", "e.g., Quick Chat")}
-              phx-change="validate_meeting_type"
-              phx-debounce="500"
-              phx-target={@myself}
-              errors={
-                FormValidationHelpers.field_errors(@form_errors, :name)
-                |> Enum.map(&Helpers.format_errors/1)
-              }
-              icon="hero-tag"
-            />
-
-            <div>
-              <.input
-                type="number"
-                name="meeting_type[duration]"
-                label={dgettext("dashboard_meeting_form", "Duration (minutes)")}
-                value={
-                  Map.get(@form_data, "duration", if(@type, do: @type.duration_minutes, else: "30"))
-                }
-                min={Constraints.duration_minutes_opts()[:greater_than_or_equal_to]}
-                max={Constraints.duration_minutes_opts()[:less_than_or_equal_to]}
-                required
-                placeholder="30"
-                phx-change="validate_meeting_type"
-                phx-debounce="500"
-                phx-target={@myself}
-                errors={
-                  FormValidationHelpers.field_errors(@form_errors, :duration)
-                  |> Enum.map(&Helpers.format_errors/1)
-                }
-                icon="hero-clock"
-              />
-              <p class="mt-1 text-token-sm text-tymeslot-600">
-                {dgettext(
-                  "dashboard_meeting_form",
-                  "Enter a duration between %{min} and %{max} minutes",
-                  min: Constraints.duration_minutes_opts()[:greater_than_or_equal_to],
-                  max: Constraints.duration_minutes_opts()[:less_than_or_equal_to]
-                )}
-              </p>
-            </div>
-          </div>
-
-          <% slot_interval_value =
-            Map.get(
-              @form_data,
-              "slot_interval",
-              if(@type, do: @type.slot_interval_minutes, else: "")
-            ) %>
-          <% slot_interval_custom? = SlotIntervalField.custom?(assigns, slot_interval_value) %>
-          <div>
-            <.input
-              type="select"
-              name="meeting_type[slot_interval]"
-              label={dgettext("dashboard_meeting_form", "Booking slot interval")}
-              value={
-                if(slot_interval_custom?,
-                  do: SlotIntervalField.custom_interval_option(),
-                  else: slot_interval_value
-                )
-              }
-              options={SlotIntervalField.options(slot_interval_value, slot_interval_custom?)}
-              phx-change="validate_meeting_type"
-              phx-target={@myself}
-              errors={
-                if(slot_interval_custom?,
-                  do: [],
-                  else:
-                    FormValidationHelpers.field_errors(@form_errors, :slot_interval)
-                    |> Enum.map(&Helpers.format_errors/1)
-                )
-              }
-              icon="hero-adjustments-horizontal"
-            />
-            <%!-- The number input carries the same param name as the select, so
-                  whichever control is on screen is the one that posts the value
-                  and the two can never disagree about what is stored. --%>
-            <div :if={slot_interval_custom?} class="mt-2">
-              <.input
-                type="number"
-                name="meeting_type[slot_interval]"
-                label={dgettext("dashboard_meeting_form", "Custom interval (minutes)")}
-                value={slot_interval_value}
-                min={Constraints.slot_interval_minutes_range().first}
-                max={Constraints.slot_interval_minutes_range().last}
-                step="1"
-                phx-change="validate_meeting_type"
-                phx-debounce="500"
-                phx-target={@myself}
-                errors={
-                  FormValidationHelpers.field_errors(@form_errors, :slot_interval)
-                  |> Enum.map(&Helpers.format_errors/1)
-                }
-                icon="hero-adjustments-horizontal"
-              />
-            </div>
-            <p class="mt-1 text-token-sm text-tymeslot-600">
-              {SlotIntervalField.hint(slot_interval_value, Map.get(@form_data, "duration"))}
-            </p>
-          </div>
-
-          <.input
-            name="meeting_type[description]"
-            label={dgettext("dashboard_meeting_form", "Description (optional)")}
-            value={Map.get(@form_data, "description", if(@type, do: @type.description, else: ""))}
-            maxlength={Constraints.description_max_length()}
-            placeholder={dgettext("dashboard_meeting_form", "Brief description of this meeting type")}
-            phx-change="validate_meeting_type"
-            phx-debounce="500"
-            phx-target={@myself}
-            errors={
-              FormValidationHelpers.field_errors(@form_errors, :description)
-              |> Enum.map(&Helpers.format_errors/1)
-            }
-            icon="hero-document-text"
-          />
-
-          <.icon_picker
-            selected_icon={@selected_icon}
+          <.details_panel
+            form_data={@form_data}
             form_errors={@form_errors}
+            type={@type}
+            group_bookings_enabled={@group_bookings_enabled}
+            custom_input_mode={@custom_input_mode}
+            selected_icon={@selected_icon}
+            translation_status={@translation_status}
             myself={@myself}
           />
         </.card>
@@ -273,6 +162,7 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FormView do
             venues={@venues}
             form_id={@id}
             group_bookings_enabled={@group_bookings_enabled}
+            translation_status={@translation_status}
             errors={
               @form_errors
               |> FormValidationHelpers.field_errors(:locations)
@@ -308,6 +198,7 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FormView do
             :if={@payments_feature_enabled}
             charges_enabled={@payments_charges_enabled}
             group_bookings_enabled={@group_bookings_enabled}
+            requires_email_verification={@requires_email_verification}
             payment_required={@payment_required}
             payment_price={@payment_price}
             currency={@payment_currency}
@@ -324,26 +215,81 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FormView do
             max_participants={@max_participants}
             show_seat_availability={@show_seat_availability}
             last_spots_threshold={@last_spots_threshold}
-            payment_required={@payment_required}
             blocker={
               GroupRules.enable_blocker(%{
+                type: @type,
                 group_bookings_allowed: @group_bookings_allowed,
-                payment_required: @payment_required,
-                payments_charges_enabled: @payments_charges_enabled,
                 requires_approval: @requires_approval,
-                locations: @locations
+                requires_email_verification: @requires_email_verification,
+                extra_lengths: Map.get(@form_data, "extra_lengths", []),
+                locations: @locations,
+                fixed_dates: @fixed_dates,
+                offered_time_rows: @offered_time_rows
               })
             }
             allowed={@group_bookings_allowed}
+            dates_planned={
+              SessionHandlers.dates_planned?(%{
+                fixed_dates: @fixed_dates,
+                session_rows: @session_rows
+              })
+            }
             form_id={@id}
             current_user={@current_user}
             form_errors={@form_errors}
             myself={@myself}
           />
 
+          <.series_section
+            series={@series}
+            allowed={@recurring_bookings_allowed}
+            type={@type}
+            fixed_dates={@fixed_dates}
+            requires_email_verification={@requires_email_verification}
+            booking_window_days={
+              SchedulingRulesSection.booking_window_days(
+                @scheduling_rules,
+                @schedules,
+                @selected_availability_schedule_id
+              )
+            }
+            booking_limits={@booking_limits}
+            group={@group_bookings_enabled}
+            allow_guests={@allow_guests}
+            payment_required={@payment_required}
+            payment_price={@payment_price}
+            payment_currency={@payment_currency}
+            form_id={@id}
+            current_user={@current_user}
+            form_errors={@form_errors}
+            myself={@myself}
+          />
+
+          <.fixed_dates_section
+            fixed_dates={@fixed_dates}
+            group={@group_bookings_enabled}
+            is_edit={@is_edit}
+            sessions={@session_rows}
+            offered_times={@offered_time_rows}
+            new_offered_time={@new_offered_time}
+            offered_time_error={@offered_time_error}
+            offered_time_notice={@offered_time_notice}
+            timezone={@host_timezone}
+            new_session={@new_session}
+            session_error={@session_error}
+            session_notice={@session_notice}
+            confirming_session_id={@confirming_session_id}
+            confirming_seat_refunds={@confirming_seat_refunds}
+            editing_session={@editing_session}
+            form_id={@id}
+            myself={@myself}
+          />
+
           <.guests_section
             allow_guests={@allow_guests}
-            max_guests={Guests.max_guests()}
+            guest_limit={@guest_limit}
+            group_bookings_enabled={@group_bookings_enabled}
+            form_errors={@form_errors}
             myself={@myself}
           />
 
@@ -359,6 +305,18 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FormView do
             myself={@myself}
           />
 
+          <.email_verification_section
+            requires_email_verification={@requires_email_verification}
+            payment_required={@payment_required}
+            series_enabled={@series.series_mode != nil}
+            errors={
+              @form_errors
+              |> FormValidationHelpers.field_errors(:requires_email_verification)
+              |> Enum.map(&Helpers.format_errors/1)
+            }
+            myself={@myself}
+          />
+
           <.availability_section
             schedules={@schedules}
             default_schedule_name={@default_schedule_name}
@@ -366,16 +324,33 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FormView do
             myself={@myself}
           />
 
+          <.scheduling_rules_section
+            scheduling_rules={@scheduling_rules}
+            schedules={@schedules}
+            selected_availability_schedule_id={@selected_availability_schedule_id}
+            form_errors={@form_errors}
+            series={@recurring_bookings_allowed and @series.series_mode != nil}
+            myself={@myself}
+          />
+
           <.limits_section
             booking_limits={@booking_limits}
             week_start={@week_start}
+            series_notes={
+              if @recurring_bookings_allowed,
+                do: SeriesHandlers.limit_notes(@series, @booking_limits),
+                else: []
+            }
             myself={@myself}
           />
 
           <.visibility_section
             type={@type}
             parent={@parent_myself}
+            group={@group_bookings_enabled}
+            username={@username}
             pages={PageVisibility.rows(@username, @booking_pages, @page_memberships, @type)}
+            pages_editable={@pages_editable}
           />
         </.card>
 
@@ -395,6 +370,7 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FormView do
             form_id={@id}
             allowed={@custom_questions_allowed}
             current_user={@current_user}
+            translation_status={@translation_status}
           />
         </.card>
 
@@ -499,54 +475,6 @@ defmodule TymeslotWeb.Dashboard.MeetingSettings.MeetingTypeForm.FormView do
       <% end %>
     </div>
     """
-  end
-
-  # Until the meeting type exists only Details can be used; the others point
-  # at the hint saying why.
-  defp form_tabs(form_errors, is_edit, create_hint_id) do
-    tabs = [
-      %{
-        id: "details",
-        label: dgettext("dashboard_meeting_form", "Details"),
-        icon: "hero-pencil-square"
-      },
-      %{
-        id: "location",
-        label: dgettext("dashboard_meeting_form", "Location & Calendar"),
-        icon: "hero-map-pin"
-      },
-      %{
-        id: "booking",
-        label: dgettext("dashboard_meeting_form", "Booking Rules"),
-        icon: "hero-adjustments-horizontal"
-      },
-      %{
-        id: "questions",
-        label: dgettext("dashboard_meeting_form", "Questions"),
-        icon: "hero-chat-bubble-left-right"
-      },
-      %{
-        id: "reminders",
-        label: dgettext("dashboard_meeting_form", "Reminders"),
-        icon: "hero-bell"
-      }
-    ]
-
-    Enum.map(tabs, fn tab ->
-      disabled? = not is_edit and tab.id != "details"
-
-      Map.merge(tab, %{
-        error: tab_has_errors?(form_errors, tab.id),
-        disabled: disabled?,
-        describedby: if(disabled?, do: create_hint_id)
-      })
-    end)
-  end
-
-  defp tab_has_errors?(form_errors, tab_id) do
-    @tab_error_fields
-    |> Map.get(tab_id, [])
-    |> Enum.any?(&(FormValidationHelpers.field_errors(form_errors, &1) != []))
   end
 
   defp panel_class(active_tab, panel_id) do

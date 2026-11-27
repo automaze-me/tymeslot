@@ -15,20 +15,31 @@ defmodule TymeslotWeb.Themes.Shared.Components.ThemeShell do
     * `extensions/1`: the extensions configured under `:theme_extensions`
       (on the managed instance, the branding banner and the analytics
       beacon), which the theme places after its content. They receive
-      `theme_id`, `organizer_user_id`, `should_show_branding`, and
-      `demo_mode` when the page assigned one.
+      `theme_id`, `organizer_user_id`, `should_show_branding`,
+      `owner_preview` (the organiser viewing their own page through a
+      verified preview token), and `demo_mode` when the page assigned one.
 
-  Everything between them is the theme's: Quill and Rhythm lay their pages
+  Everything between them is the theme's: the shipped themes lay their pages
   out as a grid (`.booker-page`) holding a content area and the extensions
   as its footer row; the fixture theme puts all three straight inside the
-  root. `booker_hook_classes_test.exs` holds every registered theme's booking
-  page to the obligations.
+  root.
+
+  After the extensions, and outside their `show_extensions` guard, every
+  wrapper renders the organiser's legal links
+  (`Shared.Components.LegalLinks.footer/1`). The wrapper draws it rather
+  than `theme_shell/1`, because the shell's last child is the theme's own
+  page grid, sized to the viewport: a footer after it would fall below the
+  fold and off the grid's background, so it goes in the grid instead.
+
+  `booker_hook_classes_test.exs` holds every registered theme's booking page
+  to the obligations.
   """
 
   use Phoenix.Component
 
   alias Tymeslot.Locales
   alias TymeslotWeb.Layouts
+  alias TymeslotWeb.Themes.Shared.Components.CalendarRefusedNotice
   alias TymeslotWeb.Themes.Shared.ThemeStyle
 
   import TymeslotWeb.Components.LanguageSwitcher, only: [language_switcher: 1]
@@ -61,8 +72,17 @@ defmodule TymeslotWeb.Themes.Shared.Components.ThemeShell do
   attr :show_language_switcher, :boolean, default: false
   attr :owner_preview, :boolean, default: false
 
+  attr :locales, :list,
+    default: nil,
+    doc: "the locales the switcher lists (`%{code:, name:}`), every supported one when nil"
+
+  attr :refused_calendars, :list,
+    default: [],
+    doc: "names of the organiser's refused calendars, given only when the organiser is viewing"
+
   @doc """
-  The owner-preview notice and the language switcher. The switcher renders
+  The owner-preview notice, the organiser's refused-calendar notice and the
+  language switcher. The switcher renders
   only when the page has a locale and tracks its dropdown; a page that
   decided not to show it keeps the container, hidden.
   """
@@ -70,6 +90,7 @@ defmodule TymeslotWeb.Themes.Shared.Components.ThemeShell do
   def chrome(assigns) do
     ~H"""
     <.banner owner_preview={@owner_preview} />
+    <CalendarRefusedNotice.notice names={@refused_calendars} />
     <%= if @locale && @language_dropdown_open != nil do %>
       <div class={[
         @language_class,
@@ -78,7 +99,7 @@ defmodule TymeslotWeb.Themes.Shared.Components.ThemeShell do
       ]}>
         <.language_switcher
           locale={@locale}
-          locales={Locales.supported()}
+          locales={@locales || Locales.supported()}
           dropdown_open={@language_dropdown_open}
         />
       </div>
@@ -89,6 +110,11 @@ defmodule TymeslotWeb.Themes.Shared.Components.ThemeShell do
   attr :theme_id, :string, required: true, doc: "the rendering theme's catalogue id"
   attr :organizer_user_id, :integer, default: nil
   attr :should_show_branding, :boolean, default: false
+
+  attr :owner_preview, :boolean,
+    default: false,
+    doc: "the organiser's own preview of their page, not a visitor's view"
+
   attr :demo_mode, :boolean, doc: "handed to the extensions only when given"
 
   @doc "The configured theme extensions, handed this component's assigns."

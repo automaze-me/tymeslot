@@ -42,7 +42,7 @@ defmodule TymeslotWeb.Live.Themes.DefaultPagesJourneyTest do
         organizer_user_id: user.id,
         organizer_name: user.name,
         attendee_timezone: "Etc/UTC",
-        status: "confirmed"
+        status: :confirmed
       )
 
     %{profile: profile, meeting: meeting}
@@ -65,7 +65,38 @@ defmodule TymeslotWeb.Live.Themes.DefaultPagesJourneyTest do
     {:ok, _view, confirmed} = live(conn, to)
     assert confirmed =~ ~s(data-page="cancel_confirmed")
     assert confirmed =~ "Meeting Cancelled"
-    assert Repo.get!(MeetingSchema, m.id).status == "cancelled"
+    assert Repo.get!(MeetingSchema, m.id).status == :cancelled
+  end
+
+  @tag :capture_log
+  test "cancelling emails the cancellation to both the host and the attendee", %{
+    conn: conn,
+    profile: p,
+    meeting: m
+  } do
+    # The real emails, rendered and handed to the Swoosh test adapter.
+    stub_with(Tymeslot.EmailServiceMock, Tymeslot.Emails.EmailService)
+    Application.put_env(:swoosh, :shared_test_process, self())
+    on_exit(fn -> Application.delete_env(:swoosh, :shared_test_process) end)
+
+    {:ok, view, _html} = live(conn, "/#{p.username}/meeting/#{m.uid}/cancel")
+
+    {:error, {:redirect, _redirect}} =
+      view |> element("[data-testid='cancel-meeting']") |> render_click()
+
+    assert %{failure: 0} = Oban.drain_queue(queue: :emails, with_recursion: true)
+
+    host_email = m.organizer_email
+    attendee_email = m.attendee_email
+
+    assert_received {:email, %Swoosh.Email{to: [{_name, ^host_email}]} = to_host}
+    assert_received {:email, %Swoosh.Email{to: [{_name, ^attendee_email}]} = to_attendee}
+    refute_received {:email, _another}
+
+    assert to_host.subject =~ ~r/^Meeting Cancelled - .+ with #{Regex.escape(m.attendee_name)}$/
+
+    assert to_attendee.subject =~
+             ~r/^Meeting Cancelled - .+ with #{Regex.escape(m.organizer_name)}$/
   end
 
   @tag :capture_log
@@ -79,7 +110,7 @@ defmodule TymeslotWeb.Live.Themes.DefaultPagesJourneyTest do
     kept = view |> element("[data-testid='keep-meeting']") |> render_click()
     assert kept =~ "Great! Your meeting is still scheduled as planned."
     refute kept =~ "Yes, Cancel Meeting"
-    assert Repo.get!(MeetingSchema, m.id).status == "confirmed"
+    assert Repo.get!(MeetingSchema, m.id).status == :confirmed
   end
 
   @tag :capture_log
@@ -93,6 +124,6 @@ defmodule TymeslotWeb.Live.Themes.DefaultPagesJourneyTest do
     assert {:error, {:live_redirect, %{to: to}}} =
              view |> element("[data-testid='reschedule-choose-time']") |> render_click()
 
-    assert to == "/#{p.username}?reschedule_meeting_uid=#{m.uid}"
+    assert to == "/#{p.username}?locale=en&reschedule_meeting_uid=#{m.uid}"
   end
 end

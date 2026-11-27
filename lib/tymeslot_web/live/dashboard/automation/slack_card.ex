@@ -5,7 +5,6 @@ defmodule TymeslotWeb.Dashboard.Automation.SlackCard do
 
   alias Tymeslot.Slack.SlackIntegrationSchema
   alias TymeslotWeb.Components.Dashboard.Integrations.Shared.IntegrationCard
-  alias TymeslotWeb.Components.Icons.IconComponents
   alias TymeslotWeb.Dashboard.Automation.Helpers, as: AutomationHelpers
 
   attr :integration, :map, required: true
@@ -49,7 +48,7 @@ defmodule TymeslotWeb.Dashboard.Automation.SlackCard do
       notice={notice(@status, @integration, @paused)}
       notice_tone={notice_tone(@status, @paused)}
     >
-      <:icon><IconComponents.icon name={:slack} class="w-6 h-6" /></:icon>
+      <:icon><.icon name="brand-slack" class="w-6 h-6" /></:icon>
       <:last_activity :if={@status != :pending_oauth && @integration.last_triggered_at}>
         {dgettext("dashboard_automation_chat", "Last triggered: %{time}",
           time: AutomationHelpers.format_datetime(@integration.last_triggered_at, @time_format)
@@ -69,7 +68,7 @@ defmodule TymeslotWeb.Dashboard.Automation.SlackCard do
         </.action_button>
         <%!-- Restarts OAuth from scratch for an install still waiting on a channel. --%>
         <.action_button
-          :if={@status == :pending_oauth && @integration.app_mode == "oauth" && @on_reconnect}
+          :if={@status == :pending_oauth && @integration.app_mode == :oauth && @on_reconnect}
           variant={:secondary}
           size={:sm}
           icon="hero-arrow-path"
@@ -119,13 +118,14 @@ defmodule TymeslotWeb.Dashboard.Automation.SlackCard do
         <%!-- OAuth installs only, once a channel is set. Available while paused:
              the owner can always disconnect. --%>
         <.icon_button
-          :if={@on_disconnect && @integration.app_mode == "oauth" && @integration.channel_id}
+          :if={@on_disconnect && @integration.app_mode == :oauth && @integration.channel_id}
           icon="hero-no-symbol"
           variant={:warning}
           label={dgettext("dashboard_automation_chat", "Disconnect Slack")}
           phx-click={@on_disconnect}
         />
         <.icon_button
+          id={"slack-delete-#{@integration.id}"}
           icon="hero-trash"
           variant={:danger}
           label={dgettext("dashboard_automation_chat", "Delete %{name}", name: @integration.name)}
@@ -182,7 +182,7 @@ defmodule TymeslotWeb.Dashboard.Automation.SlackCard do
   # Renders the human-readable destination for the integration: workspace and
   # channel for OAuth installs, or "Custom webhook" with channel hint for
   # pasted Incoming Webhook URLs.
-  defp location_label(%{app_mode: "oauth"} = integration) do
+  defp location_label(%{app_mode: :oauth} = integration) do
     workspace = integration.team_name || dgettext("dashboard_automation_chat", "Slack workspace")
 
     case integration.channel_name do
@@ -197,7 +197,7 @@ defmodule TymeslotWeb.Dashboard.Automation.SlackCard do
     end
   end
 
-  defp location_label(%{app_mode: "webhook_url"} = integration) do
+  defp location_label(%{app_mode: :webhook_url} = integration) do
     case integration.webhook_channel_hint do
       nil ->
         dgettext("dashboard_automation_chat", "Custom webhook")

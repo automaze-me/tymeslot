@@ -607,6 +607,7 @@ msgid "The calendar server took too long to respond. Tymeslot will retry automat
 msgstr "O servidor de calendário demorou demais para responder. O Tymeslot vai tentar de novo automaticamente."
 
 #: lib/tymeslot/integrations/calendar/shared/error_handler.ex
+#: lib/tymeslot/integrations/calendar/shared/error_messages.ex
 #, elixir-autogen, elixir-format
 msgid "The calendar service encountered an error. Please try again later."
 msgstr "O serviço de calendário encontrou um erro. Tente novamente mais tarde."
@@ -801,3 +802,28 @@ msgstr "O mailbox.org sempre usa este servidor CalDAV, por isso o endereço não
 #, elixir-autogen, elixir-format
 msgid "mailbox.org connection successful"
 msgstr "Conexão com o mailbox.org bem-sucedida"
+
+#: lib/tymeslot/integrations/calendar/shared/error_messages.ex
+#, elixir-autogen, elixir-format
+msgid "%{provider} refused the change. The connection is working, but the calendar would not accept this request."
+msgstr "%{provider} recusou a alteração. A conexão está funcionando, mas o calendário não aceitou esta requisição."
+
+#: lib/tymeslot/integrations/calendar/domain/management.ex
+#, elixir-autogen, elixir-format
+msgid "Your calendar connection does not allow Tymeslot to add bookings to it. Please reconnect the integration and allow Tymeslot to create and edit events."
+msgstr "A conexão do seu calendário não permite que o Tymeslot adicione agendamentos a ele. Reconecte a integração e permita que o Tymeslot crie e edite eventos."
+
+#: lib/tymeslot/workers/sync_caldav_calendar_worker.ex
+#, elixir-autogen, elixir-format
+msgid "Nextcloud refused the stored app password. It was most likely revoked, or the account password was changed. Create a new app password and reconnect."
+msgstr "O Nextcloud recusou a senha de app armazenada. Provavelmente ela foi revogada, ou a senha da conta foi alterada. Crie uma nova senha de app e reconecte."
+
+#: lib/tymeslot/workers/sync_caldav_calendar_worker.ex
+#, elixir-autogen, elixir-format
+msgid "iCloud refused the stored app-specific password. It was most likely revoked, or your Apple ID password was changed, which revokes every app-specific password. Generate a new one and reconnect."
+msgstr "O iCloud recusou a senha específica do app armazenada. Provavelmente ela foi revogada, ou a senha do seu Apple ID foi alterada, o que revoga todas as senhas específicas de apps. Gere uma nova e reconecte."
+
+#: lib/tymeslot/integrations/calendar/shared/error_messages.ex
+#, elixir-autogen, elixir-format
+msgid "%{provider} did not respond in time. If the server is only reachable from your organisation's network or over a VPN, Tymeslot cannot connect to it: ask your administrator to make its calendar address reachable from the internet. Otherwise the server may be busy, so try again in a few minutes."
+msgstr "O %{provider} não respondeu a tempo. Se o servidor só puder ser acessado pela rede da sua organização ou por VPN, o Tymeslot não consegue se conectar a ele: peça ao seu administrador para tornar o endereço do calendário acessível pela internet. Caso contrário, o servidor pode estar sobrecarregado; tente de novo em alguns minutos."

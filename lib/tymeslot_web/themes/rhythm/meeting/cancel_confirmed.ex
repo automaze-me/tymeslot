@@ -5,12 +5,22 @@ defmodule TymeslotWeb.Themes.Rhythm.Meeting.CancelConfirmed do
   use Phoenix.Component
   use Gettext, backend: TymeslotWeb.Gettext
 
+  use TymeslotWeb.Components.CoreComponents, only: [icon: 1]
+
   alias Phoenix.LiveView.JS
+  alias Tymeslot.ContentTranslations.AttendeeTexts
   alias TymeslotWeb.Themes.Rhythm.Scheduling.Wrapper
 
   attr :theme_tokens, :any, required: true
+  attr :meeting, :map, default: nil, doc: "the cancelled meeting"
   attr :locale, :string, required: true
   attr :language_dropdown_open, :boolean, required: true
+  attr :offered_locales, :list, default: nil
+  attr :legal_links, :map, required: true
+
+  attr :booking_path, :string,
+    required: true,
+    doc: "the booking page to send the guest back to (`PathHandlers.meeting_booking_path/2`)"
 
   @doc """
   Renders the cancel confirmed page in Rhythm theme style.
@@ -22,9 +32,11 @@ defmodule TymeslotWeb.Themes.Rhythm.Meeting.CancelConfirmed do
       theme_tokens={@theme_tokens}
       locale={@locale}
       language_dropdown_open={@language_dropdown_open}
+      offered_locales={assigns[:offered_locales]}
+      legal_links={@legal_links}
       show_language_switcher={true}
     >
-      <div class="scheduling-box booker-card">
+      <div class="scheduling-box booker-card" data-testid="rhythm-cancel-confirmed">
         <div class="slide-container">
           <div class="slide active">
             <div class="slide-content confirmation-slide">
@@ -32,20 +44,23 @@ defmodule TymeslotWeb.Themes.Rhythm.Meeting.CancelConfirmed do
                 <div class="confirmation-header-section">
                   <div class="success-badge">
                     <div class="success-badge-inner">
-                      <svg class="success-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                          stroke-width="3"
-                          d="M5 13l4 4L19 7"
-                        />
-                      </svg>
+                      <.icon name="hero-check" class="success-icon stroke-3" />
                     </div>
                   </div>
 
                   <h1 class="confirmation-headline">
                     {dgettext("booking_manage", "Meeting Cancelled")}
                   </h1>
+                  <p
+                    :if={
+                      assigns[:meeting] &&
+                        AttendeeTexts.text(@meeting, :meeting_type, assigns[:locale]) not in [nil, ""]
+                    }
+                    class="confirmation-subject"
+                    data-testid="chosen-meeting-type"
+                  >
+                    {AttendeeTexts.text(@meeting, :meeting_type, assigns[:locale])}
+                  </p>
 
                   <p class="confirmation-message">
                     {dgettext("booking_manage", "Your meeting has been successfully cancelled.")}
@@ -55,14 +70,7 @@ defmodule TymeslotWeb.Themes.Rhythm.Meeting.CancelConfirmed do
                 <div class="meeting-ticket">
                   <div class="ticket-body">
                     <div class="email-confirmation">
-                      <svg class="email-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                          stroke-width="2"
-                          d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
-                        />
-                      </svg>
+                      <.icon name="hero-envelope" class="email-icon" />
                       <span>
                         <strong>{dgettext(
                           "booking_manage",
@@ -75,7 +83,7 @@ defmodule TymeslotWeb.Themes.Rhythm.Meeting.CancelConfirmed do
 
                 <div class="confirmation-actions">
                   <button
-                    phx-click={JS.navigate("/")}
+                    phx-click={JS.navigate(@booking_path)}
                     class="action-button-primary action-button-full-width"
                     type="button"
                   >

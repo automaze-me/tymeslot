@@ -23,6 +23,12 @@ defmodule Tymeslot.Integrations.Calendar.Google.EventMapper do
     needs_action: "needsAction"
   }
 
+  # Event fields an edit's body carries over from the stored event because
+  # `format_event_data/1` never writes them. Attachments are not among them:
+  # Google only accepts them alongside `supportsAttachments=true`.
+  @unmodelled_fields ~w(extendedProperties source guestsCanInviteOthers guestsCanModify
+                        guestsCanSeeOtherGuests anyoneCanAddSelf)
+
   @doc """
   Formats internal event data into a Google Calendar API event body.
 
@@ -81,21 +87,48 @@ defmodule Tymeslot.Integrations.Calendar.Google.EventMapper do
   def requires_conference_data_version?(_other), do: false
 
   @doc """
+  Marks `body` as Tymeslot's unless `event_data` says the event belongs to
+  someone else (`created_by_tymeslot: false`, which the calendar grid sends
+  for an event it did not create). Anything that does not say so is a
+  booking or an event Tymeslot is creating, and is marked: a booking whose
+  mark was dropped would be read back by the next sync as an external event.
+  """
+  @spec put_provenance(map(), map()) :: map()
+  def put_provenance(body, %{created_by_tymeslot: false}), do: body
+  def put_provenance(body, _event_data), do: add_tymeslot_fingerprint(body)
+
+  @doc """
   Adds Tymeslot provenance markers to a Google Calendar event body.
 
-  Sets `source` and `extendedProperties` so events created by Tymeslot
-  can be identified later during sync.
+  Sets `source` and `extendedProperties.private.createdBy` so events created
+  by Tymeslot can be identified later during sync. Other properties already
+  in the body's `extendedProperties` are kept.
   """
   @spec add_tymeslot_fingerprint(map()) :: map()
   def add_tymeslot_fingerprint(body) do
-    # The instance that created the event, not the hosted service: a
-    # self-hoster's Google events used to point their attendees at a site
-    # they have nothing to do with.
+    properties = body["extendedProperties"] || %{}
+    private = Map.put(properties["private"] || %{}, "createdBy", "tymeslot")
+
+    # The instance that created the event, not the hosted service, so a
+    # self-hoster's attendees are pointed at their own site.
     Map.merge(body, %{
       "source" => %{"title" => "Tymeslot", "url" => UrlBuilder.base_url()},
-      "extendedProperties" => %{"private" => %{"createdBy" => "tymeslot"}}
+      "extendedProperties" => Map.put(properties, "private", private)
     })
   end
+
+  @doc """
+  Copies onto `body` the fields of the event as Google last gave it
+  (`event_data[:provider_metadata]`, the cached raw event) that Tymeslot does
+  not model. `events.update` is a `PUT`, so a field left out of its body is
+  reset: other apps' `extendedProperties` would be deleted and the guest
+  permissions returned to Google's defaults on every edit.
+  """
+  @spec carry_unmodelled_fields(map(), map()) :: map()
+  def carry_unmodelled_fields(body, %{provider_metadata: %{} = stored}),
+    do: Map.merge(Map.take(stored, @unmodelled_fields), body)
+
+  def carry_unmodelled_fields(body, _event_data), do: body
 
   # A recurring instance's id is its series id plus the original start,
   # `<id>_YYYYMMDD` or `<id>_YYYYMMDDTHHMMSSZ`. It is already a Google id, and
@@ -143,7 +176,7 @@ defmodule Tymeslot.Integrations.Calendar.Google.EventMapper do
   # --- Private helpers ---
 
   defp extract_event_fields(event_data) do
-    timezone = get_field_value(event_data, :timezone)
+    timezone = write_timezone(event_data)
 
     %{
       "summary" => get_field_value(event_data, :summary),
@@ -164,6 +197,19 @@ defmodule Tymeslot.Integrations.Calendar.Google.EventMapper do
       "visibility" => map_visibility(get_field_value(event_data, :visibility)),
       "attendees" => build_attendees(event_data)
     }
+  end
+
+  # Google refuses a recurring timed event whose start names no zone
+  # ("Missing time zone definition for start time"): it steps the series in
+  # one. A series written without a zone is a series in UTC, which is how its
+  # instants already read, so that is the zone it is given.
+  defp write_timezone(event_data) do
+    case {get_field_value(event_data, :timezone), get_field_value(event_data, :recurrence_rule),
+          get_field_value(event_data, :start_time)} do
+      {zone, _rule, _start} when is_binary(zone) and zone != "" -> zone
+      {_none, rule, %DateTime{}} when is_binary(rule) and rule != "" -> "Etc/UTC"
+      {zone, _rule, _start} -> zone
+    end
   end
 
   defp build_attendees(event_data) do
@@ -249,22 +295,29 @@ defmodule Tymeslot.Integrations.Calendar.Google.EventMapper do
   defp stringify_keys(list) when is_list(list), do: Enum.map(list, &stringify_keys/1)
   defp stringify_keys(other), do: other
 
-  # Reminders sync to Google as explicit overrides (`useDefault: false`). When no
-  # reminders are present the key is omitted entirely, so Google applies the
-  # calendar's default reminders. The canonical inbound shape is
-  # `%{method: :popup | :email, minutes_before: integer}`.
+  # Reminders sync to Google as explicit overrides (`useDefault: false`). An
+  # empty list is ambiguous: a booking or a new event that chose none, and a
+  # synced event on the calendar's defaults (which the sync caches as none),
+  # both carry `[]`, and both want Google's defaults, so the key is left out
+  # and Google applies them (on an update's `PUT` as on a create). Only an
+  # edit that takes every reminder off marks its payload `:reminders_cleared`,
+  # and that is sent as an empty override list, which Google keeps as none.
+  # The canonical inbound shape is `%{method: :popup | :email, minutes_before:
+  # integer}`.
   defp maybe_add_reminders(base_data, event_data) do
     case get_field_value(event_data, :reminders) do
       reminders when is_list(reminders) and reminders != [] ->
-        Map.put(base_data, "reminders", %{
-          "useDefault" => false,
-          "overrides" => Enum.map(reminders, &reminder_override/1)
-        })
+        Map.put(base_data, "reminders", reminders_body(reminders))
 
       _none ->
-        base_data
+        if get_field_value(event_data, :reminders_cleared) == true,
+          do: Map.put(base_data, "reminders", reminders_body([])),
+          else: base_data
     end
   end
+
+  defp reminders_body(reminders),
+    do: %{"useDefault" => false, "overrides" => Enum.map(reminders, &reminder_override/1)}
 
   # Reminder maps reach here either atom-keyed (freshly built in the create/edit
   # flow) or string-keyed (round-tripped through the JSONB cache column). Key

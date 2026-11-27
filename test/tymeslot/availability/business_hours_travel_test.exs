@@ -132,7 +132,7 @@ defmodule Tymeslot.Availability.BusinessHoursTravelTest do
       config =
         config(%{
           travel_periods: berlin_trip(),
-          overrides: [%{date: @wednesday, schedule_id: 1, override_type: "unavailable"}]
+          overrides: [%{date: @wednesday, schedule_id: 1, override_type: :unavailable}]
         })
 
       assert window_on(@wednesday, 1, config) == nil
@@ -146,7 +146,7 @@ defmodule Tymeslot.Availability.BusinessHoursTravelTest do
             %{
               date: @wednesday,
               schedule_id: 1,
-              override_type: "custom_hours",
+              override_type: :custom_hours,
               start_time: ~T[13:00:00],
               end_time: ~T[15:00:00]
             }
@@ -267,7 +267,7 @@ defmodule Tymeslot.Availability.BusinessHoursTravelTest do
       config =
         config(%{
           travel_periods: berlin_trip(),
-          overrides: [%{date: @wednesday, schedule_id: 1, override_type: "unavailable"}]
+          overrides: [%{date: @wednesday, schedule_id: 1, override_type: :unavailable}]
         })
 
       refute BusinessHours.business_day?(@wednesday, 1, config)

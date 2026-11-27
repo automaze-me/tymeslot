@@ -14,6 +14,7 @@ defmodule TymeslotWeb.Themes.Shared.Components.MeetingPageBodies do
   import TymeslotWeb.Themes.Shared.Components.MeetingDetails, only: [meeting_detail_rows: 1]
 
   alias Phoenix.LiveView.JS
+  alias Tymeslot.ContentTranslations.AttendeeTexts
   alias TymeslotWeb.Themes.Shared.PathHandlers
 
   attr :meeting, :map, required: true
@@ -21,6 +22,10 @@ defmodule TymeslotWeb.Themes.Shared.Components.MeetingPageBodies do
   attr :locale, :string, required: true
   attr :loading, :boolean, default: false
   attr :meeting_kept, :boolean, default: false
+
+  attr :booking_path, :string,
+    required: true,
+    doc: "the booking page to send the guest back to (`PathHandlers.meeting_booking_path/2`)"
 
   @spec cancel(map()) :: Phoenix.LiveView.Rendered.t()
   def cancel(%{meeting_kept: true} = assigns) do
@@ -39,7 +44,7 @@ defmodule TymeslotWeb.Themes.Shared.Components.MeetingPageBodies do
       <button
         type="button"
         class="manage-page__button manage-page__button--primary"
-        phx-click={JS.navigate("/")}
+        phx-click={JS.navigate(@booking_path)}
       >
         {dgettext("booking_manage", "Done")}
       </button>
@@ -124,6 +129,10 @@ defmodule TymeslotWeb.Themes.Shared.Components.MeetingPageBodies do
   attr :organizer_profile, :map, default: nil
   attr :locale, :string, required: true
 
+  attr :booking_path, :string,
+    required: true,
+    doc: "the booking page to send the guest back to (`PathHandlers.meeting_booking_path/2`)"
+
   @spec cancel_confirmed(map()) :: Phoenix.LiveView.Rendered.t()
   def cancel_confirmed(assigns) do
     ~H"""
@@ -141,7 +150,7 @@ defmodule TymeslotWeb.Themes.Shared.Components.MeetingPageBodies do
       <button
         type="button"
         class="manage-page__button manage-page__button--primary"
-        phx-click={JS.navigate("/")}
+        phx-click={JS.navigate(@booking_path)}
       >
         {dgettext("booking_manage", "Schedule a New Meeting")}
       </button>
@@ -198,6 +207,7 @@ defmodule TymeslotWeb.Themes.Shared.Components.MeetingPageBodies do
         organizer_profile={@organizer_profile}
         locale={@locale}
         organizer_name={@meeting.organizer_name}
+        meeting_type={AttendeeTexts.text(@meeting, :meeting_type, assigns[:locale])}
       />
     </section>
     """

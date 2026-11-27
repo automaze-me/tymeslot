@@ -3,7 +3,7 @@ defmodule TymeslotWeb.Test.FixtureTheme.Scheduling.Wrapper do
   The fixture theme's wrapper: the shared `ThemeShell` with no background
   and no page grid of its own. The chrome, the step and the theme
   extensions sit straight inside the booker root, which proves the shell's
-  obligations need none of Quill's and Rhythm's layout. It renders the
+  obligations need none of the shipped themes' layout. It renders the
   page's logo and cover media when the spec resolves them, which only the
   showcase theme's does, since it borrows these pages.
   """
@@ -11,19 +11,26 @@ defmodule TymeslotWeb.Test.FixtureTheme.Scheduling.Wrapper do
 
   alias Tymeslot.ThemeCustomizations.Tokens
   alias Tymeslot.Themes.Catalog
-  alias TymeslotWeb.Themes.Shared.Components.ThemeShell
+  alias TymeslotWeb.Themes.Shared.Components.{LegalLinks, ThemeShell}
 
   import TymeslotWeb.Themes.Shared.Customization.Helpers, only: [prepare_wrapper_assigns: 1]
 
   attr :theme_tokens, :any, default: nil
   attr :locale, :string, default: nil
   attr :current_state, :atom, default: nil
+  attr :offered_locales, :list, default: nil, doc: "the locale codes the organiser offers"
   attr :language_dropdown_open, :boolean, default: nil
   attr :organizer_user_id, :integer, default: nil
   attr :should_show_branding, :boolean, default: false
   attr :show_language_switcher, :boolean, default: nil
   attr :owner_preview, :boolean, default: false
+  attr :refused_calendars, :list, default: []
   attr :demo_mode, :boolean, doc: "handed to the theme extensions only when given"
+
+  attr :legal_links, :map,
+    required: true,
+    doc: "the organiser's legal links (`Profiles.public_legal_links/1`), or nil for none"
+
   slot :inner_block, required: true
 
   @spec fixture_wrapper(map()) :: Phoenix.LiveView.Rendered.t()
@@ -44,11 +51,13 @@ defmodule TymeslotWeb.Test.FixtureTheme.Scheduling.Wrapper do
       theme_tokens={@theme_tokens}
     >
       <ThemeShell.chrome
+        locales={@language_locales}
         language_class="fixture-theme-language"
         locale={@locale}
         language_dropdown_open={@language_dropdown_open}
         show_language_switcher={@show_language_switcher}
         owner_preview={@owner_preview}
+        refused_calendars={@refused_calendars}
       />
       <img :if={@cover} src={@cover.src} alt="" data-testid="theme-cover" />
       <img :if={@logo} src={@logo.src} alt="" data-testid="theme-logo" />
@@ -57,8 +66,10 @@ defmodule TymeslotWeb.Test.FixtureTheme.Scheduling.Wrapper do
         theme_id={@theme_id}
         organizer_user_id={@organizer_user_id}
         should_show_branding={@should_show_branding}
+        owner_preview={@owner_preview}
         {Map.take(assigns, [:demo_mode])}
       />
+      <LegalLinks.footer links={@legal_links} />
     </ThemeShell.theme_shell>
     """
   end

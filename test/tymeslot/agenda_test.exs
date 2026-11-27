@@ -134,19 +134,61 @@ defmodule Tymeslot.AgendaTest do
 
       assert [%{who: "Solo Sam"}] = entries(Agenda.day_agenda(user, "Etc/UTC"))
     end
+
+    test "names no one for a meeting the host manages", %{user: user, tomorrow: tomorrow} do
+      booking(user, at(tomorrow, ~T[12:00:00]), title: "Planning", managed_by_host: true)
+
+      assert [%{title: "Planning", who: nil, who_email: nil}] =
+               entries(Agenda.day_agenda(user, "Etc/UTC"))
+    end
   end
 
   describe "day_agenda/2 deduplication and filtering" do
-    test "drops external events that are our own synced bookings", %{
-      user: user,
-      tomorrow: tomorrow
-    } do
+    # The flag is also set on events the organiser drew on the grid, on another
+    # instance's bookings, and on foreign events an older release stamped while
+    # editing them. All of those are real appointments in the calendar.
+    test "keeps an event marked as Tymeslot's that none of the user's bookings mirrors",
+         %{user: user, tomorrow: tomorrow} do
       external_event(user, at(tomorrow, ~T[12:00:00]),
+        summary: "Drawn on the grid",
+        provider_event_id: "grid-evt",
+        created_by_tymeslot: true
+      )
+
+      assert titles(Agenda.day_agenda(user, "Etc/UTC")) == ["Drawn on the grid"]
+    end
+
+    test "drops the synced copy of a booking held back by a pending reschedule request",
+         %{user: user, tomorrow: tomorrow} do
+      slot = at(tomorrow, ~T[12:00:00])
+
+      booking(user, slot,
+        title: "Voided by reschedule request",
+        provider_event_id: "evt-voided",
+        reschedule_requested_at: DateTime.utc_now()
+      )
+
+      external_event(user, slot,
         summary: "Synced copy",
+        provider_event_id: "evt-voided",
         created_by_tymeslot: true
       )
 
       assert Day.empty?(Agenda.day_agenda(user, "Etc/UTC"))
+    end
+
+    test "keeps an event that only another organiser's booking mirrors",
+         %{user: user, tomorrow: tomorrow} do
+      slot = at(tomorrow, ~T[12:00:00])
+
+      booking(insert(:user), slot,
+        title: "Someone else's booking",
+        provider_event_id: "evt-shared"
+      )
+
+      external_event(user, slot, summary: "In my calendar", provider_event_id: "evt-shared")
+
+      assert titles(Agenda.day_agenda(user, "Etc/UTC")) == ["In my calendar"]
     end
 
     test "drops external events matching a booking's provider_event_id",
@@ -235,8 +277,8 @@ defmodule Tymeslot.AgendaTest do
     end
 
     test "excludes pending and cancelled bookings", %{user: user, tomorrow: tomorrow} do
-      booking(user, at(tomorrow, ~T[12:00:00]), title: "Pending", status: "pending")
-      booking(user, at(tomorrow, ~T[13:00:00]), title: "Cancelled", status: "cancelled")
+      booking(user, at(tomorrow, ~T[12:00:00]), title: "Pending", status: :pending)
+      booking(user, at(tomorrow, ~T[13:00:00]), title: "Cancelled", status: :cancelled)
 
       assert Day.empty?(Agenda.day_agenda(user, "Etc/UTC"))
     end
@@ -354,86 +396,6 @@ defmodule Tymeslot.AgendaTest do
     end
   end
 
-  describe "entry_for_grid_event/2" do
-    test "describes a booking projection as a Tymeslot entry with its attendee" do
-      booking = %Tymeslot.CalendarGrid.BookingEvent{
-        id: "booking-m1",
-        meeting_id: "m1",
-        summary: "Discovery call",
-        start_at: ~U[2026-07-02 23:30:00Z],
-        end_at: ~U[2026-07-03 00:00:00Z],
-        attendee_name: "Ada Lovelace",
-        attendee_email: "ada@example.com",
-        join_url: "https://zoom.us/j/1",
-        location: " "
-      }
-
-      entry = Agenda.entry_for_grid_event(booking, "Europe/Berlin")
-
-      assert %Entry{
-               id: "meeting-m1",
-               source: :tymeslot,
-               title: "Discovery call",
-               who: "Ada Lovelace",
-               who_email: "ada@example.com",
-               join_url: "https://zoom.us/j/1",
-               location: nil,
-               target: {:meeting, "m1"},
-               all_day?: false
-             } = entry
-
-      # The day is the organiser's local one: 23:30 UTC is already the 3rd in Berlin.
-      assert entry.day == ~D[2026-07-03]
-    end
-
-    test "describes a provider event, leaving a missing title for the caller to label" do
-      event = %{
-        id: 42,
-        uid: "uid-42",
-        calendar_integration_id: 7,
-        summary: nil,
-        all_day: false,
-        start_at: ~U[2026-07-02 09:00:00Z],
-        end_at: ~U[2026-07-02 10:00:00Z],
-        location: "Room 3B",
-        video_link: "https://meet.example.com/x",
-        organiser: %{"displayName" => "Sam Rivera"},
-        colour: "blueberry"
-      }
-
-      assert %Entry{
-               id: "event-42",
-               source: :external,
-               title: nil,
-               day: ~D[2026-07-02],
-               location: "Room 3B",
-               join_url: "https://meet.example.com/x",
-               who: "Sam Rivera",
-               colour: "blueberry",
-               target: {:external, 7, "uid-42"}
-             } = Agenda.entry_for_grid_event(event, "Etc/UTC")
-    end
-
-    test "holds an all-day event by its dates, ending at the midnight after the last" do
-      event = %{
-        id: 43,
-        all_day: true,
-        start_date: ~D[2026-07-02],
-        end_date: ~D[2026-07-04],
-        start_at: nil,
-        end_at: nil,
-        summary: "Offsite"
-      }
-
-      entry = Agenda.entry_for_grid_event(event, "Etc/UTC")
-
-      assert entry.all_day?
-      assert entry.day == ~D[2026-07-02]
-      assert entry.start_at == ~U[2026-07-02 00:00:00Z]
-      assert entry.end_at == ~U[2026-07-04 00:00:00Z]
-    end
-  end
-
   describe "Entry.covers?/3" do
     test "a same-day timed entry covers only its day" do
       entry = timed_entry(~D[2026-07-02], ~U[2026-07-02 11:00:00Z])
@@ -511,7 +473,7 @@ defmodule Tymeslot.AgendaTest do
   defp entry_integration_id(%Entry{target: {:external, id, _uid}}, _day), do: id
 
   defp booking(user, start, opts) do
-    {status, opts} = Keyword.pop(opts, :status, "confirmed")
+    {status, opts} = Keyword.pop(opts, :status, :confirmed)
 
     insert(
       :meeting,

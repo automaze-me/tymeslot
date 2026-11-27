@@ -26,12 +26,14 @@ defmodule TymeslotWeb.MeetingRequestLive do
 
   require Logger
 
+  alias Tymeslot.BookingSeries
   alias Tymeslot.Infrastructure.Logging.LogFormat
   alias Tymeslot.Meetings.Approval
   alias Tymeslot.Meetings.ApprovalToken
   alias Tymeslot.Meetings.MeetingState
   alias Tymeslot.Security.RateLimiter
   alias TymeslotWeb.Helpers.ClientIP
+  alias TymeslotWeb.Live.Shared.RateLimit
   alias TymeslotWeb.MeetingRequestLive.View
 
   @impl Phoenix.LiveView
@@ -46,6 +48,7 @@ defmodule TymeslotWeb.MeetingRequestLive do
      |> assign(:token, nil)
      |> assign(:choosing, :approve)
      |> assign(:meeting, nil)
+     |> assign(:series_sessions, nil)
      |> assign(:state, :invalid)}
   end
 
@@ -76,16 +79,29 @@ defmodule TymeslotWeb.MeetingRequestLive do
   defp load_request(socket, token) do
     case ApprovalToken.verify(token) do
       {:ok, meeting} ->
-        assign(socket, meeting: meeting, state: state_for(meeting))
+        assign(socket,
+          meeting: meeting,
+          state: state_for(meeting),
+          series_sessions: series_sessions(meeting)
+        )
 
       {:error, reason} ->
         Logger.info("Rejected booking request link", reason: LogFormat.reason(reason))
-        assign(socket, meeting: nil, state: :invalid)
+        assign(socket, meeting: nil, state: :invalid, series_sessions: nil)
     end
   end
 
+  # A session of a series request is answered with every other session of
+  # it (`Tymeslot.BookingSeries.Approval`), so the page lists them all while
+  # it is open, and its outcome speaks of all of them once answered, also
+  # when the page is opened (or reconnects) after the answer.
+  defp series_sessions(meeting) do
+    loaded = BookingSeries.with_request_sessions(meeting)
+    BookingSeries.request_sessions(loaded) || BookingSeries.sessions_requested_with(loaded)
+  end
+
   # `:declined` is the host's own refusal and nothing else. `Approval.declined?/1`
-  # owns that question: `status == "cancelled"` does not answer it, since the
+  # owns that question: `status == :cancelled` does not answer it, since the
   # invitee can withdraw a held request themselves, and neither does
   # `approval_resolved_at`, which an approval stamps as well — a meeting the
   # host approved and later cancelled would otherwise be shown to the invitee
@@ -96,7 +112,7 @@ defmodule TymeslotWeb.MeetingRequestLive do
   # the decline copy.
   #
   # `:lapsed` is a request whose answer deadline has passed while the row is
-  # still `"awaiting_approval"`: the window between the deadline and the
+  # still `:awaiting_approval`: the window between the deadline and the
   # expiry sweep (or a losing race against it) actually running. Telling it
   # apart from `:awaiting` keeps the page from showing a past deadline as if
   # it were still ahead, and from offering Approve/Decline on a request that
@@ -109,10 +125,10 @@ defmodule TymeslotWeb.MeetingRequestLive do
       MeetingState.awaiting_approval?(meeting) ->
         :awaiting
 
-      meeting.status == "confirmed" ->
+      meeting.status == :confirmed ->
         :approved
 
-      meeting.status == "expired" ->
+      meeting.status == :expired ->
         :expired
 
       Approval.declined?(meeting) ->
@@ -157,17 +173,14 @@ defmodule TymeslotWeb.MeetingRequestLive do
   defp answer(socket, nil, _action, _success_state), do: socket
 
   defp answer(socket, meeting, action, success_state) do
-    case RateLimiter.check(:meeting_approval, ClientIP.get(socket)) do
-      :ok ->
-        apply_answer(socket, meeting, action, success_state)
-
-      {:error, :rate_limited, _message} ->
-        put_flash(
-          socket,
-          :error,
-          dgettext("booking_manage", "Too many attempts. Try again in a moment.")
-        )
-    end
+    RateLimit.with_rate_limit(
+      RateLimiter.check(:meeting_approval, ClientIP.get(socket)),
+      socket,
+      fn -> apply_answer(socket, meeting, action, success_state) end,
+      message: dgettext("booking_manage", "Too many attempts. Try again in a moment."),
+      flash: :socket,
+      reply: :socket
+    )
   end
 
   # The meeting in the assigns was read once, when the page connected, and the
@@ -243,7 +256,7 @@ defmodule TymeslotWeb.MeetingRequestLive do
 
       # Another booking took the slot while this request was held, and the
       # partial unique index refused the confirmation
-      # (`MeetingQueries.transition_from_awaiting_approval/2`). The request is
+      # (`MeetingTransitionQueries.transition_from_awaiting_approval/2`). The request is
       # still awaiting an answer, so it is reloaded rather than resolved: the
       # host can still decline it, and approving is what has become
       # impossible.

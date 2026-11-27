@@ -26,6 +26,7 @@ defmodule Tymeslot.Notifications.Email.RescheduleEmails do
   alias Tymeslot.Clock
   alias Tymeslot.Emails.AppointmentBuilder
   alias Tymeslot.Infrastructure.Config
+  alias Tymeslot.Meetings.HostManaged
   alias Tymeslot.Meetings.MeetingState
   alias Tymeslot.Notifications.Email.DeliveryOutcome
   alias Tymeslot.Notifications.Email.MeetingEmails
@@ -106,14 +107,17 @@ defmodule Tymeslot.Notifications.Email.RescheduleEmails do
     do: DateTime.compare(meeting.start_time, parse_datetime(rescheduled_to)) != :eq
 
   defp status_changed?(_meeting, nil), do: false
-  defp status_changed?(meeting, status), do: meeting.status != status
+  defp status_changed?(meeting, status), do: Atom.to_string(meeting.status) != status
 
   # Each copy, the organiser's, the attendee's and each guest's, is claimed
   # for the job, so the guests are told on this run whatever became of the
   # participants' copies, and a retry writes only to whoever was missed.
   defp send_reschedule_emails(meeting, args, job_id) do
     original = Map.get(args, "original")
-    content = meeting |> content(original) |> put_moved_by(args["moved_by"])
+    # The same payload for any view of the meeting: a guest with a language
+    # and timezone of their own is told in those.
+    build = &(&1 |> content(original) |> put_moved_by(args["moved_by"]))
+    content = build.(meeting)
     service = Config.email_service_module()
 
     participants =
@@ -121,22 +125,37 @@ defmodule Tymeslot.Notifications.Email.RescheduleEmails do
         job_id,
         "reschedule",
         meeting.id,
-        fn -> service.send_reschedule_email_to_organizer(content.organizer_email, content) end,
-        fn -> service.send_reschedule_email_to_attendee(content.attendee_email, content) end
+        fn -> organizer_copy(meeting, service, content) end,
+        fn -> attendee_copy(meeting, service, content) end
       )
 
-    guests = notify_guests(meeting, content, original, &DeliveryClaims.once(job_id, &1, &2))
+    once = &DeliveryClaims.once(job_id, &1, &2)
+
+    guests =
+      if original,
+        do: GuestNotifications.notify_rescheduled(meeting, content, build, once),
+        else: GuestNotifications.notify_reapproved(meeting, content, build, once)
 
     # Every copy was attempted; a failure that a retry can fix outweighs a
     # rejected address, so a suppressed attendee never stops a guest's retry.
     DeliveryOutcome.combine("reschedule", [meeting_id: meeting.id], [participants, guests])
   end
 
-  defp notify_guests(meeting, content, nil, once),
-    do: GuestNotifications.notify_reapproved(meeting, content, once)
+  defp organizer_copy(meeting, service, content) do
+    service.send_reschedule_email_to_organizer(
+      content.organizer_email,
+      AppointmentBuilder.organizer_copy(content, meeting)
+    )
+  end
 
-  defp notify_guests(meeting, content, _original, once),
-    do: GuestNotifications.notify_rescheduled(meeting, content, once)
+  # A meeting the host manages (confirmed from a poll) has no booker: the
+  # person in its attendee fields is a guest and hears of the move with the
+  # other guests.
+  defp attendee_copy(meeting, service, content) do
+    if HostManaged.managed?(meeting),
+      do: {:ok, :skipped},
+      else: service.send_reschedule_email_to_attendee(content.attendee_email, content)
+  end
 
   defp content(meeting, nil), do: AppointmentBuilder.for_reapproval(meeting)
 
@@ -149,7 +168,7 @@ defmodule Tymeslot.Notifications.Email.RescheduleEmails do
   end
 
   # A move the host made in their own calendar
-  # (`Tymeslot.Bookings.FollowCalendar.execute/3`): the organiser's copy
+  # (`Tymeslot.Bookings.FollowCalendar.execute/4`): the organiser's copy
   # says so rather than naming the attendee.
   defp put_moved_by(content, "host"), do: Map.put(content, :moved_by, :host)
   defp put_moved_by(content, _attendee), do: content

@@ -4,7 +4,7 @@ defmodule Tymeslot.Validation.Constraints do
 
   This module is the single source of truth for numeric bounds, length limits,
   and Ecto-ready option lists used across schemas and domain modules. The
-  validation architecture has three layers:
+  validation architecture has four layers:
 
   1. **This module** defines the values (bounds, ranges, limits).
   2. **Field validators** (`Tymeslot.Security.FieldValidators.*`) own format
@@ -67,6 +67,14 @@ defmodule Tymeslot.Validation.Constraints do
   def duration_minutes_range, do: 5..1440
 
   @doc """
+  How many durations one meeting type may offer the booker to choose from,
+  its own `duration_minutes` included. Enough for a 15-minute-to-two-hour
+  ladder; beyond that the choice step stops being a quick pick.
+  """
+  @spec max_lengths_per_meeting_type() :: pos_integer()
+  def max_lengths_per_meeting_type, do: 8
+
+  @doc """
   The step a meeting type's duration moves in, in minutes: every duration is
   a whole multiple of it, matching the five-minute grid the slot intervals
   are drawn on.
@@ -108,6 +116,26 @@ defmodule Tymeslot.Validation.Constraints do
   @spec last_spots_threshold_range() :: Range.t()
   def last_spots_threshold_range, do: 1..max_participants_range().last
 
+  @doc """
+  How many guests a meeting type may let one booking bring, when its host
+  sets the number: at least one (no guests at all is the guests switch). Its
+  end is the overall limit on a meeting's guests,
+  `Tymeslot.Meetings.Guests.max_guests/0`, which is also what the host may
+  invite to their own meetings.
+  """
+  @spec guests_per_booking_range() :: Range.t()
+  def guests_per_booking_range, do: 1..25
+
+  @doc """
+  How many guests one booking on the public booking page may bring when the
+  meeting type sets no number of its own (`Tymeslot.Meetings.Guests.limit_for/1`).
+  Lower than the overall limit on purpose: anyone can book, and every guest is
+  sent an email, so a larger number is the host's choice for a type rather
+  than every booking page's default.
+  """
+  @spec default_guests_per_booking() :: pos_integer()
+  def default_guests_per_booking, do: 10
+
   @spec booking_limit_range() :: Range.t()
   def booking_limit_range, do: 1..500
 
@@ -148,6 +176,14 @@ defmodule Tymeslot.Validation.Constraints do
   @spec booking_limit_fields() :: [atom()]
   def booking_limit_fields,
     do: [:max_bookings_per_day, :max_bookings_per_week, :max_bookings_per_month]
+
+  @doc """
+  The scheduling rules an availability schedule sets and a meeting type may
+  override, in the order the editors show them.
+  """
+  @spec scheduling_policy_fields() :: [atom()]
+  def scheduling_policy_fields,
+    do: [:buffer_before_minutes, :buffer_after_minutes, :min_advance_hours, :advance_booking_days]
 
   @doc """
   The scheduling policy applied when no availability schedule can be resolved.
@@ -216,6 +252,12 @@ defmodule Tymeslot.Validation.Constraints do
   @spec last_spots_threshold_opts() :: keyword()
   def last_spots_threshold_opts do
     range = last_spots_threshold_range()
+    [greater_than_or_equal_to: range.first, less_than_or_equal_to: range.last]
+  end
+
+  @spec guests_per_booking_opts() :: keyword()
+  def guests_per_booking_opts do
+    range = guests_per_booking_range()
     [greater_than_or_equal_to: range.first, less_than_or_equal_to: range.last]
   end
 

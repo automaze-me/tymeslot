@@ -20,9 +20,12 @@ defmodule Tymeslot.Emails.CalendarEmailsTravelTest do
   @moduletag :unit
 
   import Tymeslot.Factory
+  import Tymeslot.Test.DirectEmailSends
 
   alias Tymeslot.Availability.Travel
   alias Tymeslot.Emails.EmailService
+
+  setup :allow_direct_sends
 
   setup do
     Application.put_env(:swoosh, :shared_test_process, self())

@@ -24,6 +24,9 @@ defmodule TymeslotWeb.Helpers.PageTitles do
 
   def dashboard_title(:locations), do: section_title(dgettext("dashboard_common", "Locations"))
 
+  def dashboard_title(:languages),
+    do: section_title(dgettext("dashboard_common", "Languages"))
+
   # The calendar is the dashboard's landing mode, so it carries the bare title.
   def dashboard_title(:calendar), do: dgettext("dashboard_common", "Dashboard")
 
@@ -36,7 +39,7 @@ defmodule TymeslotWeb.Helpers.PageTitles do
   def dashboard_title(:automation), do: section_title(dgettext("dashboard_common", "Automation"))
 
   def dashboard_title(action) when action in [:theme, :theme_customization],
-    do: section_title(dgettext("dashboard_common", "Theme"))
+    do: section_title(dgettext("dashboard_common", "Booking pages"))
 
   def dashboard_title(:polls), do: section_title(dgettext("dashboard_common", "Polls"))
   def dashboard_title(:analytics), do: section_title(dgettext("dashboard_common", "Analytics"))

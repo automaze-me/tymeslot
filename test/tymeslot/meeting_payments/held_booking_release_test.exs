@@ -17,18 +17,20 @@ defmodule Tymeslot.MeetingPayments.HeldBookingReleaseTest do
   @moduletag :availability
   @moduletag :integration
 
-  import Mox, only: [stub: 3, verify_on_exit!: 1]
+  import Mox, only: [verify_on_exit!: 1]
   import Tymeslot.AvailabilityTestHelpers
   import Tymeslot.ConfigTestHelpers
 
-  alias Tymeslot.Auth
+  alias Tymeslot.Auth.AccountDeletion
   alias Tymeslot.Availability.Offer
   alias Tymeslot.Infrastructure.AvailabilityCache
   alias Tymeslot.MeetingPayments
+  alias Tymeslot.MeetingPayments.Checkout
   alias Tymeslot.MeetingPayments.ConnectAccountQueries
-  alias Tymeslot.MeetingPayments.StripeAdapterMock
   alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.Security.RateLimiter
+  alias Tymeslot.StripeFixtures
+  alias Tymeslot.StripeStub
   alias Tymeslot.TestMocks
 
   @timezone "Etc/UTC"
@@ -44,9 +46,7 @@ defmodule Tymeslot.MeetingPayments.HeldBookingReleaseTest do
     on_exit(&AvailabilityCache.clear_all/0)
     with_config(:tymeslot, account_deletion_grace_days: 14, account_deletion_hook: nil)
 
-    stub(StripeAdapterMock, :expire_checkout_session, fn session, _opts ->
-      {:ok, %{"id" => session, "status" => "expired"}}
-    end)
+    StripeStub.stub(:expire_checkout_session, StripeFixtures.object("checkout_session_expired"))
 
     %{user: host, profile: profile} =
       create_bookable_profile(
@@ -54,11 +54,11 @@ defmodule Tymeslot.MeetingPayments.HeldBookingReleaseTest do
         hours: %{is_available: true, start_time: ~T[11:00:00], end_time: ~T[12:00:00]}
       )
 
-    {:ok, _account} = ConnectAccountQueries.insert_placeholder(host.id, "ch")
+    {:ok, _account} = ConnectAccountQueries.insert_placeholder(host.id)
     date = next_bookable_weekday()
     meeting = hold_slot(host, date, ~T[11:00:00])
 
-    Phoenix.PubSub.subscribe(Tymeslot.PubSub, MeetingPayments.payment_topic(meeting.id))
+    Phoenix.PubSub.subscribe(Tymeslot.PubSub, Checkout.payment_topic(meeting.id))
 
     # The booking page has already read, and cached, its month view with the
     # slot held.
@@ -76,7 +76,7 @@ defmodule Tymeslot.MeetingPayments.HeldBookingReleaseTest do
   test "asking for account deletion releases the slot and tells the waiting attendee",
        context do
     assert {:ok, _pending} =
-             Auth.request_account_deletion(
+             AccountDeletion.request_account_deletion(
                context.host,
                %{"current_password" => "Password123!"},
                ip: "203.0.113.9",
@@ -89,7 +89,7 @@ defmodule Tymeslot.MeetingPayments.HeldBookingReleaseTest do
   end
 
   defp assert_released(%{meeting: meeting, profile: profile, date: date}) do
-    assert {:ok, %{status: "expired"}} = MeetingQueries.get_meeting(meeting.id)
+    assert {:ok, %{status: :expired}} = MeetingQueries.get_meeting(meeting.id)
     assert_receive :expired, 1_000
     assert bookable?(profile, date)
   end
@@ -99,7 +99,7 @@ defmodule Tymeslot.MeetingPayments.HeldBookingReleaseTest do
 
     meeting =
       insert(:meeting,
-        status: "awaiting_payment",
+        status: :awaiting_payment,
         organizer_user_id: host.id,
         organizer_email: host.email,
         start_time: start_time,

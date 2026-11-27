@@ -21,11 +21,6 @@ msgstr "Tema %{theme_name}"
 msgid "%{theme_name} Theme Preview"
 msgstr "Prévia do tema %{theme_name}"
 
-#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization_component.ex
-#, elixir-autogen, elixir-format
-msgid "An error occurred. Please refresh the page and try again."
-msgstr "Ocorreu um erro. Atualize a página e tente novamente."
-
 #: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/background_panel.ex
 #, elixir-autogen, elixir-format
 msgid "Background Design"
@@ -140,16 +135,6 @@ msgid "Too many upload attempts. Please wait a few minutes and try again."
 msgstr "Muitas tentativas de envio. Aguarde alguns minutos e tente novamente."
 
 #: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/pickers/image_upload.ex
-#, elixir-autogen, elixir-format
-msgid "Upload Image"
-msgstr "Enviar imagem"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/pickers/video_picker.ex
-#, elixir-autogen, elixir-format
-msgid "Upload Video"
-msgstr "Enviar vídeo"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/pickers/image_upload.ex
 #: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/pickers/video_picker.ex
 #, elixir-autogen, elixir-format
 msgid "Upload not available"
@@ -164,11 +149,6 @@ msgstr "Vídeo"
 #, elixir-autogen, elixir-format
 msgid "Glass morphism design with elegant transparency effects and a 4-step booking flow."
 msgstr "Design em vidro fosco, com efeitos de transparência elegantes e um fluxo de agendamento em 4 passos."
-
-#: lib/tymeslot_web/themes/rhythm/theme.ex
-#, elixir-autogen, elixir-format
-msgid "Modern sliding design with video background and a 4-slide booking flow."
-msgstr "Design moderno com slides, fundo em vídeo e um fluxo de agendamento em 4 slides."
 
 #: lib/tymeslot_web/live/dashboard/theme_settings/booking_text_form.ex
 #, elixir-autogen, elixir-format
@@ -227,11 +207,6 @@ msgstr "Seu título substitui:"
 
 #: lib/tymeslot_web/live/dashboard/theme_settings/booking_text_form.ex
 #, elixir-autogen, elixir-format
-msgid "Your own wording is shown to everyone, in whatever language they pick. Only the built-in text is translated."
-msgstr "Seu texto aparece para todo mundo, em qualquer idioma que a pessoa escolher. Só o texto embutido é traduzido."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/booking_text_form.ex
-#, elixir-autogen, elixir-format
 msgid "All changes saved"
 msgstr "Todas as alterações salvas"
 
@@ -274,149 +249,6 @@ msgstr "Tipo de fundo"
 #, elixir-autogen, elixir-format
 msgid "Current style"
 msgstr "Estilo atual"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "Address"
-msgstr "Endereço"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "Booking page created"
-msgstr "Página de agendamento criada"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Booking page deleted"
-msgstr "Página de agendamento excluída"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Booking page saved"
-msgstr "Página de agendamento salva"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "Booking pages"
-msgstr "Páginas de agendamento"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "Cancel"
-msgstr "Cancelar"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Changing the address stops the old one working at once. Links in emails you have already sent keep working."
-msgstr "Ao mudar o endereço, o antigo deixa de funcionar imediatamente. Os links em e-mails já enviados continuam funcionando."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Copy link"
-msgstr "Copiar link"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "Could not create the booking page. Please try again."
-msgstr "Não foi possível criar a página de agendamento. Tente novamente."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Could not delete the booking page. Please try again."
-msgstr "Não foi possível excluir a página de agendamento. Tente novamente."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Could not update this page's meeting types. Please try again."
-msgstr "Não foi possível atualizar os tipos de reunião desta página. Tente novamente."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "Create page"
-msgstr "Criar página"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Delete %{address}? Bookings made through it keep working and show your main page's look. Its colours and uploaded backgrounds are removed."
-msgstr "Excluir %{address}? Os agendamentos feitos por esta página continuam válidos e passam a ter a aparência da sua página principal. As cores e os fundos enviados desta página são removidos."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Delete booking page"
-msgstr "Excluir página de agendamento"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Delete page"
-msgstr "Excluir página"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Inactive: not offered anywhere until you turn it back on."
-msgstr "Inativo: não é oferecido em lugar nenhum até você reativá-lo."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Meeting types on this page"
-msgstr "Tipos de reunião nesta página"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "New booking page"
-msgstr "Nova página de agendamento"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "New page"
-msgstr "Nova página"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "No meeting types yet."
-msgstr "Nenhum tipo de reunião ainda."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Open"
-msgstr "Abrir"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "Page name"
-msgstr "Nome da página"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "Save"
-msgstr "Salvar"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "The page starts with your main page's theme and colours, its own texts switched off, and no meeting types."
-msgstr "A página começa com o tema e as cores da sua página principal, sem textos próprios e sem tipos de reunião."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/booking_text_form.ex
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "This booking page no longer exists."
-msgstr "Esta página de agendamento não existe mais."
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/page_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "This page"
-msgstr "Esta página"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings_component.ex
-#, elixir-autogen, elixir-format
-msgid "You are editing %{address}"
-msgstr "Você está editando %{address}"
-
-#: lib/tymeslot_web/live/dashboard/theme_settings/pages_component.ex
-#, elixir-autogen, elixir-format
-msgid "You have reached the limit of %{count} booking pages. Delete one to add another."
-msgstr "Você atingiu o limite de %{count} páginas de agendamento. Exclua uma para adicionar outra."
 
 #: lib/tymeslot_web/live/dashboard/theme_settings/asset_uploads.ex
 #, elixir-autogen, elixir-format
@@ -731,7 +563,6 @@ msgstr "Paleta de cores"
 msgid "Could not save your theme customisation. Please try again."
 msgstr "Não foi possível salvar a personalização do tema. Tente novamente."
 
-#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/components.ex
 #: lib/tymeslot_web/live/dashboard/theme_settings_component.ex
 #, elixir-autogen, elixir-format
 msgid "Customise Style"
@@ -753,6 +584,31 @@ msgstr "Escolha as cores principais da interface da sua página de agendamento."
 msgid "Solid Colour"
 msgstr "Cor sólida"
 
+#: lib/tymeslot_web/themes/folio/theme.ex
+#, elixir-autogen, elixir-format
+msgid "An editorial page that introduces you, with a cover image, your portrait, headline and bio, and serif headings."
+msgstr "Uma página editorial que apresenta você, com imagem de capa, o seu retrato, título e biografia, e cabeçalhos com serifa."
+
+#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/calendar_view_panel.ex
+#, elixir-autogen, elixir-format
+msgid "Calendar View"
+msgstr "Visualização do calendário"
+
+#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/calendar_view_panel.ex
+#, elixir-autogen, elixir-format
+msgid "Month"
+msgstr "Mês"
+
+#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/calendar_view_panel.ex
+#, elixir-autogen, elixir-format
+msgid "Pick a day from a month, or see a whole week of free times at once."
+msgstr "Escolha um dia no mês ou veja de uma vez uma semana inteira de horários livres."
+
+#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/calendar_view_panel.ex
+#, elixir-autogen, elixir-format
+msgid "Week"
+msgstr "Semana"
+
 #: lib/tymeslot_web/themes/quill/theme.ex
 #, elixir-autogen, elixir-format
 msgid "My clients should feel they are booking someone established. The page should look as considered as my work."
@@ -768,10 +624,80 @@ msgstr "Quando alguém agenda comigo, quero que sinta primeiro a atmosfera: movi
 msgid "Invalid captions file. Please upload a WebVTT (.vtt) file."
 msgstr "Arquivo de legendas inválido. Envie um arquivo WebVTT (.vtt)."
 
+#: lib/tymeslot_web/themes/paper/theme.ex
+#, elixir-autogen, elixir-format
+msgid "I don't want my booking page to have a personality. I want it clear, fast and in my colour, so people book and get on with their day."
+msgstr "Não quero que a minha página de agendamento tenha personalidade. Quero que ela seja clara, rápida e na minha cor, para que as pessoas agendem e sigam com o seu dia."
+
+#: lib/tymeslot_web/themes/folio/theme.ex
+#, elixir-autogen, elixir-format
+msgid "People book me, not a time slot. Before they pick a date, they should know who I am, what I do, and whether we're a fit."
+msgstr "As pessoas agendam comigo, não um horário. Antes de escolherem uma data, devem saber quem eu sou, o que faço e se combinamos."
+
 #: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/pickers/video_picker.ex
 #, elixir-autogen, elixir-format
 msgid "MP4 or WebM. Max %{size} MB."
 msgstr "MP4 ou WebM. Máx. %{size} MB."
+
+#: lib/tymeslot_web/themes/rhythm/theme.ex
+#, elixir-autogen, elixir-format
+msgid "Modern sliding design: each step slides in on a glass card over a video background."
+msgstr "Design moderno com slides: cada etapa desliza num cartão de vidro sobre um fundo em vídeo."
+
+#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/components.ex
+#, elixir-autogen, elixir-format
+msgid "Customise %{theme_name}"
+msgstr "Personalizar %{theme_name}"
+
+#: lib/tymeslot_web/themes/paper/theme.ex
+#, elixir-autogen, elixir-format
+msgid "A calm, flat booking page: choose a meeting type, then pick a time and book on one screen. Light and dark modes in the colour palette you choose."
+msgstr "Uma página de agendamento calma e de visual plano: primeiro o tipo de reunião, depois horário e agendamento em uma só tela. Modos claro e escuro na paleta de cores que você escolher."
+
+#: lib/tymeslot/theme_customizations/presets/colour_schemes.ex
+#, elixir-autogen, elixir-format
+msgid "Arctic Blue"
+msgstr "Azul ártico"
+
+#: lib/tymeslot/theme_customizations/presets/colour_schemes.ex
+#, elixir-autogen, elixir-format
+msgid "Default Turquoise"
+msgstr "Turquesa padrão"
+
+#: lib/tymeslot/theme_customizations/presets/colour_schemes.ex
+#, elixir-autogen, elixir-format
+msgid "Forest Green"
+msgstr "Verde floresta"
+
+#: lib/tymeslot/theme_customizations/presets/colour_schemes.ex
+#, elixir-autogen, elixir-format
+msgid "Monochrome"
+msgstr "Monocromático"
+
+#: lib/tymeslot/theme_customizations/presets/colour_schemes.ex
+#, elixir-autogen, elixir-format
+msgid "Ocean Breeze"
+msgstr "Brisa do mar"
+
+#: lib/tymeslot/theme_customizations/presets/colour_schemes.ex
+#, elixir-autogen, elixir-format
+msgid "Purple Dream"
+msgstr "Sonho roxo"
+
+#: lib/tymeslot/theme_customizations/presets/colour_schemes.ex
+#, elixir-autogen, elixir-format
+msgid "Rose Gold"
+msgstr "Ouro rosé"
+
+#: lib/tymeslot/theme_customizations/presets/colour_schemes.ex
+#, elixir-autogen, elixir-format
+msgid "Sunset Glow"
+msgstr "Pôr do sol"
+
+#: lib/tymeslot_web/live/dashboard/theme_settings/theme_customization/palette_panel.ex
+#, elixir-autogen, elixir-format
+msgid "The colours of your booking page, shown here light and dark. Colour Mode decides which one visitors see."
+msgstr "As cores da sua página de agendamento, mostradas aqui em claro e escuro. O modo de cor define qual versão os visitantes veem."
 
 #: lib/tymeslot/theme_customizations/assets.ex
 #, elixir-autogen, elixir-format
@@ -842,3 +768,24 @@ msgstr "Este tipo de arquivo não é compatível. Envie um vídeo MP4 ou WebM."
 #, elixir-autogen, elixir-format
 msgid "You are customising %{theme}, but your booking page uses %{current}. These changes appear on your booking page once you choose %{theme} as your style."
 msgstr "Você está personalizando o tema %{theme}, mas sua página de agendamento usa o %{current}. Essas alterações aparecerão na sua página de agendamento quando você escolher o %{theme} como seu estilo."
+
+#: lib/tymeslot_web/live/dashboard/theme_settings/booking_text_form.ex
+#: lib/tymeslot_web/live/dashboard/theme_settings_component.ex
+#, elixir-autogen, elixir-format
+msgid "This booking page no longer exists."
+msgstr "Esta página de agendamento não existe mais."
+
+#: lib/tymeslot_web/live/dashboard/theme_settings_component.ex
+#, elixir-autogen, elixir-format
+msgid "You are editing %{address}"
+msgstr "Você está editando %{address}"
+
+#: lib/tymeslot_web/live/dashboard/theme_settings_component.ex
+#, elixir-autogen, elixir-format
+msgid "Theme for %{page} updated to %{theme_name}"
+msgstr "Tema de %{page} atualizado para %{theme_name}"
+
+#: lib/tymeslot_web/live/dashboard/theme_settings/booking_text_form.ex
+#, elixir-autogen, elixir-format
+msgid "Your own wording is shown in every language unless you translate it under Languages. The built-in text is always translated."
+msgstr "Seu próprio texto aparece em todos os idiomas, a menos que você o traduza em Idiomas. O texto embutido é sempre traduzido."

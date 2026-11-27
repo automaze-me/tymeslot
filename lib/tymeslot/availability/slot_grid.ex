@@ -6,20 +6,27 @@ defmodule Tymeslot.Availability.SlotGrid do
   1. Read the owner dates that can matter: from the day before the owner date
      of the booker's midnight (yesterday's overnight tail) to the owner date
      of the latest instant a meeting starting that day can reach.
-  2. Resolve each owner date's window to instants (`BusinessHours.owner_windows/4`).
+  2. Resolve each owner date's window to instants
+     (`BusinessHours.owner_windows/4`).
   3. Available time is the union of the windows (touching ones joined) minus
      every break and every time-off period.
   4. Each window offers its own grid (`TimeSlots.grid_starts/5`), anchored at
-     its own start exactly as before. A 24/7 schedule's joined stretch has no
-     start to anchor to; a window always does.
+     its own start. A 24/7 schedule's joined stretch has no start to anchor
+     to; a window always does.
   5. Keep the starts that fall on the booker's date, earliest first, one per
      label, and only those whose label resolves back to the same instant on
      that date: the booking path only ever receives the date and the label.
   6. Keep the starts whose whole meeting fits inside available time.
 
-  For a same-day window that touches no other, this is exactly the grid the
-  engine offered before overnight windows: same anchor, same steps, and
-  "fits inside available time" is "inside the window, overlapping no break".
+  For a same-day window that touches no other, the grid is anchored at the
+  window's start, steps by the meeting's grid interval, and "fits inside
+  available time" is "inside the window, overlapping no break".
+
+  A config carrying `:offered_starts` (a one-to-one type with fixed dates,
+  `Tymeslot.MeetingTypes.OfferedTimes`) replaces steps 2 to 4 and 6: the
+  candidates are those exact instants, and the weekly hours, date overrides,
+  extra times and breaks play no part. Step 5 applies unchanged, and time
+  off still closes a start whose meeting would overlap it.
   """
 
   alias Tymeslot.Availability.{BusinessHours, Calculate, Intervals, OwnerFrame, TimeSlots}
@@ -63,38 +70,82 @@ defmodule Tymeslot.Availability.SlotGrid do
            DateTimeUtils.resolve_local(Date.add(date, 1), ~T[00:00:00], user_timezone) do
       schedule_id = Map.get(config, :schedule_id)
       reach = DateTime.add(next_day_start, duration_minutes, :minute)
-      # A travel period's dates are on its own clock, so the range has to
-      # span the owner dates of the day in every zone the owner may be in.
-      zones = [owner_timezone | OwnerFrame.trip_zones(config)]
+      dates = owner_dates(day_start, reach, owner_timezone, config)
 
-      dates =
-        Date.range(
-          zones |> Enum.map(&owner_date(day_start, &1)) |> Enum.min(Date) |> Date.add(-1),
-          zones |> Enum.map(&owner_date(reach, &1)) |> Enum.max(Date)
-        )
-
-      windows = BusinessHours.owner_windows(dates, schedule_id, owner_timezone, config)
       time_off = BusinessHours.time_off_intervals(dates, schedule_id, owner_timezone, config)
-      free = available_time(windows, time_off)
-      interval = Map.get(config, :slot_interval_minutes)
+      day = {day_start, next_day_start}
 
       starts =
-        windows
-        |> candidates({day_start, next_day_start}, duration_minutes, interval, owner_timezone)
-        |> listed_on(date, user_timezone)
-        |> Stream.filter(
-          &Intervals.covers?(free, &1, DateTime.add(&1, duration_minutes, :minute))
-        )
+        case Map.get(config, :offered_starts) do
+          offered when is_list(offered) ->
+            offered_starts(offered, day, date, user_timezone, duration_minutes, time_off)
+
+          nil ->
+            windows = BusinessHours.owner_windows(dates, schedule_id, owner_timezone, config)
+            free = available_time(windows, time_off)
+            interval = Map.get(config, :slot_interval_minutes)
+
+            windows
+            |> candidates(day, duration_minutes, interval, owner_timezone)
+            |> listed_on(date, user_timezone)
+            |> Stream.filter(&fits?(free, &1, duration_minutes))
+        end
 
       {:ok, starts}
     end
   end
 
-  defp available_time(windows, time_off) do
-    windows
-    |> Enum.map(&{&1.start_dt, &1.end_dt})
-    |> Intervals.subtract(Enum.flat_map(windows, & &1.breaks) ++ time_off)
+  # The owner dates a booker's day can reach, from the day before its start
+  # to its reach. A travel period's dates are on its own clock, so the range
+  # spans the owner dates of the day in every zone the owner may be in.
+  defp owner_dates(day_start, reach, owner_timezone, config) do
+    zones = [owner_timezone | OwnerFrame.trip_zones(config)]
+
+    Date.range(
+      zones |> Enum.map(&owner_date(day_start, &1)) |> Enum.min(Date) |> Date.add(-1),
+      zones |> Enum.map(&owner_date(reach, &1)) |> Enum.max(Date)
+    )
   end
+
+  # The host's listed starts that fall within the booker's day, under the
+  # same listing rule as a schedule's, less those whose meeting would run
+  # into time off.
+  defp offered_starts(offered, day, date, user_timezone, duration_minutes, time_off) do
+    offered
+    |> Enum.filter(&within?(&1, day))
+    |> Enum.sort(DateTime)
+    |> listed_on(date, user_timezone)
+    |> Stream.reject(&overlaps_any?(time_off, &1, DateTime.add(&1, duration_minutes, :minute)))
+  end
+
+  defp fits?(free, start, duration_minutes),
+    do: Intervals.covers?(free, start, DateTime.add(start, duration_minutes, :minute))
+
+  defp within?(instant, {day_start, next_day_start}),
+    do:
+      DateTime.compare(instant, day_start) != :lt and
+        DateTime.compare(instant, next_day_start) == :lt
+
+  defp overlaps_any?(intervals, from, to) do
+    Enum.any?(intervals, fn {start, stop} ->
+      DateTime.compare(start, to) == :lt and DateTime.compare(from, stop) == :lt
+    end)
+  end
+
+  # A break blocks clock time for every weekly window, not only its own, but
+  # not an extra available time: one placed over a weekly break opens it for
+  # that day. Time off closes both.
+  defp available_time(windows, time_off) do
+    {extra, weekly} = Enum.split_with(windows, &Map.get(&1, :extra, false))
+
+    weekly
+    |> spans()
+    |> Intervals.subtract(Enum.flat_map(weekly, & &1.breaks))
+    |> Enum.concat(spans(extra))
+    |> Intervals.subtract(time_off)
+  end
+
+  defp spans(windows), do: Enum.map(windows, &{&1.start_dt, &1.end_dt})
 
   # Each window's grid starts that fall within the booker's day, as instants,
   # sorted. The day is `[day_start, next_day_start)`: the instants whose date

@@ -22,6 +22,7 @@ defmodule Tymeslot.Workers.EmailWorker do
     # Higher priority (0-3, lower number = higher priority)
     priority: 1
 
+  alias Tymeslot.Clock
   alias Tymeslot.Emails.Delivery
   alias Tymeslot.Emails.EmailActions
   alias Tymeslot.Infrastructure.ExpectedJobOutcome
@@ -29,6 +30,8 @@ defmodule Tymeslot.Workers.EmailWorker do
   alias Tymeslot.Integrations.Shared.ReauthHandling
   alias Tymeslot.Meetings.Guests
   alias Tymeslot.Notifications.EmailHandlers
+  alias Tymeslot.Polls.PollSchema
+  alias Tymeslot.Workers.Backoff
   alias Tymeslot.Workers.Bounded
   alias Tymeslot.Workers.DeliveryClaims
   alias Tymeslot.Workers.EmailWorker.AdminAlertScheduler
@@ -38,18 +41,20 @@ defmodule Tymeslot.Workers.EmailWorker do
 
   # Every send is bounded by `Delivery.send_deadline_ms/0`, so the job timeout
   # is a backstop for a wedged job rather than a send timeout, and it must
-  # outlast the longest legitimate job: a booking confirmation to the
-  # organiser, the attendee and every guest, each allowed the full send
-  # deadline, plus one deadline's headroom for building the emails. A fixed
-  # 30 seconds let two stalled sends exhaust it, and a timed-out job is
-  # discarded, so the recipients after them were never emailed.
+  # outlast the longest legitimate job: a booking confirmation to the organiser,
+  # the attendee and every guest, each allowed the full send deadline, plus one
+  # deadline's headroom for building the emails. A timed-out job is discarded,
+  # so a limit that two stalled sends could exhaust would leave the recipients
+  # after them never emailed.
+  # The largest job is a poll's: its cancellation, or the confirmation of the
+  # meeting it made, goes to every participant, more than a booking's guests.
+  # The job's args do not say how many, so the larger limit is allowed for.
   # `:email_timeout_ms` overrides it (e.g. lowered in tests).
   @sends_beyond_guests 2
   @headroom_deadlines 1
-  # 1 second base for exponential backoff
-  @backoff_cap_ms 120_000
+  @backoff_base_seconds 1
+  @backoff_cap_seconds 120
   @ambiguous_retry "ambiguous_timeout"
-  @backoff_base_ms 1_000
   # The actions that deliver admin alerts (`AdminAlertScheduler.actions/0`),
   # as a literal for use in guards.
   @admin_alert_actions ["send_admin_alert", "send_admin_alert_digest"]
@@ -66,11 +71,12 @@ defmodule Tymeslot.Workers.EmailWorker do
   # actions are recorded.
   @meeting_gone "Meeting not found"
   @meeting_cancelled "Meeting cancelled"
+  @no_longer_relevant "No longer relevant"
 
   @impl ExpectedJobOutcome
   def expected_outcome?(reason),
     do:
-      reason in [@meeting_gone, @meeting_cancelled] or
+      reason in [@meeting_gone, @meeting_cancelled, @no_longer_relevant] or
         EmailHandlers.expected_discard?(reason) or
         TransactionalEmailDelivery.recipient_rejected?(reason) or
         reason == ReauthHandling.discard_reason()
@@ -91,7 +97,16 @@ defmodule Tymeslot.Workers.EmailWorker do
     # `Tymeslot.Infrastructure.ObanLogger` sets it at job start.
     Logger.metadata(job_id: job.id, attempt: attempt)
 
-    execute_email_job_with_timeout(action, args, job)
+    if EmailActions.relevant?(args, Clock.utc_now()) do
+      execute_email_job_with_timeout(action, args, job)
+    else
+      Logger.info("Email no longer relevant, not sent",
+        action: action,
+        relevant_until: args["relevant_until"]
+      )
+
+      {:discard, @no_longer_relevant}
+    end
   end
 
   def perform(%Oban.Job{args: args, attempt: attempt} = job) do
@@ -116,6 +131,9 @@ defmodule Tymeslot.Workers.EmailWorker do
 
       {:discard, reason} ->
         {:discard, reason}
+
+      {:snooze, seconds} when is_integer(seconds) and seconds > 0 ->
+        {:snooze, seconds}
 
       _other ->
         handle_unexpected_email_result(result)
@@ -186,11 +204,13 @@ defmodule Tymeslot.Workers.EmailWorker do
 
     case Bounded.run(
            fn ->
-             Delivery.with_ambiguous_timeouts(
-               policy,
-               fn -> EmailHandlers.execute_email_action(action, args, job.id) end,
-               on_ambiguous: fn -> record_ambiguous_retry(job, action) end
-             )
+             Delivery.within_job(job, fn ->
+               Delivery.with_ambiguous_timeouts(
+                 policy,
+                 fn -> EmailHandlers.execute_email_action(action, args, job.id) end,
+                 on_ambiguous: fn -> record_ambiguous_retry(job, action) end
+               )
+             end)
            end,
            timeout_ms
          ) do
@@ -212,8 +232,8 @@ defmodule Tymeslot.Workers.EmailWorker do
   end
 
   # A send that timed out after the message may have been handed over is
-  # retried once, never more (decision of 2026-10-07: a rare duplicate over a
-  # lost email, at most one extra copy). The first such timeout records it on
+  # retried once, never more: a rare duplicate is preferred over a lost email,
+  # at most one extra copy. The first such timeout records it on
   # the job as it happens, from inside the run, so the record stands even if
   # the run then crashes; every later run assumes such a send delivered. The
   # record is per job, not per copy: once one copy has had its retry, an
@@ -264,18 +284,15 @@ defmodule Tymeslot.Workers.EmailWorker do
     {:discard, "Email sending timed out"}
   end
 
-  defp email_timeout_ms do
+  @doc false
+  @spec email_timeout_ms() :: pos_integer()
+  def email_timeout_ms do
     Application.get_env(:tymeslot, :email_timeout_ms) ||
-      (Guests.max_guests() + @sends_beyond_guests + @headroom_deadlines) *
+      (max_recipients() + @sends_beyond_guests + @headroom_deadlines) *
         Delivery.send_deadline_ms()
   end
 
-  # 1 s, 2 s, 4 s ... capped at 2 minutes: about six minutes over the ten
-  # attempts. A job's legs share those attempts, each retry sending only the
-  # copies not yet sent, so a short outage costs a delay rather than a copy.
-  defp calculate_backoff(attempt) do
-    round(min(@backoff_base_ms * :math.pow(2, attempt - 1), @backoff_cap_ms))
-  end
+  defp max_recipients, do: max(Guests.max_guests(), PollSchema.max_participants())
 
   # Admin alerts and their daily digest retry on their own, much longer
   # schedule; see `AdminAlertScheduler` for why.
@@ -284,8 +301,9 @@ defmodule Tymeslot.Workers.EmailWorker do
       when action in @admin_alert_actions,
       do: AdminAlertScheduler.backoff(job)
 
-  def backoff(%Oban.Job{attempt: attempt}) do
-    # convert ms to seconds for Oban backoff
-    div(calculate_backoff(attempt), 1_000)
-  end
+  # 1 s, 2 s, 4 s ... capped at 2 minutes: about six minutes over the ten
+  # attempts. A job's legs share those attempts, each retry sending only the
+  # copies not yet sent, so a short outage costs a delay rather than a copy.
+  def backoff(%Oban.Job{attempt: attempt}),
+    do: Backoff.exponential(attempt, @backoff_base_seconds, @backoff_cap_seconds)
 end

@@ -11,6 +11,8 @@ defmodule TymeslotWeb.Dashboard.ScheduleSettingsComponent do
   use TymeslotWeb, :live_component
   use Gettext, backend: TymeslotWeb.Gettext
 
+  alias Ecto.Changeset
+
   alias Tymeslot.Availability.{
     AvailabilityActions,
     PolicyValidation,
@@ -22,10 +24,16 @@ defmodule TymeslotWeb.Dashboard.ScheduleSettingsComponent do
   alias Tymeslot.Timezones
   alias Tymeslot.Validation.Constraints
 
-  alias TymeslotWeb.Components.Dashboard.Availability.ScheduleFormModal
+  alias TymeslotWeb.Components.Dashboard.Availability.{
+    DeleteScheduleModal,
+    DeleteTravelPeriodModal,
+    ScheduleFormModal
+  }
+
   alias TymeslotWeb.CustomInputModeHelper
 
   alias TymeslotWeb.Dashboard.Availability.{
+    ExtraAvailabilityCard,
     ListComponent,
     PolicyCard,
     ScheduleSwitcher,
@@ -33,11 +41,10 @@ defmodule TymeslotWeb.Dashboard.ScheduleSettingsComponent do
   }
 
   alias TymeslotWeb.Dashboard.Availability.ListComponent.BreakHelpers
+  alias TymeslotWeb.Helpers.FormErrors
 
   alias TymeslotWeb.Live.Dashboard.Availability.{
     DeleteModalHandler,
-    DeleteModals,
-    ScheduleFailureMessage,
     TravelForm,
     TravelFormHandler,
     TravelSection
@@ -159,8 +166,8 @@ defmodule TymeslotWeb.Dashboard.ScheduleSettingsComponent do
   end
 
   def handle_event("save_schedule", %{"name" => name}, socket) do
-    ModalHook.with_modal_data(socket, :schedule_form, fn %{mode: mode} ->
-      save_schedule(socket, mode, String.trim(name))
+    ModalHook.with_modal_data(socket, :schedule_form, fn %{mode: mode} = data ->
+      save_schedule(socket, mode, data, String.trim(name))
     end)
   end
 
@@ -176,7 +183,7 @@ defmodule TymeslotWeb.Dashboard.ScheduleSettingsComponent do
           {:noreply, socket}
 
         {:error, reason} ->
-          Flash.error(ScheduleFailureMessage.for_reason(reason))
+          Flash.error(failure_message(reason))
           {:noreply, socket}
       end
     end)
@@ -190,8 +197,36 @@ defmodule TymeslotWeb.Dashboard.ScheduleSettingsComponent do
           {:noreply, select_and_reload(socket, updated.id)}
 
         {:error, reason} ->
-          Flash.error(ScheduleFailureMessage.for_reason(reason))
+          Flash.error(failure_message(reason))
           {:noreply, socket}
+      end
+    end)
+  end
+
+  def handle_event("show_delete_schedule_modal", _params, socket) do
+    with_selected(socket, fn schedule ->
+      data = %{
+        id: schedule.id,
+        name: schedule.name,
+        meeting_type_names: Schedules.meeting_type_names(schedule.id)
+      }
+
+      {:noreply,
+       socket
+       |> close_menu()
+       |> ModalHook.show_modal(:delete_schedule, data)}
+    end)
+  end
+
+  def handle_event("hide_delete_schedule_modal", _params, socket) do
+    {:noreply, ModalHook.hide_modal(socket, :delete_schedule)}
+  end
+
+  def handle_event("confirm_delete_schedule", _params, socket) do
+    ModalHook.with_modal_data(socket, :delete_schedule, fn data ->
+      case Enum.find(socket.assigns.schedules, &(&1.id == data.id)) do
+        nil -> {:noreply, ModalHook.hide_modal(socket, :delete_schedule)}
+        schedule -> delete_schedule(socket, schedule)
       end
     end)
   end
@@ -207,13 +242,11 @@ defmodule TymeslotWeb.Dashboard.ScheduleSettingsComponent do
     enable_custom_policy(socket, Map.fetch!(@policy_settings, setting))
   end
 
-  # The delete-confirmation modals' own state handling (show/hide/confirm for
-  # both a schedule and a travel period) lives in `DeleteModalHandler`,
-  # alongside `DeleteModals`' markup, and the travel form's (show/hide, the
-  # zone dropdown, the save) in `TravelFormHandler`, alongside `TravelForm`'s:
-  # see those modules' `@moduledoc`s for why. Each names its own events, read
-  # here at runtime rather than into a guard, which would make this component
-  # a compile-time dependant of both.
+  # Travel periods (fork-only): the trip delete modal's events live in
+  # `DeleteModalHandler` and the trip editor's in `TravelFormHandler`, each
+  # beside its markup. Each names its own events, read here at runtime rather
+  # than into a guard, which would make this component a compile-time
+  # dependant of both.
   def handle_event(event, params, socket) do
     cond do
       event in DeleteModalHandler.events() ->
@@ -226,11 +259,8 @@ defmodule TymeslotWeb.Dashboard.ScheduleSettingsComponent do
 
   # State Management Functions
 
-  # Public (not merely `defp`) so `DeleteModalHandler` can put the page back
-  # into the same state a schedule deletion always leaves it in, the same
-  # state a tab switch or a rename does, rather than reimplementing it.
   @spec load_schedules(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
-  def load_schedules(socket) do
+  defp load_schedules(socket) do
     schedules = Schedules.list_for_profile(socket.assigns.profile.id)
     selected = pick_selected(schedules, socket.assigns[:selected_schedule_id])
 
@@ -262,13 +292,11 @@ defmodule TymeslotWeb.Dashboard.ScheduleSettingsComponent do
     end
   end
 
-  # Public alongside `load_schedules/1`, for the same reason.
-  @spec patch_to_selected(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
-  def patch_to_selected(%{assigns: %{selected_schedule: nil}} = socket) do
+  defp patch_to_selected(%{assigns: %{selected_schedule: nil}} = socket) do
     push_patch(socket, to: ~p"/dashboard/availability")
   end
 
-  def patch_to_selected(socket) do
+  defp patch_to_selected(socket) do
     query = [{@schedule_param, socket.assigns.selected_schedule.id}]
     push_patch(socket, to: ~p"/dashboard/availability?#{query}")
   end
@@ -306,19 +334,18 @@ defmodule TymeslotWeb.Dashboard.ScheduleSettingsComponent do
     end
   end
 
-  defp save_schedule(socket, :create, name) do
+  defp save_schedule(socket, :create, data, name) do
     case Schedules.create(socket.assigns.profile.id, %{name: name}) do
       {:ok, schedule} ->
         Flash.info(dgettext("dashboard_availability", "Schedule created"))
         {:noreply, select_and_reload(socket, schedule.id)}
 
       {:error, reason} ->
-        Flash.error(ScheduleFailureMessage.for_reason(reason))
-        {:noreply, socket}
+        {:noreply, show_schedule_error(socket, data, name, reason)}
     end
   end
 
-  defp save_schedule(socket, :rename, name) do
+  defp save_schedule(socket, :rename, data, name) do
     with_selected(socket, fn schedule ->
       case Schedules.rename(schedule, name) do
         {:ok, renamed} ->
@@ -326,20 +353,57 @@ defmodule TymeslotWeb.Dashboard.ScheduleSettingsComponent do
           {:noreply, select_and_reload(socket, renamed.id)}
 
         {:error, reason} ->
-          Flash.error(ScheduleFailureMessage.for_reason(reason))
-          {:noreply, socket}
+          {:noreply, show_schedule_error(socket, data, name, reason)}
       end
     end)
   end
 
-  # A copy carries the hours, breaks and rules but not the date overrides, which
-  # name specific calendar days. Said only when the source actually had some, so
-  # the ordinary duplicate stays a one-word confirmation.
+  # Re-renders the open form with the typed name and the reason it was refused.
+  defp show_schedule_error(socket, data, name, reason) do
+    ModalHook.show_modal(
+      socket,
+      :schedule_form,
+      data |> Map.put(:name, name) |> Map.put(:error, failure_message(reason))
+    )
+  end
+
+  defp delete_schedule(socket, schedule) do
+    case Schedules.delete(schedule) do
+      {:ok, _schedule} ->
+        Flash.info(dgettext("dashboard_availability", "Schedule deleted"))
+
+        {:noreply,
+         socket
+         |> ModalHook.hide_modal(:delete_schedule)
+         |> assign(:selected_schedule_id, nil)
+         |> load_schedules()
+         |> patch_to_selected()}
+
+      {:error, :cannot_delete_default} ->
+        Flash.error(
+          dgettext(
+            "dashboard_availability",
+            "Your default schedule cannot be deleted. Make another schedule the default first."
+          )
+        )
+
+        {:noreply, ModalHook.hide_modal(socket, :delete_schedule)}
+
+      {:error, reason} ->
+        Flash.error(failure_message(reason))
+        {:noreply, socket}
+    end
+  end
+
+  # A copy carries the hours, breaks and rules but not what names specific
+  # calendar days: the extra available times and any other date overrides.
+  # Said only when the source actually had some, so the ordinary duplicate
+  # stays a one-word confirmation.
   defp duplicate_message(source) do
     if Schedules.has_overrides?(source.id) do
       dgettext(
         "dashboard_availability",
-        "Schedule duplicated. Its date overrides were not copied."
+        "Schedule duplicated. Its extra available times for specific dates were not copied."
       )
     else
       dgettext("dashboard_availability", "Schedule duplicated")
@@ -378,7 +442,7 @@ defmodule TymeslotWeb.Dashboard.ScheduleSettingsComponent do
       {:noreply, socket}
     else
       {:error, reason} ->
-        Flash.error(ScheduleFailureMessage.for_reason(reason))
+        Flash.error(failure_message(reason))
         {:noreply, socket}
     end
   end
@@ -405,7 +469,7 @@ defmodule TymeslotWeb.Dashboard.ScheduleSettingsComponent do
          |> assign_selected(updated)}
 
       {:error, reason} ->
-        Flash.error(ScheduleFailureMessage.for_reason(reason))
+        Flash.error(failure_message(reason))
         {:noreply, socket}
     end
   end
@@ -465,6 +529,22 @@ defmodule TymeslotWeb.Dashboard.ScheduleSettingsComponent do
   defp custom_policy_flash(:min_advance_hours),
     do: dgettext("dashboard_availability", "Minimum notice set to custom value")
 
+  defp failure_message(%Changeset{} = changeset),
+    do: FormErrors.first(changeset, %{name: dgettext("dashboard_availability", "Schedule name")})
+
+  defp failure_message(message) when is_binary(message), do: message
+
+  defp failure_message(:schedule_limit_reached),
+    do:
+      dgettext(
+        "dashboard_availability",
+        "You have reached the limit of %{count} schedules. Delete one to add another.",
+        count: Schedules.max_schedules()
+      )
+
+  defp failure_message(_reason),
+    do: dgettext("dashboard_availability", "Something went wrong. Please try again.")
+
   @impl Phoenix.LiveComponent
   @spec render(map()) :: Phoenix.LiveView.Rendered.t()
   def render(assigns) do
@@ -495,6 +575,16 @@ defmodule TymeslotWeb.Dashboard.ScheduleSettingsComponent do
             user_agent={@user_agent}
           />
 
+          <%!-- Inside the panel: the times belong to the selected schedule. --%>
+          <.live_component
+            :if={@selected_schedule}
+            module={ExtraAvailabilityCard}
+            id={"availability-extra-#{@selected_schedule.id}"}
+            schedule={@selected_schedule}
+            profile={@profile}
+            time_format={@time_format}
+          />
+
           <PolicyCard.policy_card
             :if={@selected_schedule}
             schedule={@selected_schedule}
@@ -522,12 +612,20 @@ defmodule TymeslotWeb.Dashboard.ScheduleSettingsComponent do
           myself={@myself}
         />
 
-        <DeleteModals.delete_modals
-          show_delete_schedule_modal={@show_delete_schedule_modal}
-          delete_schedule_modal_data={@delete_schedule_modal_data}
-          show_delete_travel_period_modal={@show_delete_travel_period_modal}
-          delete_travel_period_modal_data={@delete_travel_period_modal_data}
-          myself={@myself}
+        <DeleteScheduleModal.delete_schedule_modal
+          id="delete-schedule-modal"
+          show={@show_delete_schedule_modal}
+          schedule_data={@delete_schedule_modal_data}
+          on_cancel={JS.push("hide_delete_schedule_modal", target: @myself)}
+          on_confirm={JS.push("confirm_delete_schedule", target: @myself)}
+        />
+
+        <DeleteTravelPeriodModal.delete_travel_period_modal
+          id="delete-travel-period-modal"
+          show={@show_delete_travel_period_modal}
+          period_data={@delete_travel_period_modal_data}
+          on_cancel={JS.push("hide_delete_travel_modal", target: @myself)}
+          on_confirm={JS.push("confirm_delete_travel_period", target: @myself)}
         />
 
         <TravelForm.travel_form_modal

@@ -38,9 +38,12 @@ defmodule TymeslotWeb.Themes.Core.Behaviour do
 
   @doc """
   Renders a meeting management page: `:reschedule`, `:cancel` or
-  `:cancel_confirmed`. Any other action raises. The generated default draws
-  either the theme's conventional module or, with `:page_shell`,
-  `Shared.DefaultPages`.
+  `:cancel_confirmed`, or the attendee's page for a whole booking series,
+  `:series`. Any other action raises. The generated default draws either
+  the theme's conventional module or, with `:page_shell`,
+  `Shared.DefaultPages`, which alone draws `:series`: a theme without a
+  page shell overrides the callback for it, drawing
+  `Shared.Components.SeriesPage` in its own card.
   """
   @callback render_meeting_action(assigns :: map(), action :: atom()) ::
               Phoenix.LiveView.Rendered.t()
@@ -66,9 +69,13 @@ defmodule TymeslotWeb.Themes.Core.Behaviour do
 
     * `:thumbnail`, the theme step's picker tile, with `primary` (the
       scheme's primary colour);
-    * `:card`, the live preview card, with `colors`, `slots`, `locale`,
-      `highlight_card`, `highlight_slots` and a `header` slot holding the
-      shared identity header the card is drawn around.
+    * `:card`, the live preview card, with `colors`, `locale`, `view` (the
+      host's coming week and the meeting on offer as
+      `TymeslotWeb.OnboardingLive.PreviewWeek.view/4` resolves them, laid
+      out with that module's components; whether the times reveal on this
+      render is folded into it), `highlight` (the regions to ring:
+      `:calendar`, `:slots`) and a `header` slot holding the shared identity
+      header the card is drawn around.
 
   Optional: `use TymeslotWeb.Themes.Core.Theme` supplies the generic mock
   (`TymeslotWeb.OnboardingLive.PreviewParts.generic/1`), and the wizard falls
@@ -91,6 +98,13 @@ defmodule TymeslotWeb.Themes.Core.Behaviour do
   `:voice` option of `use TymeslotWeb.Themes.Core.Theme`).
   """
   @callback voice() :: module() | nil
+
+  @doc """
+  The `Tymeslot.ThemeCustomizations.Presets.Fonts` id the theme's stylesheet
+  sets its text in, preloaded when the customisation chose none, or `nil`
+  (the `:font` option of `use TymeslotWeb.Themes.Core.Theme`).
+  """
+  @callback font() :: String.t() | nil
 
   @optional_callbacks onboarding_preview: 1
 end

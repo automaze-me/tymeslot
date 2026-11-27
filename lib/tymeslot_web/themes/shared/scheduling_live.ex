@@ -4,7 +4,9 @@ defmodule TymeslotWeb.Themes.Shared.SchedulingLive do
 
   A theme passes its wrapper component and its journey, and gets a `render/1`
   that handles every state the booking can be in. The classic journey, the
-  five steps Quill and Rhythm show, is one LiveComponent per step:
+  five steps Quill and Rhythm show, is one LiveComponent per step, plus an
+  optional `length:` step for a meeting type that offers several lengths and
+  an optional `series:` step for one that offers a series:
 
       defmodule MyTheme.Scheduling.Live do
         alias MyTheme.Scheduling.Components.{
@@ -70,11 +72,18 @@ defmodule TymeslotWeb.Themes.Shared.SchedulingLive do
   ignored (`InfoHandlers.handle_unexpected/2`).
 
   The macro also generates `handle_async/3` for the flow's `start_async/3`
-  results (a week view's week of slots,
-  `TymeslotWeb.Live.Scheduling.WeekSlots`); a theme writes none.
+  results (a series check and its picker's week, `Journey.Facts.Series`, and a
+  week view's week of slots, `TymeslotWeb.Live.Scheduling.WeekSlots`); a
+  theme writes none.
   """
 
   @steps [:overview, :schedule, :questions, :booking, :confirmation]
+  # A theme without `length` books a meeting type offering several lengths for
+  # its primary one (`Journey.Facts.Length`); one without `series` offers single
+  # sessions only (`Journey.Facts.Series`), so a meeting type that requires a
+  # series cannot be booked in it: submitting is refused with
+  # `:series_required`. Every shipped theme declares `series`.
+  @optional_steps [:length, :series]
 
   # The generated code names every module in full rather than through an
   # alias, which would also apply to the theme's own code (see `__using__/1`).
@@ -122,11 +131,11 @@ defmodule TymeslotWeb.Themes.Shared.SchedulingLive do
       # Assigned again: the dispatcher may hand the page to another theme on
       # a patch (`?theme=`), and the journey is the rendering theme's.
       @impl Phoenix.LiveView
-      def handle_params(params, _url, socket),
+      def handle_params(params, url, socket),
         do:
           socket
           |> assign(:journey, __journey__())
-          |> TymeslotWeb.Themes.Shared.LiveHelpers.Mount.handle_scheduling_params(params)
+          |> TymeslotWeb.Themes.Shared.LiveHelpers.Mount.handle_scheduling_params(params, url)
 
       # A theme's own event (`theme:<name>`, relayed untouched by the step
       # relays) goes to the theme's hook without its prefix, from any step;
@@ -135,6 +144,8 @@ defmodule TymeslotWeb.Themes.Shared.SchedulingLive do
       def handle_info({:step_event, _step, "theme:" <> name, params}, socket),
         do: handle_theme_event(name, params, socket)
 
+      # Every choice is written to the page's URL (`ChoicesInUrl.sync/1`), so
+      # a reconnect, which mounts again from it, lands where the visitor was.
       def handle_info({:step_event, step, event, data}, socket) do
         case TymeslotWeb.Themes.Shared.Journey.Runtime.handle_step_event(
                socket,
@@ -147,7 +158,7 @@ defmodule TymeslotWeb.Themes.Shared.SchedulingLive do
             {:noreply, socket}
 
           reply ->
-            reply
+            TymeslotWeb.Themes.Shared.ChoicesInUrl.sync(reply)
         end
       end
 
@@ -158,17 +169,19 @@ defmodule TymeslotWeb.Themes.Shared.SchedulingLive do
       def handle_info(message, socket) do
         case TymeslotWeb.Themes.Shared.InfoHandlers.route(message, socket) do
           :unhandled -> TymeslotWeb.Themes.Shared.InfoHandlers.handle_unexpected(socket, message)
-          reply -> reply
+          reply -> TymeslotWeb.Themes.Shared.ChoicesInUrl.sync(reply)
         end
       end
 
       # The flow's `start_async/3` results, forwarded by the dispatcher: a
-      # week view's week of slots is the only one.
+      # series check or its picker's week, and a week view's week of slots.
       @impl Phoenix.LiveView
       def handle_async(name, result, socket) do
-        case TymeslotWeb.Live.Scheduling.WeekSlots.handle_async(name, result, socket) do
-          :unhandled -> {:noreply, socket}
-          reply -> reply
+        with :unhandled <-
+               TymeslotWeb.Themes.Shared.Journey.Facts.Series.handle_async(name, result, socket),
+             :unhandled <-
+               TymeslotWeb.Live.Scheduling.WeekSlots.handle_async(name, result, socket) do
+          {:noreply, socket}
         end
       end
 
@@ -191,7 +204,15 @@ defmodule TymeslotWeb.Themes.Shared.SchedulingLive do
       # `handle_theme_event/3` would be replaced wholesale by a theme's own
       # override of that hook.
       def handle_event("navigate_to_step", params, socket),
-        do: TymeslotWeb.Themes.Shared.Journey.Runtime.navigate_to_step(socket, params)
+        do:
+          socket
+          |> TymeslotWeb.Themes.Shared.Journey.Runtime.navigate_to_step(params)
+          |> TymeslotWeb.Themes.Shared.ChoicesInUrl.sync()
+
+      # The confirmation step's "Resend email", for a booking waiting for
+      # its attendee to confirm their email; the flow's, like navigation.
+      def handle_event("resend_verification_email", _params, socket),
+        do: TymeslotWeb.Themes.Shared.VerificationResend.resend(socket)
 
       def handle_event("theme:" <> name, params, socket),
         do: handle_theme_event(name, params, socket)
@@ -215,7 +236,7 @@ defmodule TymeslotWeb.Themes.Shared.SchedulingLive do
   end
 
   # The journey's literal for `__journey__/0`, after checking it: `steps:`
-  # (today's five steps) becomes `Journey.classic/1` of its map. Its aliases
+  # (today's five steps, and `length:`) becomes `Journey.classic/1` of its map. Its aliases
   # are resolved here, where they were checked (`qualify/2`).
   defp journey!(opts, caller) do
     case {Keyword.fetch(opts, :steps), Keyword.fetch(opts, :journey)} do
@@ -298,14 +319,14 @@ defmodule TymeslotWeb.Themes.Shared.SchedulingLive do
   defp validate_steps!({:%{}, _meta, pairs}) do
     keys = Keyword.keys(pairs)
 
-    case {@steps -- keys, keys -- @steps} do
+    case {@steps -- keys, keys -- (@steps ++ @optional_steps)} do
       {[], []} ->
         :ok
 
       {[], unknown} ->
         raise ArgumentError,
               "use SchedulingLive got steps it does not know: #{inspect(unknown)}; " <>
-                "the steps are #{inspect(@steps)}"
+                "the steps are #{inspect(@steps)}, and optionally #{inspect(@optional_steps)}"
 
       {missing, _unknown} ->
         raise ArgumentError,

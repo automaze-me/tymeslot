@@ -43,6 +43,17 @@
   gap: var(--space-3xs);
 }
 
+/* The step's heading ("Schedule with" and the name), which takes the focus
+   when the visitor moves on to the step: laid out as the two lines were
+   before a heading held them, without the heading's own wrapping. */
+.organizer-heading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3xs);
+  text-wrap: inherit;
+  overflow-wrap: inherit;
+}
+
 .organizer-name {
   color: var(--theme-text-secondary);
 }
@@ -52,6 +63,26 @@
 }
 
 .meeting-duration {
+  color: var(--theme-text-secondary);
+}
+
+/* The chosen meeting type, named before its length: a booker who opened one
+   of several types of the same length must still see which one this is. */
+.meeting-type-name {
+  color: var(--theme-text);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.meeting-type-name + .meeting-type-length::before {
+  content: " · ";
+}
+
+/* The type's description spans the header under the organiser row. A width,
+   not a flex-basis: the header is a column on most cards, where a 100% basis
+   would be a height and wrap the description into a second column. */
+.schedule-header__description {
+  width: 100%;
   color: var(--theme-text-secondary);
 }
 
@@ -85,7 +116,6 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3xs);
-  min-height: auto;
   font-size: var(--theme-font-size-3xs);
 }
 
@@ -124,6 +154,8 @@
 }
 
 .timezone-arrow {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
   color: var(--theme-text-secondary);
   flex-shrink: 0;
   transition: transform var(--transition-normal);
@@ -161,6 +193,22 @@
     gap: var(--space-xs);
   }
 
+  /* Back in the flow so the stacked header puts the trigger under the
+     organiser: pinned to the corner, a long zone covers the organiser's name. */
+  .timezone-selector-container {
+    position: static;
+    align-self: flex-start;
+    max-width: 100%;
+  }
+
+  /* The trigger now starts at the card's left edge, so a panel aligned to its
+     right edge opens off-screen: align it left and keep it inside the card. */
+  .timezone-selector-container .tz-picker__panel {
+    right: auto;
+    left: 0;
+    min-width: 0;
+    width: min(var(--dropdown-width), 100cqi);
+  }
 }
 
 /* Tablet mid-range: stack header, keep trigger normal */
@@ -185,18 +233,6 @@
 html.rhythm-theme[data-embedded] .schedule-header {
   margin-bottom: var(--space-xs);
   padding-bottom: var(--space-xs);
-}
-
-/* Force absolute positioning for the dropdown in iframes.
-   responsive.css sets position:fixed at ≤767px for standalone mobile, but
-   inside an iframe "fixed" is relative to the iframe viewport and pushes the
-   dropdown below the navigation buttons instead of overlapping the calendar. */
-html.rhythm-theme[data-embedded] .tz-picker__panel {
-  position: absolute;
-  top: 100%;
-  right: 0;
-  left: auto;
-  max-width: min(20rem, calc(100vw - var(--space-md) * 2));
 }
 
 /* ============================================================================

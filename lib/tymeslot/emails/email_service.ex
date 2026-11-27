@@ -5,7 +5,9 @@ defmodule Tymeslot.Emails.EmailService do
   This module is a facade that delegates to focused category sub-modules:
 
   - `AppointmentEmails` — confirmations, reminders, cancellations
+  - `SeriesEmails`: a booking series' one confirmation and cancellation
   - `AuthEmails` — email verification, password reset
+  - `OnboardingEmails`: mail a new host asks for while setting up (their booking link)
   - `AccountEmails` — email change verification, notification, confirmation
   - `CalendarEmails` — sync errors, external booking changes, invitations, reschedule requests
   - `IntegrationEmails` — integration health notifications, admin alerts
@@ -21,14 +23,16 @@ defmodule Tymeslot.Emails.EmailService do
     AppointmentEmails,
     AuthEmails,
     CalendarEmails,
-    IntegrationEmails
+    IntegrationEmails,
+    OnboardingEmails,
+    SeriesEmails
   }
 
   alias Tymeslot.Workers.SendConfiguredEmail
 
   @type appointment_details :: %{
           required(:attendee_name) => String.t(),
-          required(:attendee_email) => String.t(),
+          required(:attendee_email) => String.t() | nil,
           required(:organizer_name) => String.t(),
           required(:organizer_email) => String.t(),
           required(:date) => Date.t(),
@@ -39,6 +43,7 @@ defmodule Tymeslot.Emails.EmailService do
           required(:meeting_type) => String.t(),
           optional(:attendee_locale) => String.t(),
           optional(:organizer_locale) => String.t(),
+          optional(:booking_page_name) => String.t() | nil,
           optional(:organizer_note) => String.t() | nil,
           optional(:start_time_attendee_tz) => DateTime.t(),
           optional(:start_time_owner_tz) => DateTime.t(),
@@ -95,6 +100,14 @@ defmodule Tymeslot.Emails.EmailService do
   @impl Tymeslot.Emails.EmailServiceBehaviour
   defdelegate send_booking_request_received(meeting, opts), to: AppointmentEmails
 
+  @doc "Asks an attendee to confirm their email address before a booking counts."
+  @impl Tymeslot.Emails.EmailServiceBehaviour
+  defdelegate send_booking_email_verification(meeting, verify_url), to: AppointmentEmails
+
+  @doc "Asks a group booker to confirm their email address before their seat counts."
+  @impl Tymeslot.Emails.EmailServiceBehaviour
+  defdelegate send_seat_email_verification(slot, seat, verify_url), to: AppointmentEmails
+
   @doc "Asks the host to approve or decline a booking request, or reminds them."
   @impl Tymeslot.Emails.EmailServiceBehaviour
   defdelegate send_booking_approval_request(variant, meeting, urls, locale), to: AppointmentEmails
@@ -124,6 +137,22 @@ defmodule Tymeslot.Emails.EmailService do
 
   @impl Tymeslot.Emails.EmailServiceBehaviour
   defdelegate send_seat_update_to_organizer(variant, organizer_email, appointment_details),
+    to: AppointmentEmails
+
+  @impl Tymeslot.Emails.EmailServiceBehaviour
+  defdelegate send_series_confirmation(role, email, series_details), to: SeriesEmails
+
+  @impl Tymeslot.Emails.EmailServiceBehaviour
+  defdelegate send_series_cancellation(role, email, series_details), to: SeriesEmails
+
+  @impl Tymeslot.Emails.EmailServiceBehaviour
+  defdelegate send_series_request(role, email, series_details), to: SeriesEmails
+
+  @impl Tymeslot.Emails.EmailServiceBehaviour
+  defdelegate send_series_request_outcome(variant, email, series_details), to: SeriesEmails
+
+  @impl Tymeslot.Emails.EmailServiceBehaviour
+  defdelegate send_registration_closed(organizer_email, appointment_details, roster),
     to: AppointmentEmails
 
   @impl Tymeslot.Emails.EmailServiceBehaviour
@@ -185,6 +214,9 @@ defmodule Tymeslot.Emails.EmailService do
   defdelegate send_password_reset(user, reset_url), to: AuthEmails
 
   @impl Tymeslot.Emails.EmailServiceBehaviour
+  defdelegate send_account_invitation(user, invitation_url), to: AuthEmails
+
+  @impl Tymeslot.Emails.EmailServiceBehaviour
   defdelegate send_no_password_to_reset(user, sign_in_url), to: AuthEmails
 
   @impl Tymeslot.Emails.EmailServiceBehaviour
@@ -196,6 +228,11 @@ defmodule Tymeslot.Emails.EmailService do
 
   @impl Tymeslot.Emails.EmailServiceBehaviour
   defdelegate send_social_signup_confirmation(recipient, provider, confirm_url), to: AuthEmails
+
+  # Onboarding emails
+
+  @impl Tymeslot.Emails.EmailServiceBehaviour
+  defdelegate send_booking_link(user, booking_url), to: OnboardingEmails
 
   # Account emails
 
@@ -226,6 +263,12 @@ defmodule Tymeslot.Emails.EmailService do
 
   @impl Tymeslot.Emails.EmailServiceBehaviour
   defdelegate send_reschedule_request(meeting), to: CalendarEmails
+
+  @impl Tymeslot.Emails.EmailServiceBehaviour
+  defdelegate send_reschedule_request_unanswered(meeting, locale), to: CalendarEmails
+
+  @impl Tymeslot.Emails.EmailServiceBehaviour
+  defdelegate send_reschedule_request_lapsed(meeting), to: CalendarEmails
 
   # Integration emails
 

@@ -340,7 +340,7 @@ defmodule Tymeslot.Integrations.Calendar.Google.CalendarAPITest do
   end
 
   describe "update_event/4" do
-    test "PUT body includes extendedProperties and source fingerprint" do
+    test "PUT body of a booking update includes extendedProperties and source fingerprint" do
       user = insert(:user)
 
       integration =
@@ -381,6 +381,78 @@ defmodule Tymeslot.Integrations.Calendar.Google.CalendarAPITest do
 
       assert {:ok, %{"id" => "event-abc"}} =
                CalendarAPI.update_event(integration, "primary", "event-abc", event_data)
+    end
+
+    test "PUT body of an event someone else made carries no fingerprint" do
+      user = insert(:user)
+
+      integration =
+        insert(:calendar_integration,
+          user: user,
+          provider: "google",
+          access_token_encrypted: Encryption.encrypt("valid_token"),
+          token_expires_at: DateTime.add(DateTime.utc_now(), 3600)
+        )
+
+      event_data = %{
+        summary: "Renamed",
+        start_time: DateTime.utc_now(),
+        end_time: DateTime.add(DateTime.utc_now(), 3600),
+        timezone: "UTC",
+        created_by_tymeslot: false
+      }
+
+      expect(Tymeslot.HTTPClientMock, :request, fn :put, _url, body, _headers, _opts ->
+        decoded_body = Jason.decode!(body)
+        assert decoded_body["summary"] == "Renamed"
+        refute Map.has_key?(decoded_body, "extendedProperties")
+        refute Map.has_key?(decoded_body, "source")
+
+        {:ok, %Req.Response{status: 200, body: Jason.encode!(%{"id" => "event-abc"})}}
+      end)
+
+      assert {:ok, %{"id" => "event-abc"}} =
+               CalendarAPI.update_event(integration, "primary", "event-abc", event_data)
+    end
+  end
+
+  describe "patch_event_colour/4" do
+    setup do
+      integration =
+        insert(:calendar_integration,
+          user: insert(:user),
+          provider: "google",
+          access_token_encrypted: Encryption.encrypt("valid_token"),
+          token_expires_at: DateTime.add(DateTime.utc_now(), 3600)
+        )
+
+      %{integration: integration}
+    end
+
+    test "patches the colorId of a palette colour alone", %{integration: integration} do
+      expect(Tymeslot.HTTPClientMock, :request, fn :patch, _url, body, _headers, _opts ->
+        assert Jason.decode!(body) == %{"colorId" => "11"}
+        {:ok, %Req.Response{status: 200, body: Jason.encode!(%{"id" => "event-abc"})}}
+      end)
+
+      assert {:ok, _event} =
+               CalendarAPI.patch_event_colour(integration, "primary", "event-abc", "tomato")
+    end
+
+    test "a nil colour patches colorId to null, the calendar's colour", %{
+      integration: integration
+    } do
+      expect(Tymeslot.HTTPClientMock, :request, fn :patch, _url, body, _headers, _opts ->
+        assert Jason.decode!(body) == %{"colorId" => nil}
+        {:ok, %Req.Response{status: 200, body: Jason.encode!(%{"id" => "event-abc"})}}
+      end)
+
+      assert {:ok, _event} =
+               CalendarAPI.patch_event_colour(integration, "primary", "event-abc", nil)
+    end
+
+    test "an unrecognised colour sends nothing", %{integration: integration} do
+      assert :ok = CalendarAPI.patch_event_colour(integration, "primary", "event-abc", "#ff00ff")
     end
   end
 
@@ -536,11 +608,24 @@ defmodule Tymeslot.Integrations.Calendar.Google.CalendarAPITest do
 
     test "delete_event/3 keeps a `/` inside the calendar id", %{integration: integration} do
       expect(Tymeslot.HTTPClientMock, :request, fn :delete, url, _body, _headers, _opts ->
-        assert url == "#{@base}/calendars/team%2Fshared/events/abc123"
+        assert url == "#{@base}/calendars/team%2Fshared/events/abc123?sendUpdates=none"
         {:ok, %Req.Response{status: 204, body: ""}}
       end)
 
       assert :ok = CalendarAPI.delete_event(integration, "team/shared", "abc123")
+    end
+
+    # A delete is the one write Google notifies attendees of by default, so a
+    # cancelled booking reached its guest twice: Google's notice and Tymeslot's.
+    test "delete_event/3 tells Google not to mail the attendees", %{integration: integration} do
+      expect(Tymeslot.HTTPClientMock, :request, fn :delete, url, _body, _headers, _opts ->
+        assert %{"sendUpdates" => "none"} =
+                 url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+
+        {:ok, %Req.Response{status: 204, body: ""}}
+      end)
+
+      assert :ok = CalendarAPI.delete_event(integration, "primary", "abc123")
     end
   end
 end

@@ -11,10 +11,12 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTest do
   alias Ecto.UUID
   alias Tymeslot.Infrastructure.AvailabilityCache
   alias Tymeslot.Integrations.Calendar.CalendarEventScheduler
+  alias Tymeslot.Integrations.Calendar.CalendarIntegrationSchema
   alias Tymeslot.Integrations.Calendar.CreatedEvent
   alias Tymeslot.Meetings.MeetingQueries
   alias Tymeslot.Meetings.MeetingSchema
   alias Tymeslot.Workers.CalendarEventWorker
+  alias Tymeslot.Workers.EmailWorker
 
   setup :verify_on_exit!
 
@@ -135,15 +137,70 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTest do
                })
     end
 
+    test "discards a refused create on its first attempt and tells the owner" do
+      meeting = insert(:meeting)
+
+      expect(Tymeslot.CalendarMock, :create_event, fn _event_data, _user_id ->
+        {:error, :refused}
+      end)
+
+      assert {:discard, "Calendar refused the request"} =
+               perform_job(CalendarEventWorker, %{
+                 "action" => "create",
+                 "meeting_id" => meeting.id
+               })
+
+      assert_enqueued(
+        worker: Tymeslot.Workers.EmailWorker,
+        args: %{"action" => "send_calendar_sync_error", "error_reason" => "refused"}
+      )
+    end
+
+    # A read-only grant (Google's "insufficient authentication scopes") can
+    # never write the event: the owner is asked to reconnect, once.
+    test "flags the integration for reconnection when a write is unauthorised, emailing once" do
+      %{integration: integration, meeting: meeting, user: user} = setup_calendar_scenario()
+
+      second_meeting =
+        insert(:meeting,
+          organizer_user_id: user.id,
+          calendar_integration_id: integration.id,
+          calendar_path: "primary",
+          start_time: DateTime.add(meeting.start_time, 1, :day),
+          end_time: DateTime.add(meeting.end_time, 1, :day)
+        )
+
+      expect(Tymeslot.CalendarMock, :create_event, 2, fn _event_data, _ctx ->
+        {:error, :unauthorized}
+      end)
+
+      for %{id: meeting_id} <- [meeting, second_meeting] do
+        assert {:discard, "Authentication failed"} =
+                 perform_job(CalendarEventWorker, %{
+                   "action" => "create",
+                   "meeting_id" => meeting_id
+                 })
+      end
+
+      flagged = Repo.get!(CalendarIntegrationSchema, integration.id)
+      assert flagged.needs_reauth
+      assert flagged.sync_error =~ "does not allow Tymeslot to add bookings"
+
+      assert [_one] =
+               all_enqueued(
+                 worker: EmailWorker,
+                 args: %{
+                   "action" => "send_integration_reauth_notification",
+                   "integration_id" => integration.id
+                 }
+               )
+    end
+
     test "sends notification on final failure" do
       meeting = insert(:meeting)
 
       expect(Tymeslot.CalendarMock, :create_event, fn _event_data, _user_id ->
         {:error, "Fatal server error"}
-      end)
-
-      expect(Tymeslot.EmailServiceMock, :send_calendar_sync_error, fn _meeting, _reason ->
-        :ok
       end)
 
       # Final attempt is 5
@@ -156,6 +213,11 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTest do
                  },
                  attempt: 5
                )
+
+      assert_enqueued(
+        worker: Tymeslot.Workers.EmailWorker,
+        args: %{"action" => "send_calendar_sync_error", "meeting_id" => meeting.id}
+      )
     end
   end
 
@@ -265,7 +327,7 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTest do
     end
 
     test "creates new event if not found during update" do
-      %{user: user, integration: integration, meeting: meeting} = setup_calendar_scenario()
+      %{integration: integration, meeting: meeting} = setup_calendar_scenario()
       uid = meeting.calendar_uid
 
       # Update fails with not_found
@@ -274,9 +336,10 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTest do
         {:error, :not_found}
       end)
 
-      # Falls back to creating new event
-      expect(Tymeslot.CalendarMock, :create_event, fn _data, id ->
-        assert id == user.id
+      # Falls back to creating the event in the booking's own calendar
+      meeting_id = meeting.id
+
+      expect(Tymeslot.CalendarMock, :create_event, fn _data, %{id: ^meeting_id} ->
         {:ok, CreatedEvent.new("new-uid")}
       end)
 
@@ -360,7 +423,7 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTest do
     # guard doesn't skip these as stale.
     test "deletes event" do
       %{meeting: meeting} = setup_calendar_scenario()
-      {:ok, meeting} = MeetingQueries.update_meeting(meeting, %{status: "cancelled"})
+      {:ok, meeting} = MeetingQueries.update_meeting(meeting, %{status: :cancelled})
       uid = meeting.calendar_uid
 
       expect(Tymeslot.CalendarMock, :delete_event, fn ^uid, _id, _opts -> :ok end)
@@ -374,7 +437,7 @@ defmodule Tymeslot.Workers.CalendarEventWorkerTest do
 
     test "considers not_found as success for deletion (idempotent)" do
       %{integration: integration, meeting: meeting} = setup_calendar_scenario()
-      {:ok, meeting} = MeetingQueries.update_meeting(meeting, %{status: "cancelled"})
+      {:ok, meeting} = MeetingQueries.update_meeting(meeting, %{status: :cancelled})
       uid = meeting.calendar_uid
 
       expect(Tymeslot.CalendarMock, :delete_event, fn ^uid, meeting, _opts ->

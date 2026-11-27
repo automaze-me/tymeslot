@@ -247,7 +247,7 @@ defmodule Tymeslot.Notifications.IntegrationQueriesTest do
       test "answers a zero success rate when there are no deliveries" do
         owner = insert(unquote(owner_factory))
 
-        assert %{total: 0, success_rate: 0.0} =
+        assert %{total: 0, success_rate: +0.0} =
                  IntegrationQueries.delivery_stats(
                    unquote(schema),
                    unquote(foreign_key),
@@ -318,7 +318,7 @@ defmodule Tymeslot.Notifications.IntegrationQueriesTest do
         SlackIntegrationSchema.create_changeset(%{
           user_id: user.id,
           name: "My Workspace",
-          app_mode: "oauth",
+          app_mode: :oauth,
           bot_token: "xoxb-token",
           team_id: "T1",
           channel_id: "C1",
@@ -336,7 +336,7 @@ defmodule Tymeslot.Notifications.IntegrationQueriesTest do
         TelegramIntegrationSchema.create_changeset(%{
           user_id: user.id,
           name: "My Channel",
-          bot_mode: "own",
+          bot_mode: :own,
           bot_token: "1234567890:ABCdefGHIjklMNOpqrSTUvwxyz123456789",
           chat_id: "999111",
           events: ["meeting.created"]

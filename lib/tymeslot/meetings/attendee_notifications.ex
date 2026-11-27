@@ -9,8 +9,9 @@ defmodule Tymeslot.Meetings.AttendeeNotifications do
 
   ## Semantics
 
-    * `event_created/2` — sends invitations immediately, one per attendee.
-      Used for newly-created events that already have attendees attached.
+    * `event_created/2` — sends invitations immediately, one per attendee,
+      less the organiser's own addresses. Used for newly-created events that
+      already have attendees attached.
     * `event_updated/3` — pure diff. Returns `{:ok, :no_changes}` when nothing
       notifiable has changed or the event has no attendees; otherwise returns
       `{:needs_confirmation, ChangeSummary.t}` so the caller can show a
@@ -21,8 +22,19 @@ defmodule Tymeslot.Meetings.AttendeeNotifications do
       following occurrence of a series or of all of them, sent at once from
       the event as it was and as the edit left it, since such a write drops
       the cached rows the debounced job would read.
-    * `attendees_added/2` / `attendees_removed/2` — immediate send path for
-      membership-only changes (method `:request` or `:cancel` respectively).
+    * `attendees_added/3` / `attendees_removed/3` — immediate send path for
+      membership-only changes (method `:request` or `:cancel` respectively),
+      from the organiser the caller names: a cached provider event read for
+      the grid carries neither the organiser nor its integration. Sends
+      nothing, returning `{:ok, :not_organiser}`, for an event the user only
+      attends, and `{:error, reason}` when an email could not be scheduled.
+      Neither writes to the organiser's own addresses or to anyone who
+      declined, and a removal says so rather than that the event was
+      cancelled.
+    * `membership_changed/3` — the same, worked out from the event before
+      and after a write that changed who attends: called once the calendar
+      has accepted that write or saved it to sync later, never before; a
+      saved write's emails wait for its replay.
     * `event_deleted/3` — returns `{:needs_confirmation, count}` so the caller
       knows to show a confirmation prompt; `{:ok, :no_attendees}` if there is
       nobody to notify, and `{:ok, :not_organiser}` for an event the user
@@ -31,7 +43,7 @@ defmodule Tymeslot.Meetings.AttendeeNotifications do
       attendee, from the event as it was, and only for an event the user
       organises. Called once the event has actually been deleted, never
       before: see its docs.
-    * `pending?/1` / `cancel_pending/1` — inspection and cancellation of the
+    * `pending?/1` / `cancel_pending/2` — inspection and cancellation of the
       debounced pipeline for a provider calendar event. Both take the event,
       not its id.
 
@@ -47,10 +59,20 @@ defmodule Tymeslot.Meetings.AttendeeNotifications do
   alias Tymeslot.Meetings.AttendeeNotifications.Dispatcher
   alias Tymeslot.Meetings.AttendeeNotifications.IcalMethod
   alias Tymeslot.Meetings.AttendeeNotifications.Recipients
+  alias Tymeslot.Meetings.AttendeeNotifications.ReplayWait
+  alias Tymeslot.Meetings.AttendeeNotifications.SeriesEntries
+  alias Tymeslot.Meetings.AttendeeNotifications.SeriesIdentity
 
   @type event :: map
   @type attendee ::
           Attendee.t() | %{optional(:email) => String.t(), optional(:name) => String.t() | nil}
+
+  @doc """
+  Whether the user `user_id` organises `event`, so that its attendees may be
+  told about it in their name. See `Recipients.organised_by?/2`.
+  """
+  @spec organised_by?(event, pos_integer()) :: boolean()
+  defdelegate organised_by?(event, user_id), to: Recipients
 
   @spec event_created(event, [attendee]) :: {:ok, :sent | :noop}
   def event_created(_event, []), do: {:ok, :noop}
@@ -59,8 +81,19 @@ defmodule Tymeslot.Meetings.AttendeeNotifications do
     {method, sequence} =
       IcalMethod.for(:event_created, current_sequence: current_sequence(event))
 
-    send_immediate(event, attendees, method, sequence)
-    {:ok, :sent}
+    case without_excluded(attendees, event, user_id_for(event)) do
+      [] ->
+        {:ok, :noop}
+
+      recipients ->
+        # Only here is the event known to be the series as a whole: the grid
+        # has just created it. A cached row can be one occurrence carrying
+        # its series' rule (CalDAV sets no `recurring_event_id`), so no other
+        # invitation says the event repeats.
+        extra = %{event_recurrence_rule: Map.get(event, :recurrence_rule)}
+        send_immediate(event, recipients, method, sequence, extra)
+        {:ok, :sent}
+    end
   end
 
   @spec event_updated(event, event, [attendee]) ::
@@ -81,6 +114,13 @@ defmodule Tymeslot.Meetings.AttendeeNotifications do
     end
   end
 
+  @doc """
+  Schedules the debounced update of `event` for its attendees, once the
+  user has confirmed it. Checks nobody's right to send it: the calendar
+  surface reaches it through `Tymeslot.CalendarGrid.Changes.tell_guests/5`,
+  which first asks `EditGuard.guest_update/3` (the event is writable and
+  the user organises it).
+  """
   @spec event_updated_confirm(event, ChangeSummary.t(), [attendee]) ::
           {:ok, :sent} | {:error, term}
   def event_updated_confirm(event, %ChangeSummary{} = _summary, _attendees) do
@@ -125,17 +165,24 @@ defmodule Tymeslot.Meetings.AttendeeNotifications do
   defp notify_series_updated(_original, _updated, [], _owner_user_id, _scope), do: {:ok, :noop}
 
   defp notify_series_updated(original, updated, recipients, owner_user_id, scope) do
+    ical_uid = SeriesIdentity.entry_uid(original)
+
     {method, sequence} =
-      IcalMethod.for(:event_updated, current_sequence: current_sequence(original))
+      IcalMethod.for(:event_updated, current_sequence: sent_sequence(original, ical_uid))
+
+    others = other_entries(scope, original, updated, sequence)
 
     params = %{
       user_id: owner_user_id,
       event_uid: Map.get(updated, :uid),
+      ical_uid: ical_uid,
+      other_entries: SeriesIdentity.to_arg(others),
       integration_id: Map.get(updated, :calendar_integration_id),
       attendee_emails: recipients,
       before_title: title_for(original),
       before_location: Map.get(original, :location),
       before_description: Map.get(original, :description),
+      before_video_link: video_link_for(original),
       before_start_at: start_at_for(original),
       before_end_at: end_at_for(original),
       before_start_date: iso_date(Map.get(original, :start_date)),
@@ -147,9 +194,63 @@ defmodule Tymeslot.Meetings.AttendeeNotifications do
     }
 
     case EmailScheduler.schedule_event_update_notification(params) do
-      :ok -> {:ok, :sent}
-      {:error, reason} -> {:error, reason}
+      :ok ->
+        record_series_update(scope, original, updated, ical_uid, sequence, others)
+        {:ok, :sent}
+
+      {:error, reason} ->
+        {:error, reason}
     end
+  end
+
+  # An email about every occurrence changes every entry of the series the
+  # guest holds besides the edited occurrence's own: the one the series'
+  # invitation made, and each recorded for an occurrence emailed about on
+  # its own (`SeriesIdentity.moved_entries/2`). One about this occurrence
+  # and the following ones leaves them: the series' first is never among
+  # them, and the occurrences it moves are a series of their own once split.
+  defp other_entries(:all, original, updated, sequence),
+    do: original |> SeriesIdentity.moved_entries(updated) |> sequenced(:event_updated, sequence)
+
+  defp other_entries(:following, _original, _updated, _sequence), do: []
+
+  # What an email about every occurrence sent is recorded, so a later one,
+  # or a cancellation, finds it once the series' rows are gone. A split
+  # leaves the edited occurrence in a series of its own, addressed apart
+  # from the one recorded, so nothing is recorded for it.
+  defp record_series_update(:all, original, updated, ical_uid, sequence, others) do
+    own = updated |> SeriesIdentity.timing() |> Map.merge(%{uid: ical_uid, sequence: sequence})
+    SeriesEntries.record(original, [own | others])
+  end
+
+  defp record_series_update(:following, _original, _updated, _uid, _sequence, _others), do: :ok
+
+  # A cancellation of every occurrence removes every entry of the series the
+  # guest holds; one of a single occurrence, that occurrence's own.
+  defp cancelled_entries(:series, event, sequence),
+    do: event |> SeriesIdentity.cancelled_entries() |> sequenced(:event_deleted, sequence)
+
+  defp cancelled_entries(_scope, _event, _sequence), do: []
+
+  # The revision the guest holds for `event`'s entry `ical_uid`: the
+  # event's own, or the one an email recorded for it when higher. A write to
+  # the whole series brings the event's row back at revision 0, while the
+  # guest keeps what it was last sent.
+  defp sent_sequence(event, ical_uid),
+    do: max(current_sequence(event), SeriesEntries.sent_sequence(event, ical_uid) || 0)
+
+  # A client ignores a VEVENT whose SEQUENCE is below the one it holds for
+  # that UID, and the guest may hold a further entry at a higher revision
+  # than the event's: one for an occurrence emailed about on its own. So
+  # each goes out at the SEQUENCE `action` gives after the one last sent for
+  # it, and never below the email's own `sequence`.
+  defp sequenced(entries, action, sequence) do
+    Enum.map(entries, fn entry ->
+      {_method, own} =
+        IcalMethod.for(action, current_sequence: Map.get(entry, :sent_sequence) || 0)
+
+      Map.put(entry, :sequence, max(own, sequence))
+    end)
   end
 
   # The event as the update email describes it, in the job's JSON args.
@@ -159,6 +260,7 @@ defmodule Tymeslot.Meetings.AttendeeNotifications do
       "summary" => title_for(event),
       "location" => Map.get(event, :location),
       "description" => Map.get(event, :description),
+      "video_link" => video_link_for(event),
       "all_day" => Map.get(event, :all_day) == true,
       "start_at" => iso(start_at_for(event)),
       "end_at" => iso(end_at_for(event)),
@@ -167,26 +269,141 @@ defmodule Tymeslot.Meetings.AttendeeNotifications do
     }
   end
 
-  @spec attendees_added(event, [attendee]) :: {:ok, :sent | :noop}
-  def attendees_added(_event, []), do: {:ok, :noop}
+  @type membership_result :: {:ok, :sent | :noop | :not_organiser} | {:error, term}
 
-  def attendees_added(event, new_attendees) when is_list(new_attendees) do
-    {method, sequence} =
-      IcalMethod.for(:attendees_added, current_sequence: current_sequence(event))
+  @spec attendees_added(event, [attendee], pos_integer()) :: membership_result
+  def attendees_added(_event, [], _owner_user_id), do: {:ok, :noop}
 
-    send_immediate(event, new_attendees, method, sequence)
-    {:ok, :sent}
+  def attendees_added(event, new_attendees, owner_user_id) when is_list(new_attendees),
+    do: notify_membership(event, new_attendees, owner_user_id, :attendees_added)
+
+  @spec attendees_removed(event, [attendee], pos_integer()) :: membership_result
+  def attendees_removed(_event, [], _owner_user_id), do: {:ok, :noop}
+
+  def attendees_removed(event, removed_attendees, owner_user_id)
+      when is_list(removed_attendees),
+      do: notify_membership(event, removed_attendees, owner_user_id, :attendees_removed)
+
+  # A guest may change their own copy of someone else's event, but inviting or
+  # cancelling for its attendees is the organiser's to do, as on delete.
+  defp notify_membership(event, attendees, owner_user_id, change) do
+    if Recipients.organised_by?(event, owner_user_id) do
+      attendees
+      |> without_excluded(event, owner_user_id)
+      |> send_membership(event, owner_user_id, change)
+    else
+      {:ok, :not_organiser}
+    end
   end
 
-  @spec attendees_removed(event, [attendee]) :: {:ok, :sent | :noop}
-  def attendees_removed(_event, []), do: {:ok, :noop}
+  defp send_membership([], _event, _owner_user_id, _change), do: {:ok, :noop}
 
-  def attendees_removed(event, removed_attendees) when is_list(removed_attendees) do
+  # Sent above the revision the guests already on the entry hold, which a
+  # write to the whole series leaves above the event's own.
+  defp send_membership(recipients, event, owner_user_id, change) do
     {method, sequence} =
-      IcalMethod.for(:attendees_removed, current_sequence: current_sequence(event))
+      IcalMethod.for(change,
+        current_sequence: sent_sequence(event, SeriesIdentity.entry_uid(event))
+      )
 
-    send_immediate(event, removed_attendees, method, sequence)
-    {:ok, :sent}
+    extra = %{user_id: owner_user_id, removed: change == :attendees_removed}
+
+    case send_immediate(event, recipients, method, sequence, extra) do
+      :ok -> {:ok, :sent}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # The organiser's own addresses and anyone who declined (`Recipients.excluded/2`).
+  defp without_excluded(attendees, event, owner_user_id) do
+    excluded = Recipients.excluded(event, owner_user_id)
+    Enum.reject(attendees, &(Recipients.email(&1) in excluded))
+  end
+
+  @doc """
+  Tells the attendees a write added or removed: an invitation to every
+  address `updated_event` lists that `original_event` did not, and a
+  cancellation to every address `original_event` listed that
+  `updated_event` does not, both from the organiser `owner_user_id` (see
+  `attendees_added/3`). Addresses are compared trimmed and lower-cased.
+
+  Call it only once the calendar has accepted the write, or saved it to
+  sync later, with the event as the write found it and as it left it:
+  a notice sent too early cannot be taken back (see
+  `Tymeslot.Meetings.AttendeeNotifications.ReplayWait`). Working the change out
+  from the two, rather than from the edit that was asked for, also tells a
+  guest added by an earlier edit whose own write failed, when a later write
+  carried them on.
+
+  While the event's cached row holds a change not yet replayed to the
+  calendar, the emails wait for that replay (`MembershipWorker`), and each
+  side that has anyone to tell answers `{:ok, :after_sync}`.
+  """
+  @spec membership_changed(event, event, pos_integer()) :: %{
+          added: membership_result | {:ok, :after_sync},
+          removed: membership_result | {:ok, :after_sync}
+        }
+  def membership_changed(original_event, updated_event, owner_user_id) do
+    before = attendee_list(original_event)
+    now = attendee_list(updated_event)
+    added = missing_from(now, before)
+    removed = missing_from(before, now)
+
+    cond do
+      added == [] and removed == [] ->
+        %{added: {:ok, :noop}, removed: {:ok, :noop}}
+
+      ReplayWait.awaiting_replay?(updated_event) ->
+        membership_after_replay(before, updated_event, owner_user_id, added, removed)
+
+      true ->
+        %{
+          added: attendees_added(updated_event, added, owner_user_id),
+          removed: attendees_removed(updated_event, removed, owner_user_id)
+        }
+    end
+  end
+
+  # Held back until the change saved to sync later reaches the calendar. Only
+  # the organiser's guests are owed anything, so nothing is held for anyone
+  # else's event.
+  defp membership_after_replay(before, event, owner_user_id, added, removed) do
+    result =
+      if Recipients.organised_by?(event, owner_user_id),
+        do: hold_membership(before, event, owner_user_id),
+        else: {:ok, :not_organiser}
+
+    %{added: unless_none(added, result), removed: unless_none(removed, result)}
+  end
+
+  defp hold_membership(before, event, owner_user_id) do
+    case Dispatcher.schedule_membership(
+           event.calendar_integration_id,
+           event.uid,
+           before,
+           owner_user_id
+         ) do
+      {:ok, :scheduled} -> {:ok, :after_sync}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp unless_none([], _result), do: {:ok, :noop}
+  defp unless_none(_attendees, result), do: result
+
+  defp attendee_list(event),
+    do: Enum.map(Map.get(event, :attendees) || [], &Attendee.normalise/1)
+
+  # The attendees of `list` whose address `other` does not carry, once each.
+  defp missing_from(list, other) do
+    present = MapSet.new(other, &Recipients.email/1)
+
+    list
+    |> Enum.reject(fn attendee ->
+      email = Recipients.email(attendee)
+      is_nil(email) or MapSet.member?(present, email)
+    end)
+    |> Enum.uniq_by(&Recipients.email/1)
   end
 
   @doc """
@@ -223,10 +440,14 @@ defmodule Tymeslot.Meetings.AttendeeNotifications do
   `event` is the cached row as it was before the delete, whose attendees are
   the recipients, less anyone who declined and the user `owner_user_id`
   (who made the delete). `scope` is `:series` when the whole series was
-  deleted, which the email says; anything else cancels the one event.
-  `{:ok, :noop}` when nobody is left to tell, and for an event someone else
-  organises, whose cancellation is not the user's to send (see
-  `event_deleted/3`).
+  deleted, which the email says, and which also cancels every other entry
+  of the series the guests were sent (`SeriesIdentity.cancelled_entries/1`),
+  read from the record the emails left and from the series' cached rows, so
+  call it before those rows are purged; anything else cancels the one
+  event. Either way the cancelled entries are forgotten
+  (`SeriesEntries`). `{:ok, :noop}` when nobody is left to tell, and for an
+  event someone else organises, whose cancellation is not the user's to
+  send (see `event_deleted/3`).
   """
   @spec event_deleted_confirm(event, pos_integer(), :occurrence | :series) ::
           {:ok, :sent | :noop} | {:error, term}
@@ -254,44 +475,85 @@ defmodule Tymeslot.Meetings.AttendeeNotifications do
   defp notify_deleted(_event, [], _owner_user_id, _scope), do: {:ok, :noop}
 
   defp notify_deleted(event, recipients, owner_user_id, scope) do
-    {method, sequence} =
-      IcalMethod.for(:event_deleted, current_sequence: current_sequence(event))
+    ical_uid = SeriesIdentity.entry_uid(event)
 
-    extra = %{user_id: owner_user_id, series: scope == :series}
+    {method, sequence} =
+      IcalMethod.for(:event_deleted, current_sequence: sent_sequence(event, ical_uid))
+
+    extra = %{
+      user_id: owner_user_id,
+      series: scope == :series,
+      other_entries: scope |> cancelled_entries(event, sequence) |> SeriesIdentity.to_arg()
+    }
 
     case send_immediate(event, recipients, method, sequence, extra) do
-      :ok -> {:ok, :sent}
-      {:error, reason} -> {:error, reason}
+      :ok ->
+        forget_cancelled(scope, event, ical_uid)
+        {:ok, :sent}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
+
+  # A cancelled entry is gone from the guest's calendar, so nothing later
+  # moves or cancels it again.
+  defp forget_cancelled(:series, event, _ical_uid), do: SeriesEntries.forget_series(event)
+  defp forget_cancelled(_occurrence, event, ical_uid), do: SeriesEntries.forget(event, ical_uid)
 
   @doc """
   Whether a debounced job is already queued for this event.
 
   Takes the event rather than its id so the kind is derived from the struct:
-  ids are only unique *within* a kind, and an id that matched a job of the
-  other kind used to answer `true` here. That sent the caller down the
-  "already pending" branch, joining a stranger's debounce window instead of
-  asking this event's host, off nothing but a numeric collision.
+  ids are only unique *within* a kind, so an id that matches a job of the
+  other kind must not count as pending: the caller would join a stranger's
+  debounce window on a numeric collision alone.
   """
   @spec pending?(event) :: boolean
   def pending?(event) do
     Dispatcher.pending?(event_id(event), event_kind(event))
   end
 
-  @spec cancel_pending(event) :: :ok
-  def cancel_pending(event) do
-    Dispatcher.cancel_pending(event_id(event), event_kind(event))
+  @doc """
+  Drops the debounced job queued for this event, the one the caller knew
+  was due at `due_at` (`pending_due_at/1`): `{:ok, :cancelled}`, or, when
+  none was waiting any more, `{:ok, :sent}` when that one has gone out and
+  `{:ok, :none}` otherwise. See `Dispatcher.cancel_pending/3`.
+  """
+  @spec cancel_pending(event, DateTime.t()) :: {:ok, :cancelled | :sent | :none}
+  def cancel_pending(event, %DateTime{} = due_at) do
+    Dispatcher.cancel_pending(event_id(event), event_kind(event), due_at)
+  end
+
+  @doc "When the debounced job queued for this event is due, or nil when none is."
+  @spec pending_due_at(event) :: DateTime.t() | nil
+  def pending_due_at(event) do
+    Dispatcher.pending_due_at(event_id(event), event_kind(event))
   end
 
   ## Internal helpers
 
-  # `extra` overrides the defaults: the organiser a caller already knows, and
-  # whether a cancellation takes the whole series. Returns the first failure
-  # to enqueue, after trying every attendee.
-  defp send_immediate(event, attendees, method, sequence, extra \\ %{}) do
+  # `extra` overrides the defaults: the organiser a caller already knows,
+  # whether a cancellation takes the whole series, and a new series' rule.
+  # Returns the first failure to enqueue, after trying every attendee.
+  defp send_immediate(event, attendees, method, sequence, extra) do
     timing = invitation_timing(event)
+    ical_uid = SeriesIdentity.entry_uid(event)
 
+    attendees
+    |> schedule_each(event, timing, ical_uid, method, sequence, extra)
+    |> tap(fn
+      :ok when method == :request ->
+        SeriesEntries.record(event, [
+          event |> SeriesIdentity.timing() |> Map.merge(%{uid: ical_uid, sequence: sequence})
+        ])
+
+      _cancel_or_failed ->
+        :ok
+    end)
+  end
+
+  defp schedule_each(attendees, event, timing, ical_uid, method, sequence, extra) do
     attendees
     |> Enum.map(fn attendee ->
       EmailScheduler.schedule_calendar_invitation(
@@ -301,7 +563,9 @@ defmodule Tymeslot.Meetings.AttendeeNotifications do
           attendee_email: Map.get(attendee, :email),
           event_title: title_for(event),
           event_uid: Map.get(event, :uid),
+          ical_uid: ical_uid,
           event_location: Map.get(event, :location),
+          event_video_link: video_link_for(event),
           event_description: Map.get(event, :description),
           method: method,
           sequence: sequence

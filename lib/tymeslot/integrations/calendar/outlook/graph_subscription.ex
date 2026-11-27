@@ -33,6 +33,7 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.GraphSubscription do
   alias Tymeslot.Integrations.Calendar.HTTP
   alias Tymeslot.Integrations.Calendar.Outlook.CalendarAPI
   alias Tymeslot.Integrations.Calendar.Outlook.FeedCalendar
+  alias Tymeslot.Integrations.Calendar.Outlook.OccurrenceStubs
   alias Tymeslot.Integrations.Calendar.Outlook.Paging
   alias Tymeslot.Integrations.Calendar.Outlook.Provider, as: OutlookProvider
   alias Tymeslot.Integrations.Calendar.Outlook.SeriesMaster
@@ -43,7 +44,7 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.GraphSubscription do
   @delta_path "/me/calendarView/delta"
 
   @doc """
-  Fetches the initial `events/delta` snapshot, normalises and persists the
+  Fetches the initial `calendarView/delta` snapshot, normalises and persists the
   events to the cache, and stores the returned delta link on the integration
   so subsequent sweeps can fetch incremental changes.
 
@@ -55,18 +56,30 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.GraphSubscription do
           | CalendarAPI.api_error()
   def bootstrap_sync(%CalendarIntegrationSchema{} = integration) do
     Tokens.with_access_token(integration, &CalendarAPI.refresh_token/1, fn token ->
+      # Taken before the read; see the note in `DeltaSync.do_fetch_and_apply/2`.
+      read_at = DateTime.utc_now(:microsecond)
+
       with {:ok, {events, delta_link}} <- fetch_initial_delta(token),
-           {:ok, calendar_events} <- normalise_delta_events(events, integration),
+           {:ok, calendar_events, master_reads} <-
+             normalise_delta_events(events, integration, read_at),
            :ok <-
              SeriesRules.refresh(
                integration.id,
                calendar_events,
-               SeriesMaster.reader(integration)
+               SeriesMaster.reader(integration),
+               already_read: master_reads
              ),
            # Through `Sync.upsert_cache/2` for the ownership flagging it adds;
            # see the note in `DeltaSync.apply_delta/3`.
            {:ok, _count} <- Sync.upsert_cache(integration, calendar_events) do
         FeedCalendar.relabel(integration, Enum.map(calendar_events, & &1.uid))
+
+        # A re-bootstrap (after a 410 or an obsolete delta link) is the only
+        # pass that sees a change made while no link was tracking: the new
+        # link reports only what changes after it. So the snapshot is
+        # reconciled like a delta, and before the link is stored, so that a
+        # crash here leaves the next sweep to bootstrap again.
+        Sync.post_commit_reconciliation(integration, calendar_events)
 
         # The window the new link tracks starts now, which is what
         # `DeltaSync.rebootstrap_due?/1` measures its age from.
@@ -87,11 +100,10 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.GraphSubscription do
   subscription to be kept alive. A new one is created only when there is none
   stored, or Graph answers that the stored one no longer exists.
 
-  Renewing in place is what keeps this safe to repeat. Creating a fresh
-  subscription on every renewal left the previous one pushing to us until it
-  expired, up to two days later, and a job re-run after a lost
-  acknowledgement (a lifeline rescue) created yet another. A repeated renewal
-  now only extends the same subscription again.
+  Renewing in place is what keeps this safe to repeat: a job re-run after a
+  lost acknowledgement (a lifeline rescue) only extends the same subscription
+  again, instead of leaving a second one pushing to us until it expires, up
+  to two days later.
 
   What remains is the create path itself: if the process stops after Graph
   accepted the new subscription and before its id was stored, the next run
@@ -266,14 +278,18 @@ defmodule Tymeslot.Integrations.Calendar.Outlook.GraphSubscription do
 
   defp expires_at(response), do: parse_iso8601_datetime(response["expirationDateTime"])
 
-  defp normalise_delta_events(events, %CalendarIntegrationSchema{} = integration) do
+  defp normalise_delta_events(events, %CalendarIntegrationSchema{} = integration, read_at) do
     context = %{
       calendar_integration_id: integration.id,
       provider_calendar_id: FeedCalendar.id(integration),
-      synced_at: DateTime.utc_now(:microsecond)
+      synced_at: read_at
     }
 
-    OutlookProvider.normalise_events(events, context)
+    {completed, master_reads} = OccurrenceStubs.complete(events, integration)
+
+    with {:ok, calendar_events} <- OutlookProvider.normalise_events(completed, context) do
+      {:ok, calendar_events, master_reads}
+    end
   end
 
   defp create_subscription(token, client_state, expiration, webhook_base_url) do
