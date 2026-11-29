@@ -16,8 +16,11 @@ defmodule Tymeslot.Repo.Migrations.CreateLegacyPageAddresses do
   under the username only, as upstream intends.
 
   A row keeps its page by id, so a later rename is followed, and outlives a
-  deleted page (`booking_page_id` turns NULL), which then sends the visitor to
-  the profile's own page, as upstream's `booking_page_redirects` do.
+  deleted page, which then sends the visitor to the profile's own page, as
+  upstream's `booking_page_redirects` do. The foreign key this creates on
+  `booking_page_id` is dropped again by `DropLegacyPageAddressesPageKey`
+  (`20261128034212`): it kept upstream's `CreateBookingPages` from rolling
+  back on its own.
   """
   use Ecto.Migration
 
